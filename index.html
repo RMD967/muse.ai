@@ -32,8 +32,23 @@
         <button data-open="20">+20</button>
       </div>
 
+      <label class="preset-label">
+        Tamaño
+        <select id="preset" aria-label="Tamaño de celda">
+          <option value="libre">Libre</option>
+          <option value="16:9">1920×1080</option>
+          <option value="9:16">1080×1920</option>
+          <option value="1:1">Cuadrado</option>
+        </select>
+      </label>
+
+      <div class="scroll-buttons">
+        <button id="scroll-up" title="Subir la cuadrícula">▲</button>
+        <button id="scroll-down" title="Bajar la cuadrícula">▼</button>
+      </div>
+
       <div class="status">
-        <span>Pestañas: <strong id="count">0</strong>/20</span>
+        <span>Pestañas: <strong id="count">0</strong>/50</span>
         <button id="close-all" class="danger">Cerrar todas</button>
       </div>
 
@@ -45,11 +60,12 @@
          cuando no hay ninguna pestaña abierta. -->
     <main class="grid-area">
       <div id="headers"></div>
+      <div id="scrollbar"><div id="scroll-thumb"></div></div>
       <p class="empty" id="empty">
         <span>
           Sin pestañas todavía. Pega una URL y da clic en
           <strong>Abrir pestaña</strong>: con 1 llena la ventana, con 2
-          quedan lado a lado, y así hasta 20 en cuadrícula. Cada pestaña
+          quedan lado a lado, y así hasta 50 en cuadrícula con scroll. Cada pestaña
           guarda su propia sesión: al cerrar y reabrir la app, sigue ahí.
         </span>
       </p>
