@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "Permisos de la barra de control de Muse Hub (webview main). Las pestañas de la cuadrícula (tab-N) no reciben capacidades, así que las páginas que abras no pueden invocar comandos de la app.",
+  "identifier": "default",
+  "permissions": [
+    "core:default",
+    "updater:default",
+    "process:allow-restart"
+  ],
+  "windows": [
+    "main"
+  ],
+  "webviews": [
+    "main"
+  ]
+}
