@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Muse Hub</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <!-- Barra de control: alto fijo de 104px. Rust reserva esta franja y
+         acomoda las pestañas (webviews hijos nativos) debajo de ella.
+         El alto debe coincidir con CONTROL_BAR_HEIGHT en lib.rs. -->
+    <header class="control-bar">
+      <div class="brand">
+        <h1>Muse Hub</h1>
+        <p class="subtitle">Cada pestaña, sus propias cookies.</p>
+      </div>
+
+      <input
+        id="url"
+        type="url"
+        value="https://radios-fbl-suite.vibepreview.app/"
+        spellcheck="false"
+        autocomplete="off"
+        aria-label="URL a abrir"
+      />
+
+      <div class="buttons">
+        <button class="primary" data-open="1">Abrir pestaña</button>
+        <button data-open="5">+5</button>
+        <button data-open="10">+10</button>
+        <button data-open="20">+20</button>
+      </div>
+
+      <div class="status">
+        <span>Pestañas: <strong id="count">0</strong>/20</span>
+        <button id="close-all" class="danger">Cerrar todas</button>
+      </div>
+
+      <p id="message" class="message" role="status"></p>
+    </header>
+
+    <!-- Área de la cuadrícula. Las pestañas reales son webviews nativos
+         que Rust posiciona sobre esta zona; este texto solo se ve
+         cuando no hay ninguna pestaña abierta. -->
+    <main class="grid-area">
+      <div id="headers"></div>
+      <p class="empty" id="empty">
+        <span>
+          Sin pestañas todavía. Pega una URL y da clic en
+          <strong>Abrir pestaña</strong>: con 1 llena la ventana, con 2
+          quedan lado a lado, y así hasta 20 en cuadrícula. Cada pestaña
+          guarda su propia sesión: al cerrar y reabrir la app, sigue ahí.
+        </span>
+      </p>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
