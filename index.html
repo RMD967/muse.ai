@@ -7,9 +7,9 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
-    <!-- Barra de control: alto fijo de 120px. Rust reserva esta franja y
-         acomoda las pestañas (webviews hijos nativos) debajo de ella.
-         El alto debe coincidir con CONTROL_BAR_HEIGHT en lib.rs. -->
+    <!-- Barra fija encima de la cuadrícula. El alto de partida es 152px
+         (CONTROL_BAR_HEIGHT); al cargar se mide y se sincroniza con Rust
+         para que las dos filas queden siempre por encima de la fila 1. -->
     <header class="control-bar">
       <div class="control-row">
         <div class="brand">
@@ -20,7 +20,7 @@
         <input
           id="url"
           type="url"
-          value="https://radios-fbl-suite.vibepreview.app/"
+          value="https://muse.ai"
           spellcheck="false"
           autocomplete="off"
           aria-label="URL a abrir"
@@ -31,6 +31,19 @@
           <button data-open="5">+5</button>
           <button data-open="10">+10</button>
           <button data-open="20">+20</button>
+          <input
+            id="open-count"
+            class="open-count"
+            type="number"
+            min="1"
+            max="50"
+            step="1"
+            value="12"
+            inputmode="numeric"
+            aria-label="Cantidad de pestañas a abrir"
+            title="Escribe cuántas pestañas abrir y pulsa Enter"
+          />
+          <button id="open-custom" type="button" title="Abrir la cantidad escrita">Abrir</button>
         </div>
 
         <div class="status">

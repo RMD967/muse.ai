@@ -1,6 +1,7 @@
 :root {
-  /* Debe coincidir con CONTROL_BAR_HEIGHT en src-tauri/src/lib.rs. */
-  --control-bar-height: 120px;
+  /* Piso. Rust arranca en el mismo número (CONTROL_BAR_HEIGHT) y el
+     frontend lo reemplaza por la altura medida de las dos filas. */
+  --control-bar-height: 152px;
 }
 
 * {
@@ -20,18 +21,24 @@ body {
   overflow: hidden;
 }
 
-/* Barra de control: alto fijo compartido con Rust. La cuadrícula de
-   pestañas nativas empieza completamente debajo de esta franja. */
+/* Barra clavada al borde superior, opaca y por encima de los encabezados
+   HTML. La cuadrícula no puede pintarse encima: vive en su propio viewport. */
 .control-bar {
-  height: var(--control-bar-height);
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  box-sizing: border-box;
+  min-height: var(--control-bar-height);
+  height: auto;
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 8px;
-  padding: 8px 16px;
+  padding: 10px 16px 12px;
   background: #1e1b3a;
   border-bottom: 1px solid #3a3760;
-  overflow: hidden;
 }
 
 .control-row {
@@ -75,6 +82,14 @@ input {
 
 input:focus {
   border-color: #a259ff;
+}
+
+input.open-count {
+  flex: 0 0 72px;
+  width: 72px;
+  min-width: 0;
+  padding: 10px 8px;
+  text-align: center;
 }
 
 .buttons {
@@ -135,11 +150,13 @@ button.danger {
 /* Área de la cuadrícula, debajo de la barra. Los encabezados se dibujan
    aquí; los webviews nativos ocupan el resto de cada celda. */
 .grid-area {
-  position: absolute;
+  position: fixed;
   top: var(--control-bar-height);
   left: 0;
   right: 0;
   bottom: 0;
+  overflow: hidden;
+  z-index: 1;
 }
 
 #headers {

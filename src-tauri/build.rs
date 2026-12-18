@@ -15,6 +15,7 @@ fn main() {
             "set_preset",
             "set_scale",
             "set_scroll",
+            "set_control_bar_height",
             "get_layout",
             "create_group",
             "rename_group",

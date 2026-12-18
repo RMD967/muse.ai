@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 /**
  * Barra de control + encabezados por pestaña.
@@ -57,6 +58,9 @@ const thumbEl = document.getElementById('scroll-thumb') as HTMLElement;
 const groupViewEl = document.getElementById('group-view') as HTMLSelectElement;
 const scaleLabelEl = document.getElementById('scale-label') as HTMLElement;
 const scrollLabelEl = document.getElementById('scroll-label') as HTMLElement;
+const controlBarEl = document.querySelector('.control-bar') as HTMLElement;
+const gridAreaEl = document.querySelector('.grid-area') as HTMLElement;
+const openCountEl = document.getElementById('open-count') as HTMLInputElement;
 
 let scrollY = 0;
 let maxScroll = 0;
@@ -161,9 +165,11 @@ function positionHeaders(): void {
   const gap = layout?.gap ?? 8;
   const headerHeight = layout?.header_height ?? 44;
   const height = headersEl.clientHeight;
-  const ahead = scrollY - (layout?.scroll_y ?? scrollY);
+  // tab.y ya viene desplazado desde Rust, en el mismo origen que el
+  // webview (y = 0 justo debajo de la barra). No se le resta otro
+  // scroll: eso subía los encabezados sobre la barra.
   for (const tab of layout?.tabs ?? []) {
-    const y = tab.y - ahead;
+    const y = tab.y;
     const frame = headersEl.querySelector<HTMLElement>(`.tab-frame[data-slot="${tab.slot}"]`);
     const header = headersEl.querySelector<HTMLElement>(`.tab-header[data-slot="${tab.slot}"]`);
     if (!frame || !header) continue;
@@ -216,6 +222,7 @@ function buildHeaders(tabs: TabInfo[]): void {
       void tabAction('refresh_tab', { label: tab.label }, `Pestaña ${tab.slot} refrescada.`)));
     header.appendChild(headerButton('✕', 'Cerrar (la sesión se guarda)', () =>
       void tabAction('close_tab', { label: tab.label }, `Pestaña ${tab.slot} cerrada; su sesión queda guardada.`)));
+    header.appendChild(headerButton('✎', `Renombrar pestaña ${tab.slot}`, () => beginRename(tab, title)));
 
     const menu = document.createElement('details');
     menu.className = 'tab-menu';
@@ -292,14 +299,47 @@ function renderHeaders(): void {
   positionHeaders();
 }
 
+let chromeSyncing = false;
+
+/** Mide la barra real (las dos filas) y se la pasa a Rust. La cuadrícula
+ * HTML y los WKWebView usan esa misma altura, así que no pueden
+ * desfasarse. */
+async function syncChromeHeight(): Promise<void> {
+  if (chromeSyncing) return;
+  const measured = Math.ceil(controlBarEl.getBoundingClientRect().height);
+  if (!Number.isFinite(measured) || measured < 96) return;
+  document.documentElement.style.setProperty('--control-bar-height', `${measured}px`);
+  gridAreaEl.style.top = `${measured}px`;
+  if (layout && Math.abs(layout.control_bar_height - measured) < 1) return;
+  chromeSyncing = true;
+  try {
+    const applied = await invoke<number>('set_control_bar_height', { height: measured });
+    document.documentElement.style.setProperty('--control-bar-height', `${applied}px`);
+    gridAreaEl.style.top = `${applied}px`;
+    if (!layout || Math.abs(layout.control_bar_height - applied) >= 1) {
+      await refreshLayout();
+    }
+  } catch {
+    // La barra sigue usable con el piso de 152px.
+  } finally {
+    chromeSyncing = false;
+  }
+}
+
 async function refreshLayout(): Promise<void> {
   try {
     layout = await invoke<LayoutInfo>('get_layout');
     if (!scrollbarEl.matches(':active')) scrollY = layout.scroll_y;
+    const bar = layout.control_bar_height;
+    if (Number.isFinite(bar) && bar >= 96) {
+      document.documentElement.style.setProperty('--control-bar-height', `${bar}px`);
+      gridAreaEl.style.top = `${bar}px`;
+    }
   } catch {
     // La barra sigue usable aunque falle la consulta.
   }
   renderHeaders();
+  void syncChromeHeight();
 }
 
 async function open(count: number): Promise<void> {
@@ -322,6 +362,31 @@ async function open(count: number): Promise<void> {
 
 document.querySelectorAll<HTMLButtonElement>('[data-open]').forEach((button) => {
   button.addEventListener('click', () => void open(Number(button.dataset.open)));
+});
+
+function openTyped(): void {
+  const raw = Number(openCountEl.value);
+  const want = Number.isFinite(raw) ? Math.floor(raw) : 0;
+  if (want < 1) {
+    showMessage('Escribe un número de pestañas, por ejemplo 12.', true);
+    return;
+  }
+  const max = layout?.max_tabs ?? 50;
+  const openNow = layout?.tabs.length ?? 0;
+  const room = Math.max(0, max - openNow);
+  if (room === 0) {
+    showMessage(`Ya llegaste al límite de ${max} pestañas.`, true);
+    return;
+  }
+  void open(Math.min(want, room, max));
+}
+
+document.getElementById('open-custom')?.addEventListener('click', () => openTyped());
+openCountEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    openTyped();
+  }
 });
 
 document.getElementById('close-all')?.addEventListener('click', () => {
@@ -456,7 +521,28 @@ scrollbarEl.addEventListener('pointerdown', (event) => {
   applyScroll(((event.clientY - rect.top) / rect.height) * maxScroll);
 });
 
-window.addEventListener('resize', () => void refreshLayout());
+let layoutRefreshQueued = false;
+function queueLayoutRefresh(): void {
+  if (layoutRefreshQueued) return;
+  layoutRefreshQueued = true;
+  requestAnimationFrame(() => {
+    layoutRefreshQueued = false;
+    void refreshLayout();
+  });
+}
+
+void listen<number>('hub-scroll', (event) => {
+  const next = event.payload;
+  if (typeof next === 'number' && Number.isFinite(next)) {
+    scrollY = Math.max(0, next);
+  }
+  queueLayoutRefresh();
+});
+
+window.addEventListener('resize', () => {
+  void syncChromeHeight();
+  queueLayoutRefresh();
+});
 void refreshLayout();
 window.setInterval(() => void refreshLayout(), 1500);
 
