@@ -114,7 +114,7 @@ La primera vez tarda, porque Rust compila Tauri y sus dependencias. Se abre
 la ventana única de Muse Hub:
 
 1. Pega la URL que quieres probar (por defecto trae
-   `https://radios-fbl-suite.vibepreview.app/`).
+   `https://muse.ai`).
 2. Da clic en **Abrir pestaña**, **+5**, **+10** o **+20**. Las pestañas
    aparecen dentro de la misma ventana, en cuadrícula, cada una con sus
    propias cookies: puedes iniciar sesión con una cuenta distinta en cada

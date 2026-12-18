@@ -17,6 +17,7 @@
     "allow-set-preset",
     "allow-set-scale",
     "allow-set-scroll",
+    "allow-set-control-bar-height",
     "allow-get-layout",
     "allow-create-group",
     "allow-rename-group",

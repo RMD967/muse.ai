@@ -27,19 +27,33 @@
 
 mod control;
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use serde::Serialize;
 use tauri::webview::WebviewBuilder;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewUrl, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl, WindowEvent,
+};
 
-/// Alto de la barra de control en píxeles lógicos. Debe coincidir con
-/// `--control-bar-height` en `src/styles.css`. En v0.2.0 eran 88px y el
-/// subtítulo de la marca quedaba pegado al borde inferior, tapado por la
-/// primera fila de pestañas; 104px le da aire y la cuadrícula empieza
-/// completamente debajo. Dos filas: abrir pestañas, y tamaño/scroll/grupos.
-const CONTROL_BAR_HEIGHT: f64 = 120.0;
+/// Piso de la barra de control en píxeles lógicos. La barra real puede
+/// ser más alta (dos filas: abrir, y tamaño/scroll/grupos); el frontend
+/// la mide y la manda con `set_control_bar_height`. Hasta esa medida,
+/// Rust y `--control-bar-height` usan este piso para que la cuadrícula
+/// no arranque encima de la segunda fila.
+const CONTROL_BAR_HEIGHT: f64 = 152.0;
+const MIN_CHROME: f64 = 96.0;
+const MAX_CHROME: f64 = 320.0;
+/// Por debajo de esto el webview se oculta: un alto de 0 o negativo en
+/// WKWebView revienta `setFrame`.
+const MIN_WEB_EXTENT: f64 = 8.0;
+const WHEEL_CLAMP: f64 = 800.0;
+/// Un relayout de 20+ WKWebView por evento de trackpad o de resize en
+/// vivo satura AppKit. Se coalescen a un pase como mucho cada 16 ms.
+const RELAYOUT_INTERVAL_MS: u64 = 16;
 /// Franja de encabezado (nombre, zoom, refrescar, cerrar) que el webview
 /// nativo no puede tapar. El frontend usa el mismo valor que manda Rust.
 const HEADER_HEIGHT: f64 = 44.0;
@@ -140,6 +154,9 @@ struct Pestanas {
     preset: String,
     scale: f64,
     scroll_y: f64,
+    /// Alto medido de la barra, en píxeles lógicos. Los webviews usan
+    /// este valor, no una constante que se haya quedado corta.
+    control_bar_height: f64,
     names: BTreeMap<u64, String>,
     groups: Vec<GroupInfo>,
     /// slot -> group id
@@ -156,6 +173,7 @@ impl Pestanas {
             preset: "libre".into(),
             scale: 1.0,
             scroll_y: 0.0,
+            control_bar_height: CONTROL_BAR_HEIGHT,
             names: BTreeMap::new(),
             groups: Vec::new(),
             assignments: BTreeMap::new(),
@@ -297,42 +315,156 @@ fn in_active_view(slot: u64, active: Option<&str>, assignments: &BTreeMap<u64, S
     }
 }
 
-/// Marco del webview en coordenadas de ventana. None = queda fuera y se oculta.
-/// El webview empieza debajo del encabezado y no entra en la barra ni en el canal.
-fn webview_frame(
+fn clean_scroll(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn apply_wheel(scroll: f64, delta: f64) -> f64 {
+    let delta = if delta.is_finite() {
+        delta.clamp(-WHEEL_CLAMP, WHEEL_CLAMP)
+    } else {
+        0.0
+    };
+    clean_scroll(clean_scroll(scroll) + delta)
+}
+
+fn clean_chrome(height: f64) -> f64 {
+    if height.is_finite() {
+        height.clamp(MIN_CHROME, MAX_CHROME)
+    } else {
+        CONTROL_BAR_HEIGHT
+    }
+}
+
+/// Píxeles físicos → puntos lógicos. `scale_factor` 0, NaN o negativo
+/// (o un tamaño no finito) no se usa: en Retina hay que dividir una sola
+/// vez, nunca tratar los físicos como lógicos ni al revés.
+fn logical_size(physical_w: u32, physical_h: u32, scale: f64) -> Option<(f64, f64)> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let width = physical_w as f64 / scale;
+    let height = physical_h as f64 / scale;
+    if !width.is_finite() || !height.is_finite() || width < 0.0 || height < 0.0 {
+        return None;
+    }
+    Some((width, height))
+}
+
+fn all_finite(values: &[f64]) -> bool {
+    values.iter().all(|value| value.is_finite())
+}
+
+/// Encabezado en coordenadas de la cuadrícula (y = 0 es el borde inferior
+/// de la barra; puede ser negativo si la celda ya salió por arriba) y
+/// webview en coordenadas de ventana. `web` None = ocultar.
+struct CellChrome {
+    header_x: f64,
+    header_y: f64,
+    header_w: f64,
+    header_h: f64,
+    web: Option<(f64, f64, f64, f64)>,
+}
+
+fn chrome_for_cell(
     cell: (f64, f64, f64, f64),
     scroll: f64,
     area_height: f64,
-) -> Option<(f64, f64, f64, f64)> {
+    control_bar: f64,
+) -> CellChrome {
+    let empty = CellChrome {
+        header_x: 0.0,
+        header_y: 0.0,
+        header_w: 0.0,
+        header_h: 0.0,
+        web: None,
+    };
     let (cx, cy, cw, ch) = cell;
+    if !all_finite(&[cx, cy, cw, ch, scroll, area_height, control_bar])
+        || control_bar < 0.0
+        || area_height < 0.0
+        || cw <= 1.0
+        || ch <= 1.0
+    {
+        return empty;
+    }
     let cell_top = cy - scroll;
     let cell_bottom = cell_top + ch;
-    if cell_bottom <= 0.0 || cell_top >= area_height {
-        return None;
+    if !cell_top.is_finite()
+        || !cell_bottom.is_finite()
+        || cell_bottom <= 0.0
+        || cell_top >= area_height
+    {
+        return empty;
     }
+    let header_x = cx + GAP / 2.0;
+    let header_y = cell_top + GAP / 2.0;
+    let header_w = (cw - GAP).max(1.0);
+    let header_h = (HEADER_HEIGHT - GAP / 2.0).max(1.0);
+    // El webview empieza justo donde termina el encabezado (mismo origen
+    // que el HTML) y nunca entra en la barra: si la celda ya se fue por
+    // arriba, se recorta a y = control_bar.
     let web_top = (cell_top + HEADER_HEIGHT).max(0.0);
     let web_bottom = if cell_bottom < area_height {
         cell_bottom - GAP / 2.0
     } else {
         area_height
     };
-    if web_bottom - web_top < 8.0 {
-        return None;
+    CellChrome {
+        header_x,
+        header_y,
+        header_w,
+        header_h,
+        web: sanitize_bounds(
+            header_x,
+            control_bar + web_top,
+            header_w,
+            web_bottom - web_top,
+            control_bar,
+        ),
     }
-    Some((
-        cx + GAP / 2.0,
-        CONTROL_BAR_HEIGHT + web_top,
-        (cw - GAP).max(1.0),
-        web_bottom - web_top,
-    ))
 }
 
-fn window_metrics(window: &tauri::Window) -> Option<(f64, f64)> {
+/// Descarta NaN, infinitos, altos negativos o nulos y cualquier marco que
+/// invada la barra. Si `y` queda por encima de `min_y`, se recorta.
+fn sanitize_bounds(x: f64, y: f64, w: f64, h: f64, min_y: f64) -> Option<(f64, f64, f64, f64)> {
+    if !all_finite(&[x, y, w, h, min_y]) || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let min_y = min_y.max(0.0);
+    let x = x.max(0.0);
+    let (y, h) = if y < min_y {
+        (min_y, h - (min_y - y))
+    } else {
+        (y, h)
+    };
+    if !all_finite(&[x, y, w, h]) || h < MIN_WEB_EXTENT || w < 1.0 {
+        return None;
+    }
+    if w > 16_000.0 || h > 16_000.0 || x > 16_000.0 || y > 16_000.0 {
+        return None;
+    }
+    Some((x, y, w, h))
+}
+
+fn webview_frame(
+    cell: (f64, f64, f64, f64),
+    scroll: f64,
+    area_height: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    chrome_for_cell(cell, scroll, area_height, CONTROL_BAR_HEIGHT).web
+}
+
+fn window_metrics(window: &tauri::Window, control_bar: f64) -> Option<(f64, f64)> {
     let inner = window.inner_size().ok()?;
     let scale = window.scale_factor().ok()?;
-    let width = inner.width as f64 / scale;
-    let height = inner.height as f64 / scale;
-    Some((content_width(width), (height - CONTROL_BAR_HEIGHT).max(0.0)))
+    let (width, height) = logical_size(inner.width, inner.height, scale)?;
+    let bar = clean_chrome(control_bar);
+    Some((content_width(width), (height - bar).max(0.0)))
 }
 
 fn view_tabs<'a>(guard: &'a Pestanas) -> Vec<&'a TabInfo> {
@@ -343,18 +475,139 @@ fn view_tabs<'a>(guard: &'a Pestanas) -> Vec<&'a TabInfo> {
         .collect()
 }
 
+/// Último marco aplicado a un hijo. Sirve para no llamar a AppKit si
+/// nada cambió (un resize duplicado, un wheel que no movió la celda).
+struct AppliedView {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    shown: bool,
+    /// `set_auto_resize(false)` ya se encoló. Sin eso, Tauri estira el
+    /// hijo con tasas de la ventana en cada `Resized` y tapa el encabezado.
+    frozen: bool,
+}
+
+enum ViewOp {
+    Hide,
+    Place { x: f64, y: f64, w: f64, h: f64 },
+}
+
+fn px(value: f64) -> i32 {
+    value.round().clamp(0.0, 16_000.0) as i32
+}
+
+/// Coalesce de relayout. En el hilo principal, `set_bounds` / `hide` /
+/// `show` de Tauri se ejecutan *al momento* (no se encolan). Llamarlos
+/// desde `WindowEvent::Resized` o desde `grid_wheel` (comando síncrono,
+/// dentro del callback de `WKScriptMessage`) muta el `NSView` en medio
+/// del layout de AppKit y tumba el proceso. Este gate solo *programa*
+/// el pase para el siguiente turno del event loop, y como mucho uno
+/// cada `RELAYOUT_INTERVAL_MS`.
+struct RelayoutGate {
+    scheduled: AtomicBool,
+    again: AtomicBool,
+    delay_armed: AtomicBool,
+    running: AtomicBool,
+    last_ms: AtomicU64,
+}
+
+impl RelayoutGate {
+    fn new() -> Self {
+        Self {
+            scheduled: AtomicBool::new(false),
+            again: AtomicBool::new(false),
+            delay_armed: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+            last_ms: AtomicU64::new(0),
+        }
+    }
+
+    /// true = hay que encolar un pase. Los demás avisos del mismo turno
+    /// solo marcan `again`.
+    fn note(&self) -> bool {
+        self.again.store(true, Ordering::Release);
+        !self.scheduled.swap(true, Ordering::AcqRel)
+    }
+}
+
+fn mono_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn schedule_relayout(app: &AppHandle) {
+    let gate = app.state::<Arc<RelayoutGate>>();
+    if !gate.note() {
+        return;
+    }
+    enqueue_relayout(app);
+}
+
+fn enqueue_relayout(app: &AppHandle) {
+    let app2 = app.clone();
+    let queued = app.run_on_main_thread(move || run_scheduled_relayout(&app2));
+    if queued.is_err() {
+        app.state::<Arc<RelayoutGate>>()
+            .scheduled
+            .store(false, Ordering::Release);
+    }
+}
+
+fn run_scheduled_relayout(app: &AppHandle) {
+    let gate = app.state::<Arc<RelayoutGate>>();
+    if gate.running.swap(true, Ordering::AcqRel) {
+        gate.again.store(true, Ordering::Release);
+        gate.scheduled.store(false, Ordering::Release);
+        return;
+    }
+    let now = mono_ms();
+    let last = gate.last_ms.load(Ordering::Acquire);
+    if last != 0 && now.saturating_sub(last) < RELAYOUT_INTERVAL_MS {
+        gate.again.store(true, Ordering::Release);
+        gate.scheduled.store(false, Ordering::Release);
+        gate.running.store(false, Ordering::Release);
+        arm_relayout_delay(app);
+        return;
+    }
+    gate.again.store(false, Ordering::Release);
+    gate.last_ms.store(now, Ordering::Release);
+    gate.scheduled.store(false, Ordering::Release);
+    relayout(app);
+    gate.running.store(false, Ordering::Release);
+    if gate.again.swap(false, Ordering::AcqRel) {
+        schedule_relayout(app);
+    }
+}
+
+fn arm_relayout_delay(app: &AppHandle) {
+    let gate = app.state::<Arc<RelayoutGate>>();
+    if gate.delay_armed.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(RELAYOUT_INTERVAL_MS));
+        let app3 = app2.clone();
+        let _ = app2.run_on_main_thread(move || {
+            app3.state::<Arc<RelayoutGate>>()
+                .delay_armed
+                .store(false, Ordering::Release);
+            schedule_relayout(&app3);
+        });
+    });
+}
+
 /// Reposiciona los webviews. Los que no están en el grupo activo se
 /// ocultan, no se cierran: la sesión del slot sigue viva.
 ///
-/// `set_auto_resize(false)` es obligatorio. Sin bounds explícitos, Tauri
-/// crea el hijo con ancho y alto al 100% de la ventana y, en cada
-/// resize, vuelve a estirarlo con esas tasas. Ese estirón tapa el
-/// encabezado y hace que el scroll parezca no mover la cuadrícula.
+/// Solo se llama desde `run_scheduled_relayout` (el turno *siguiente*
+/// del event loop). No desde `Resized` ni desde `grid_wheel`.
 fn relayout(app: &AppHandle) {
     let Some(window) = app.get_window("main") else {
         return;
     };
-    let (tabs, hidden, focused_label, preset, scale, scroll_y, active, assignments) = {
+    let (tabs, hidden, focused_label, preset, scale, scroll_y, control_bar) = {
         let state = app.state::<Mutex<Pestanas>>();
         let Ok(guard) = state.lock() else {
             return;
@@ -374,57 +627,156 @@ fn relayout(app: &AppHandle) {
             guard.preset.clone(),
             guard.scale,
             guard.scroll_y,
-            guard.active_group.clone(),
-            guard.assignments.clone(),
+            guard.control_bar_height,
         )
     };
-    let _ = (active, assignments);
-    for label in hidden {
-        if let Some(webview) = app.get_webview(&label) {
-            let _ = webview.set_auto_resize(false);
-            let _ = webview.hide();
-        }
-    }
-    if tabs.is_empty() {
-        return;
-    }
-    let Some((width, area_height)) = window_metrics(&window) else {
+    // La métrica de la ventana puede esperar al hilo principal. No
+    // sujetar el mutex de las pestañas mientras tanto.
+    let Some((width, area_height)) = window_metrics(&window, control_bar) else {
         return;
     };
+    let bar = clean_chrome(control_bar);
     let focused = focused_label
         .as_ref()
         .and_then(|label| tabs.iter().position(|tab| &tab.label == label));
-    let rects = cell_rects(tabs.len(), focused, width, area_height, &preset, scale);
-    let max_scroll = (content_height(tabs.len(), focused, width, area_height, &preset, scale)
-        - area_height)
-        .max(0.0);
-    let scroll = if focused.is_some() {
+    let rects = if tabs.is_empty() {
+        Vec::new()
+    } else {
+        cell_rects(tabs.len(), focused, width, area_height, &preset, scale)
+    };
+    let max_scroll = if tabs.is_empty() {
         0.0
     } else {
+        (content_height(tabs.len(), focused, width, area_height, &preset, scale) - area_height)
+            .max(0.0)
+    };
+    let scroll = if focused.is_some() {
+        0.0
+    } else if scroll_y.is_finite() {
         scroll_y.clamp(0.0, max_scroll)
+    } else {
+        0.0
     };
 
+    let mut wanted: Vec<(String, ViewOp)> = Vec::with_capacity(hidden.len() + tabs.len());
+    for label in hidden {
+        wanted.push((label, ViewOp::Hide));
+    }
     for (tab, cell) in tabs.iter().zip(rects) {
-        let Some(webview) = app.get_webview(&tab.label) else {
+        let op = match chrome_for_cell(cell, scroll, area_height, bar).web {
+            Some((x, y, w, h)) => ViewOp::Place { x, y, w, h },
+            None => ViewOp::Hide,
+        };
+        wanted.push((tab.label.clone(), op));
+    }
+
+    let cache_state = app.state::<Mutex<HashMap<String, AppliedView>>>();
+    let mut pending = Vec::new();
+    if let Ok(cache) = cache_state.lock() {
+        for (label, op) in wanted {
+            let prev = cache.get(&label);
+            let flags = prev.map(AppliedView::flags).unwrap_or(ViewFlags {
+                shown: false,
+                frozen: false,
+            });
+            let skip = match (&op, prev) {
+                (ViewOp::Hide, Some(prev)) => !prev.shown,
+                (ViewOp::Place { x, y, w, h, .. }, Some(prev))
+                    if prev.shown
+                        && prev.frozen
+                        && (prev.x, prev.y, prev.w, prev.h) == (px(*x), px(*y), px(*w), px(*h)) =>
+                {
+                    true
+                }
+                _ => false,
+            };
+            if !skip {
+                pending.push((label, op, flags));
+            }
+        }
+    } else {
+        return;
+    }
+
+    for (label, op, flags) in pending {
+        let Some(webview) = app.get_webview(&label) else {
             continue;
         };
-        let _ = webview.set_auto_resize(false);
-        let Some((x, y, w, h)) = webview_frame(cell, scroll, area_height) else {
-            let _ = webview.hide();
-            continue;
-        };
-        let _ = webview.show();
-        let _ = webview.set_bounds(tauri::Rect {
-            position: LogicalPosition::new(x, y).into(),
-            size: LogicalSize::new(w, h).into(),
-        });
+        let applied = catch_unwind(AssertUnwindSafe(|| apply_view_op(&webview, &op, flags)));
+        match applied {
+            Ok(Some(view)) => {
+                if let Ok(mut cache) = cache_state.lock() {
+                    cache.insert(label, view);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {
+                eprintln!("Muse Hub: no se pudo mover {label}; se reintenta en el siguiente pase");
+            }
+        }
     }
 }
 
-fn relayout_soon(app: &AppHandle) {
-    relayout(app);
-    let later = app.clone();
-    let _ = app.run_on_main_thread(move || relayout(&later));
+#[derive(Clone, Copy)]
+struct ViewFlags {
+    shown: bool,
+    frozen: bool,
+}
+
+impl AppliedView {
+    fn flags(&self) -> ViewFlags {
+        ViewFlags {
+            shown: self.shown,
+            frozen: self.frozen,
+        }
+    }
+}
+
+fn freeze_autoresize(webview: &tauri::Webview, flags: &ViewFlags) -> bool {
+    if flags.frozen {
+        return true;
+    }
+    webview.set_auto_resize(false).is_ok()
+}
+
+fn apply_view_op(webview: &tauri::Webview, op: &ViewOp, flags: ViewFlags) -> Option<AppliedView> {
+    match op {
+        ViewOp::Hide => {
+            let frozen = freeze_autoresize(webview, &flags);
+            // Sin caché el hijo nace visible: hay que ocultarlo igual.
+            if flags.shown || !flags.frozen {
+                webview.hide().ok()?;
+            }
+            Some(AppliedView {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+                shown: false,
+                frozen,
+            })
+        }
+        ViewOp::Place { x, y, w, h, .. } => {
+            let frozen = freeze_autoresize(webview, &flags);
+            webview
+                .set_bounds(tauri::Rect {
+                    position: LogicalPosition::new(*x, *y).into(),
+                    size: LogicalSize::new(*w, *h).into(),
+                })
+                .ok()?;
+            if !flags.shown {
+                webview.show().ok()?;
+            }
+            Some(AppliedView {
+                x: px(*x),
+                y: px(*y),
+                w: px(*w),
+                h: px(*h),
+                shown: true,
+                frozen,
+            })
+        }
+    }
 }
 
 /// Slots a abrir. Sin `preferred`, los libres más bajos (el mismo orden
@@ -506,7 +858,15 @@ pub(crate) fn open_tabs_impl(
             LogicalSize::new(100.0, 100.0),
         );
         match result {
-            Ok(_) => opened.push(tab),
+            Ok(_) => {
+                // Apaga el autoresize antes de que un Resized estire el hijo
+                // al 100% de la ventana. Desde un hilo de worker esto solo
+                // se encola; no toca AppKit aquí.
+                if let Some(webview) = app.get_webview(&tab.label) {
+                    let _ = webview.set_auto_resize(false);
+                }
+                opened.push(tab);
+            }
             Err(error) => {
                 if let Ok(mut guard) = state.lock() {
                     if opened.is_empty() {
@@ -523,7 +883,7 @@ pub(crate) fn open_tabs_impl(
             }
         }
     }
-    relayout_soon(app);
+    schedule_relayout(app);
     Ok(opened)
 }
 
@@ -535,6 +895,8 @@ const GRID_WHEEL_SCRIPT: &str = r#"
 (function () {
   if (window.__museHubGridWheel) return;
   window.__museHubGridWheel = true;
+  var pendingDelta = 0;
+  var wheelScheduled = false;
   window.addEventListener('wheel', function (event) {
     if (event.ctrlKey || event.metaKey) return;
     var node = event.target;
@@ -554,9 +916,20 @@ const GRID_WHEEL_SCRIPT: &str = r#"
       node = node.parentElement;
     }
     if (pageCanScroll && !event.shiftKey) return;
-    var internals = window.__TAURI_INTERNALS__;
-    if (!internals || !internals.invoke) return;
-    internals.invoke('grid_wheel', { delta: event.deltaY }).catch(function () {});
+    var delta = event.deltaY;
+    if (typeof delta !== 'number' || !isFinite(delta) || delta === 0) return;
+    pendingDelta += delta;
+    if (wheelScheduled) return;
+    wheelScheduled = true;
+    requestAnimationFrame(function () {
+      wheelScheduled = false;
+      var batched = pendingDelta;
+      pendingDelta = 0;
+      if (!batched) return;
+      var internals = window.__TAURI_INTERNALS__;
+      if (!internals || !internals.invoke) return;
+      internals.invoke('grid_wheel', { delta: batched }).catch(function () {});
+    });
   }, { capture: true, passive: true });
 })();
 "#;
@@ -583,7 +956,7 @@ pub(crate) fn close_tab_impl(app: &AppHandle, label: &str) -> Result<(), String>
             .close()
             .map_err(|error| format!("No se pudo cerrar la pestaña: {error}"))?;
     }
-    relayout_soon(app);
+    schedule_relayout(app);
     Ok(())
 }
 
@@ -691,15 +1064,11 @@ async fn set_focus(
         };
         guard.focused_label.clone()
     };
-    relayout_soon(&app);
+    schedule_relayout(&app);
     Ok(focused)
 }
 
-fn build_layout(app: &AppHandle, guard: &Pestanas) -> LayoutInfo {
-    let (width, area_height) = app
-        .get_window("main")
-        .and_then(|window| window_metrics(&window))
-        .unwrap_or((800.0, 600.0));
+fn build_layout(guard: &Pestanas, width: f64, area_height: f64) -> LayoutInfo {
     let visible = view_tabs(guard);
     let focused_label = guard
         .focused_label
@@ -736,7 +1105,7 @@ fn build_layout(app: &AppHandle, guard: &Pestanas) -> LayoutInfo {
     let scroll = if focused.is_some() {
         0.0
     } else {
-        guard.scroll_y.clamp(0.0, max_scroll)
+        clean_scroll(guard.scroll_y).min(max_scroll.max(0.0))
     };
     let row_height = rects.first().map(|rect| rect.3).unwrap_or(area_height);
     let mut placed = Vec::with_capacity(guard.tabs.len());
@@ -784,7 +1153,7 @@ fn build_layout(app: &AppHandle, guard: &Pestanas) -> LayoutInfo {
         max_scroll,
         row_height,
         content_height: content,
-        control_bar_height: CONTROL_BAR_HEIGHT,
+        control_bar_height: guard.control_bar_height,
         header_height: HEADER_HEIGHT,
         gap: GAP,
         gutter: SCROLL_GUTTER,
@@ -801,8 +1170,40 @@ async fn get_layout(
     app: AppHandle,
     state: State<'_, Mutex<Pestanas>>,
 ) -> Result<LayoutInfo, String> {
+    // inner_size espera al hilo principal si se llama desde el worker de
+    // un comando async. No sujetar el mutex mientras tanto: el relayout
+    // del hilo principal también lo necesita.
+    let bar = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.control_bar_height
+    };
+    let (width, area_height) = app
+        .get_window("main")
+        .and_then(|window| window_metrics(&window, bar))
+        .unwrap_or((800.0, 600.0));
     let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
-    Ok(build_layout(&app, &guard))
+    Ok(build_layout(&guard, width, area_height))
+}
+
+/// El frontend mide la barra (las dos filas) y Rust usa esa altura para
+/// no meter webviews encima de ella.
+#[tauri::command]
+fn set_control_bar_height(
+    app: AppHandle,
+    state: State<'_, Mutex<Pestanas>>,
+    height: f64,
+) -> Result<f64, String> {
+    let applied = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let next = clean_chrome(height);
+        if (guard.control_bar_height - next).abs() < 0.5 {
+            return Ok(guard.control_bar_height);
+        }
+        guard.control_bar_height = next;
+        next
+    };
+    schedule_relayout(&app);
+    Ok(applied)
 }
 
 /// Preset de aspecto por celda (v0.5.0). Al cambiar, scroll a 0.
@@ -823,7 +1224,7 @@ async fn set_preset(
         guard.scroll_y = 0.0;
     }
     save_layout(&app);
-    relayout_soon(&app);
+    schedule_relayout(&app);
     Ok(preset)
 }
 
@@ -841,7 +1242,7 @@ async fn set_scale(
         guard.scale
     };
     save_layout(&app);
-    relayout_soon(&app);
+    schedule_relayout(&app);
     Ok(applied)
 }
 
@@ -855,24 +1256,31 @@ async fn set_scroll(
 ) -> Result<f64, String> {
     let applied = {
         let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
-        guard.scroll_y = scroll_y.max(0.0);
+        guard.scroll_y = clean_scroll(scroll_y);
         guard.scroll_y
     };
-    relayout_soon(&app);
+    schedule_relayout(&app);
     Ok(applied)
 }
 
 #[tauri::command]
 fn grid_wheel(app: AppHandle, delta: f64) -> Result<(), String> {
-    let state = app.state::<Mutex<Pestanas>>();
-    {
+    let scroll = {
+        let state = app.state::<Mutex<Pestanas>>();
         let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
         if guard.focused_label.is_some() {
             return Ok(());
         }
-        guard.scroll_y = (guard.scroll_y + delta.clamp(-800.0, 800.0)).max(0.0);
+        guard.scroll_y = apply_wheel(guard.scroll_y, delta);
+        guard.scroll_y
+    };
+    // Solo estado + un pase diferido. set_bounds aquí sería síncrono
+    // (estamos en el hilo principal, dentro del mensaje de la página) y
+    // tumba WKWebView.
+    schedule_relayout(&app);
+    if let Some(webview) = app.get_webview("main") {
+        let _ = webview.emit("hub-scroll", scroll);
     }
-    relayout_soon(&app);
     Ok(())
 }
 
@@ -1053,7 +1461,7 @@ fn delete_group(app: AppHandle, id: String) -> Result<(), String> {
         }
     }
     save_layout(&app);
-    relayout_soon(&app);
+    schedule_relayout(&app);
     Ok(())
 }
 
@@ -1083,7 +1491,7 @@ fn set_active_group(app: AppHandle, group_id: Option<String>) -> Result<(), Stri
         guard.scroll_y = 0.0;
     }
     save_layout(&app);
-    relayout_soon(&app);
+    schedule_relayout(&app);
     Ok(())
 }
 
@@ -1108,7 +1516,7 @@ fn assign_group(app: AppHandle, slot: u64, group_id: Option<String>) -> Result<(
         }
     }
     save_layout(&app);
-    relayout_soon(&app);
+    schedule_relayout(&app);
     Ok(())
 }
 
@@ -1170,7 +1578,7 @@ fn split_groups(app: AppHandle, count: u32) -> Result<Vec<GroupInfo>, String> {
         groups
     };
     save_layout(&app);
-    relayout_soon(&app);
+    schedule_relayout(&app);
     Ok(groups)
 }
 
@@ -1401,13 +1809,15 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(Mutex::new(Pestanas::new()))
+        .manage(Arc::new(RelayoutGate::new()))
+        .manage(Mutex::new(HashMap::<String, AppliedView>::new()))
         .setup(|app| {
             load_layout(app.handle());
             if let Some(window) = app.get_window("main") {
                 let handle = app.handle().clone();
                 window.on_window_event(move |event| {
                     if let WindowEvent::Resized(_) = event {
-                        relayout_soon(&handle);
+                        schedule_relayout(&handle);
                     }
                 });
             }
@@ -1426,6 +1836,7 @@ pub fn run() {
             set_preset,
             set_scale,
             set_scroll,
+            set_control_bar_height,
             grid_wheel,
             get_layout,
             create_group,
@@ -1576,5 +1987,148 @@ mod tests {
         assert_eq!(grid_dims(6), (3, 2));
         assert_eq!(grid_dims(20), (5, 4));
         assert_eq!(grid_dims(50), (8, 7));
+    }
+
+    #[test]
+    fn logical_size_divides_retina_once_and_rejects_bad_scale() {
+        assert_eq!(logical_size(2800, 1800, 2.0), Some((1400.0, 900.0)));
+        assert_eq!(logical_size(1400, 900, 1.0), Some((1400.0, 900.0)));
+        assert!(logical_size(1400, 900, 0.0).is_none());
+        assert!(logical_size(1400, 900, -2.0).is_none());
+        assert!(logical_size(1400, 900, f64::NAN).is_none());
+        assert!(logical_size(1400, 900, f64::INFINITY).is_none());
+    }
+
+    #[test]
+    fn sanitize_bounds_clips_the_control_bar_and_drops_garbage() {
+        let bar = CONTROL_BAR_HEIGHT;
+        let frame = sanitize_bounds(10.0, bar - 30.0, 200.0, 80.0, bar).unwrap();
+        assert!((frame.1 - bar).abs() < 0.01);
+        assert!((frame.3 - 50.0).abs() < 0.01);
+        assert!(sanitize_bounds(0.0, bar, 100.0, 4.0, bar).is_none());
+        assert!(sanitize_bounds(f64::NAN, 10.0, 10.0, 10.0, bar).is_none());
+        assert!(sanitize_bounds(0.0, f64::INFINITY, 10.0, 10.0, bar).is_none());
+        assert!(sanitize_bounds(-5.0, bar, -1.0, 40.0, bar).is_none());
+        assert!(sanitize_bounds(0.0, bar, 20_000.0, 40.0, bar).is_none());
+    }
+
+    #[test]
+    fn wheel_and_chrome_inputs_cannot_go_non_finite() {
+        assert_eq!(apply_wheel(10.0, 50.0), 60.0);
+        assert_eq!(apply_wheel(10.0, -100.0), 0.0);
+        assert_eq!(apply_wheel(0.0, 5_000.0), WHEEL_CLAMP);
+        assert_eq!(apply_wheel(0.0, f64::NAN), 0.0);
+        assert_eq!(apply_wheel(f64::NAN, 12.0), 12.0);
+        assert_eq!(clean_scroll(-4.0), 0.0);
+        assert_eq!(clean_chrome(10.0), MIN_CHROME);
+        assert_eq!(clean_chrome(10_000.0), MAX_CHROME);
+        assert_eq!(clean_chrome(f64::NAN), CONTROL_BAR_HEIGHT);
+        assert!((clean_chrome(180.0) - 180.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn relayout_gate_coalesces_a_burst_into_one_pass() {
+        let gate = RelayoutGate::new();
+        assert!(gate.note());
+        for _ in 0..40 {
+            assert!(!gate.note());
+        }
+        assert!(gate.again.load(Ordering::Acquire));
+        assert!(gate.scheduled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn scrolled_webviews_stay_flush_under_headers_and_off_the_bar() {
+        // 1400×900 lógicos: lo que inner_size/scale_factor da en Retina 2x
+        // a partir de 2800×1800 físicos. El marco tiene que salir en
+        // puntos, no en píxeles físicos.
+        let (window_w, window_h) = logical_size(2800, 1800, 2.0).unwrap();
+        let width = content_width(window_w);
+        let area = (window_h - CONTROL_BAR_HEIGHT).max(0.0);
+        for n in [1usize, 8, 20, 25] {
+            for preset in ["libre", "16:9", "9:16", "1:1"] {
+                for scale in [0.6_f64, 1.0, 1.8] {
+                    let rects = cell_rects(n, None, width, area, preset, scale);
+                    let content = content_height(n, None, width, area, preset, scale);
+                    let max_scroll = (content - area).max(0.0);
+                    let (cols, _) = grid_dims(n);
+                    for scroll in [
+                        0.0,
+                        17.0,
+                        max_scroll * 0.5,
+                        max_scroll,
+                        max_scroll + 80.0,
+                        -40.0,
+                    ] {
+                        let mut webs = Vec::new();
+                        for (index, cell) in rects.iter().copied().enumerate() {
+                            let chrome = chrome_for_cell(cell, scroll, area, CONTROL_BAR_HEIGHT);
+                            let Some((x, y, w, h)) = chrome.web else {
+                                continue;
+                            };
+                            assert!(
+                                x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()
+                            );
+                            assert!(y + 0.01 >= CONTROL_BAR_HEIGHT, "el webview tapa la barra");
+                            assert!(w >= 1.0 && h >= MIN_WEB_EXTENT);
+                            assert!(x >= 0.0);
+                            assert!((x - chrome.header_x).abs() < 0.05);
+                            assert!((w - chrome.header_w).abs() < 0.05);
+                            let header_bottom = chrome.header_y + chrome.header_h;
+                            let expected = CONTROL_BAR_HEIGHT + header_bottom.max(0.0);
+                            assert!(
+                                (y - expected).abs() < 0.05,
+                                "el webview no arranca al ras del encabezado"
+                            );
+                            // En la primera celda, con scroll 0, la Y es lógica (~196), no el doble de Retina.
+                            if index == 0
+                                && scroll == 0.0
+                                && (scale - 1.0).abs() < 0.01
+                                && preset == "libre"
+                            {
+                                assert!(y < CONTROL_BAR_HEIGHT + HEADER_HEIGHT + 1.0);
+                                assert!(y > 100.0);
+                            }
+                            webs.push((index, y + h));
+                        }
+                        if !scroll.is_finite() || scroll < 0.0 || scroll > max_scroll || cols == 0 {
+                            continue;
+                        }
+                        for (index, bottom) in webs {
+                            let next = index + cols;
+                            if next >= rects.len() {
+                                continue;
+                            }
+                            let below =
+                                chrome_for_cell(rects[next], scroll, area, CONTROL_BAR_HEIGHT);
+                            let header_top = CONTROL_BAR_HEIGHT + below.header_y;
+                            if below.header_h > 0.0 && header_top >= CONTROL_BAR_HEIGHT {
+                                assert!(
+                                    bottom <= header_top + 0.05,
+                                    "la fila de arriba tapa el encabezado de la de abajo"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Basura: no panica y no devuelve un marco.
+        assert!(
+            chrome_for_cell((0.0, 0.0, 100.0, 100.0), f64::NAN, area, CONTROL_BAR_HEIGHT)
+                .web
+                .is_none()
+        );
+        assert!(
+            chrome_for_cell((0.0, 0.0, 0.0, 100.0), 0.0, area, CONTROL_BAR_HEIGHT)
+                .web
+                .is_none()
+        );
+        assert!(
+            chrome_for_cell((0.0, 0.0, 100.0, 100.0), 0.0, 0.0, CONTROL_BAR_HEIGHT)
+                .web
+                .is_none()
+        );
+        assert!(webview_frame((f64::NAN, 0.0, 10.0, 10.0), 0.0, area).is_none());
     }
 }
