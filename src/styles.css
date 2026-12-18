@@ -1,0 +1,205 @@
+:root {
+  /* Debe coincidir con CONTROL_BAR_HEIGHT en src-tauri/src/lib.rs. */
+  --control-bar-height: 104px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: #191830;
+  color: #f2f0ff;
+  font-family: "Nunito Sans", -apple-system, "Segoe UI", sans-serif;
+  overflow: hidden;
+}
+
+/* Barra de control: alto fijo compartido con Rust. La cuadrícula de
+   pestañas nativas empieza completamente debajo de esta franja. */
+.control-bar {
+  height: var(--control-bar-height);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  background: #1e1b3a;
+  border-bottom: 1px solid #3a3760;
+  overflow: hidden;
+}
+
+.brand {
+  flex: 0 0 auto;
+}
+
+h1 {
+  margin: 0;
+  font-family: "League Spartan", -apple-system, "Segoe UI", sans-serif;
+  font-weight: 900;
+  font-size: 24px;
+  letter-spacing: 0.5px;
+  line-height: 1.1;
+}
+
+.subtitle {
+  margin: 3px 0 0;
+  color: #b9b4d9;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+input {
+  flex: 1 1 auto;
+  min-width: 160px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid #3a3760;
+  background: #232040;
+  color: #f2f0ff;
+  font-size: 15px;
+  outline: none;
+}
+
+input:focus {
+  border-color: #a259ff;
+}
+
+.buttons {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+button {
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid #3a3760;
+  background: #232040;
+  color: #f2f0ff;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button:hover {
+  border-color: #a259ff;
+}
+
+button.primary {
+  background: #a259ff;
+  border-color: #a259ff;
+  color: #ffffff;
+}
+
+button.danger {
+  border-color: #7a2b3a;
+  color: #ffb3c0;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.message {
+  flex: 0 1 220px;
+  min-width: 0;
+  margin: 0;
+  color: #b9b4d9;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.message.error {
+  color: #ffb3c0;
+}
+
+/* Área de la cuadrícula, debajo de la barra. Los encabezados se dibujan
+   aquí; los webviews nativos ocupan el resto de cada celda. */
+.grid-area {
+  position: absolute;
+  top: var(--control-bar-height);
+  left: 0;
+  right: 0;
+  bottom: 0;
+}
+
+#headers {
+  position: absolute;
+  inset: 0;
+}
+
+.tab-header {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  background: #232040;
+  border: 1px solid #3a3760;
+  border-bottom: 2px solid #a259ff;
+  border-radius: 8px 8px 0 0;
+  overflow: hidden;
+}
+
+.tab-title {
+  font-weight: 800;
+  font-size: 13.5px;
+  white-space: nowrap;
+  margin-right: auto;
+}
+
+.tab-zoom {
+  font-size: 12px;
+  color: #b9b4d9;
+  min-width: 38px;
+  text-align: center;
+}
+
+button.tab-btn {
+  padding: 4px 9px;
+  font-size: 13px;
+  border-radius: 7px;
+}
+
+.empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 32px;
+  text-align: center;
+  color: #b9b4d9;
+  font-size: 17px;
+  line-height: 1.6;
+  pointer-events: none;
+}
+
+.empty span {
+  max-width: 560px;
+}
+
+/* Borde morado por celda (v0.4.0): distingue cada pestaña. */
+.tab-frame {
+  position: absolute;
+  border: 2px solid #a259ff;
+  border-radius: 10px;
+  pointer-events: none;
+}
+
+.tab-frame.focused {
+  border-width: 3px;
+  box-shadow: 0 0 12px rgba(162, 89, 255, 0.55);
+}
