@@ -9,7 +9,7 @@ cookies**, como si cada una fuera un navegador distinto.
 - Con **2**, quedan **lado a lado**.
 - Con **4**, en 2x2; con **20**, en 5x4. La cuadrícula se reacomoda sola al
   abrir o cerrar pestañas y al cambiar el tamaño de la ventana.
-- Máximo **20 pestañas** a la vez.
+- Máximo **50 pestañas** a la vez.
 
 Sirve para probar una app con varias sesiones al mismo tiempo desde un solo
 lugar: por ejemplo, iniciar sesión con 20 cuentas distintas en la misma
@@ -49,7 +49,7 @@ navegación de la pestaña: cookies, local storage, IndexedDB y caché.
 
 Desde **v0.3.0** el identificador es **estable y determinista por slot**:
 la Pestaña 1 siempre usa el mismo perfil, la Pestaña 2 el suyo, y así
-hasta la 20, entre reinicios y actualizaciones. Por eso **las sesiones se
+hasta la 50, entre reinicios y actualizaciones. Por eso **las sesiones se
 quedan como están**: cierras la app, la vuelves a abrir, abres las mismas
 pestañas y cada una sigue con su sesión iniciada. Actualizar el código o
 reemplazar la carpeta del proyecto **no borra las sesiones**, porque los
