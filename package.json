@@ -1,0 +1,23 @@
+{
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-updater": "^2",
+    "@tauri-apps/plugin-process": "^2"
+  },
+  "description": "Muse Hub: una ventana con una cuadrícula de pestañas, cada una con sus propias cookies.",
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "typescript": "^5.7.0",
+    "vite": "^8.4.4"
+  },
+  "name": "muse-hub",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "type": "module",
+  "version": "0.4.0"
+}
