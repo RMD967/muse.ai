@@ -75,6 +75,23 @@
       </p>
     </main>
 
+    <!-- Selector de links externos (v0.6.1): popups/window.open de las
+         pestañas preguntan dónde abrirse. -->
+    <div id="link-dialog" class="link-dialog" hidden>
+      <div class="link-dialog-box">
+        <h2>¿Dónde abro este link?</h2>
+        <p id="link-dialog-url" class="link-dialog-url"></p>
+        <button id="link-open-browser" class="primary">Navegador predeterminado de la Mac</button>
+        <label>
+          Pestaña existente de Muse Hub
+          <select id="link-tab-select" aria-label="Pestaña existente"></select>
+        </label>
+        <button id="link-open-tab">Abrir en esa pestaña</button>
+        <button id="link-open-new">Pestaña nueva en Muse Hub</button>
+        <button id="link-cancel" class="danger">Cancelar</button>
+      </div>
+    </div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
