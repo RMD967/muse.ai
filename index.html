@@ -7,52 +7,73 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
-    <!-- Barra de control: alto fijo de 104px. Rust reserva esta franja y
+    <!-- Barra de control: alto fijo de 120px. Rust reserva esta franja y
          acomoda las pestañas (webviews hijos nativos) debajo de ella.
          El alto debe coincidir con CONTROL_BAR_HEIGHT en lib.rs. -->
     <header class="control-bar">
-      <div class="brand">
-        <h1>Muse Hub</h1>
-        <p class="subtitle">Cada pestaña, sus propias cookies.</p>
+      <div class="control-row">
+        <div class="brand">
+          <h1>Muse Hub</h1>
+          <p class="subtitle">Cada pestaña, sus propias cookies.</p>
+        </div>
+
+        <input
+          id="url"
+          type="url"
+          value="https://radios-fbl-suite.vibepreview.app/"
+          spellcheck="false"
+          autocomplete="off"
+          aria-label="URL a abrir"
+        />
+
+        <div class="buttons">
+          <button class="primary" data-open="1">Abrir pestaña</button>
+          <button data-open="5">+5</button>
+          <button data-open="10">+10</button>
+          <button data-open="20">+20</button>
+        </div>
+
+        <div class="status">
+          <span>Pestañas: <strong id="count">0</strong>/50</span>
+          <button id="close-all" class="danger">Cerrar todas</button>
+        </div>
       </div>
 
-      <input
-        id="url"
-        type="url"
-        value="https://radios-fbl-suite.vibepreview.app/"
-        spellcheck="false"
-        autocomplete="off"
-        aria-label="URL a abrir"
-      />
+      <div class="control-row">
+        <label class="preset-label">
+          Tamaño
+          <select id="preset" aria-label="Tamaño de celda">
+            <option value="libre">Libre</option>
+            <option value="16:9">1920×1080</option>
+            <option value="9:16">1080×1920</option>
+            <option value="1:1">Cuadrado</option>
+          </select>
+        </label>
 
-      <div class="buttons">
-        <button class="primary" data-open="1">Abrir pestaña</button>
-        <button data-open="5">+5</button>
-        <button data-open="10">+10</button>
-        <button data-open="20">+20</button>
+        <div class="scale-buttons">
+          <button id="scale-down" type="button" title="Celdas más chicas">−</button>
+          <span id="scale-label" class="meter">100%</span>
+          <button id="scale-up" type="button" title="Celdas más grandes">+</button>
+        </div>
+
+        <div class="scroll-buttons">
+          <button id="scroll-up" type="button" title="Subir una fila">▲</button>
+          <span id="scroll-label" class="meter">1/1</span>
+          <button id="scroll-down" type="button" title="Bajar una fila">▼</button>
+        </div>
+
+        <label class="preset-label">
+          Grupo
+          <select id="group-view" aria-label="Grupo visible"></select>
+        </label>
+        <button id="group-add" type="button" title="Crear un grupo vacío">+ Grupo</button>
+        <button id="group-split-2" type="button" title="Reparte las pestañas abiertas en 2 grupos, sin cerrarlas">En 2</button>
+        <button id="group-split-3" type="button" title="Reparte las pestañas abiertas en 3 grupos, sin cerrarlas">En 3</button>
+        <button id="group-rename" type="button">Renombrar</button>
+        <button id="group-delete" type="button">Quitar grupo</button>
+
+        <p id="message" class="message" role="status"></p>
       </div>
-
-      <label class="preset-label">
-        Tamaño
-        <select id="preset" aria-label="Tamaño de celda">
-          <option value="libre">Libre</option>
-          <option value="16:9">1920×1080</option>
-          <option value="9:16">1080×1920</option>
-          <option value="1:1">Cuadrado</option>
-        </select>
-      </label>
-
-      <div class="scroll-buttons">
-        <button id="scroll-up" title="Subir la cuadrícula">▲</button>
-        <button id="scroll-down" title="Bajar la cuadrícula">▼</button>
-      </div>
-
-      <div class="status">
-        <span>Pestañas: <strong id="count">0</strong>/50</span>
-        <button id="close-all" class="danger">Cerrar todas</button>
-      </div>
-
-      <p id="message" class="message" role="status"></p>
     </header>
 
     <!-- Área de la cuadrícula. Las pestañas reales son webviews nativos

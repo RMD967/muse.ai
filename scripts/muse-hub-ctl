@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Cliente de la API local de Muse Hub.
+
+Lee host, puerto y token de ~/.muse-hub/control.json (o de la ruta en
+MUSE_HUB_CONTROL) y habla solo con 127.0.0.1. No imprime el token.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+
+def control_path() -> Path:
+    override = os.environ.get("MUSE_HUB_CONTROL")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".muse-hub" / "control.json"
+
+
+def load_config() -> dict:
+    path = control_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        sys.exit(f"No está {path}. Abre Muse Hub y vuelve a intentar.")
+    except json.JSONDecodeError:
+        sys.exit(f"{path} no es JSON válido. Borra el archivo y reinicia Muse Hub.")
+    host = data.get("host")
+    port = data.get("port")
+    token = data.get("token")
+    if host != "127.0.0.1" or not isinstance(port, int) or not isinstance(token, str) or len(token) < 32:
+        sys.exit(f"{path} no tiene host 127.0.0.1, puerto y token. Reinicia Muse Hub.")
+    return data
+
+
+def request(method: str, path: str, body: dict | None = None, timeout: float = 45) -> tuple[int, object]:
+    config = load_config()
+    url = f"http://{config['host']}:{config['port']}{path}"
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Authorization", f"Bearer {config['token']}")
+    req.add_header("Accept", "application/json")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            raw = response.read().decode("utf-8")
+            status = response.status
+    except urllib.error.HTTPError as error:
+        raw = error.read().decode("utf-8", errors="replace")
+        status = error.code
+    except urllib.error.URLError as error:
+        sys.exit(f"No se pudo conectar a Muse Hub en {url}: {error.reason}. ¿La app está abierta?")
+    try:
+        parsed = json.loads(raw) if raw else None
+    except json.JSONDecodeError:
+        print(raw)
+        sys.exit(1)
+    return status, parsed
+
+
+def print_and_exit(status: int, payload: object) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    if status >= 400:
+        sys.exit(1)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="muse-hub-ctl",
+        description="Controla las pestañas muse.ai abiertas en Muse Hub (solo en esta Mac).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("health", help="Comprueba que la API responde")
+    sub.add_parser("tabs", help="Lista las pestañas abiertas")
+
+    open_cmd = sub.add_parser("open", help="Abre pestañas en los slots libres, o en un slot")
+    open_cmd.add_argument("--url", help="Por defecto https://muse.ai")
+    open_cmd.add_argument("--count", type=int, default=1)
+    open_cmd.add_argument("--slot", type=int, help="Slot 1-50 ya usado por esa cuenta. No borra la sesión.")
+
+    for name, help_text in (
+        ("refresh", "Recarga la pestaña sin borrar cookies"),
+        ("close", "Cierra la pestaña y conserva la sesión del slot"),
+        ("state", "Lee cuenta, estado, mensajes, botones y el campo de texto"),
+    ):
+        cmd = sub.add_parser(name, help=help_text)
+        cmd.add_argument("slot", type=int)
+
+    sub.add_parser("states", help="Lee el estado de todas las pestañas abiertas")
+
+    eval_cmd = sub.add_parser("eval", help="Evalúa una expresión JavaScript en la pestaña")
+    eval_cmd.add_argument("slot", type=int)
+    eval_cmd.add_argument("script", nargs="+", help='Expresión, por ejemplo document.title. "-" lee stdin.')
+
+    send_cmd = sub.add_parser("send", help="Escribe en el campo de mensaje y lo envía")
+    send_cmd.add_argument("slot", type=int)
+    send_cmd.add_argument("text", nargs="+")
+
+    sub.add_parser("groups", help="Lista los grupos y cuál está en pantalla")
+    split_cmd = sub.add_parser("split", help="Reparte las pestañas abiertas en N grupos sin cerrarlas")
+    split_cmd.add_argument("count", type=int)
+    view_cmd = sub.add_parser("view", help="Muestra Todas, un grupo, o las que no tienen grupo")
+    view_cmd.add_argument("group_id", nargs="?", help='Id del grupo, "none" para sin grupo, u omítelo para todas')
+
+    click_cmd = sub.add_parser("click", help="Pulsa un botón visible por texto o por índice")
+    click_cmd.add_argument("slot", type=int)
+    click_cmd.add_argument("--text")
+    click_cmd.add_argument("--index", type=int)
+
+    args = parser.parse_args()
+    timeout = 180 if args.command in {"states", "state"} else 45
+
+    if args.command == "health":
+        status, payload = request("GET", "/health", timeout=timeout)
+    elif args.command == "tabs":
+        status, payload = request("GET", "/tabs", timeout=timeout)
+    elif args.command == "open":
+        body: dict = {"count": args.count}
+        if args.url:
+            body["url"] = args.url
+        if args.slot is not None:
+            body["slot"] = args.slot
+        status, payload = request("POST", "/tabs", body, timeout=timeout)
+    elif args.command == "refresh":
+        status, payload = request("POST", f"/tabs/{args.slot}/refresh", {}, timeout=timeout)
+    elif args.command == "close":
+        status, payload = request("POST", f"/tabs/{args.slot}/close", {}, timeout=timeout)
+    elif args.command == "state":
+        status, payload = request("GET", f"/tabs/{args.slot}/state", timeout=timeout)
+    elif args.command == "states":
+        status, payload = request("GET", "/tabs/states", timeout=timeout)
+    elif args.command == "groups":
+        status, payload = request("GET", "/groups", timeout=timeout)
+    elif args.command == "split":
+        status, payload = request("POST", "/groups/split", {"count": args.count}, timeout=timeout)
+    elif args.command == "view":
+        group_id = None if args.group_id in (None, "", "all", "todas") else ("__ungrouped__" if args.group_id == "none" else args.group_id)
+        status, payload = request("POST", "/groups/active", {"group_id": group_id}, timeout=timeout)
+    elif args.command == "eval":
+        script = sys.stdin.read() if args.script == ["-"] else " ".join(args.script)
+        status, payload = request("POST", f"/tabs/{args.slot}/eval", {"script": script}, timeout=timeout)
+    elif args.command == "send":
+        status, payload = request(
+            "POST",
+            f"/tabs/{args.slot}/send",
+            {"text": " ".join(args.text)},
+            timeout=timeout,
+        )
+    elif args.command == "click":
+        if args.text is None and args.index is None:
+            sys.exit("Indica --text o --index.")
+        body = {}
+        if args.text is not None:
+            body["text"] = args.text
+        if args.index is not None:
+            body["index"] = args.index
+        status, payload = request("POST", f"/tabs/{args.slot}/click", body, timeout=timeout)
+    else:
+        parser.error("comando desconocido")
+        return
+
+    print_and_exit(status, payload)
+
+
+if __name__ == "__main__":
+    main()
