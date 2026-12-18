@@ -12,7 +12,7 @@
 //! - Separación y persistencia de cookies (Tauri desde 2.13):
 //!   `WebviewBuilder::profile_identifier([u8; 16])` aísla los datos de
 //!   navegación de cada pestaña. Desde v0.3.0 el identificador es ESTABLE
-//!   y determinista por slot (slot 1..20 -> siempre el mismo perfil), así
+//!   y determinista por slot (slot 1..50 -> siempre el mismo perfil), así
 //!   las sesiones sobreviven cerrar/reabrir la app y actualizar el código.
 //!   - macOS >= 14 / iOS >= 17: `WKWebsiteDataStore` propio por perfil.
 //!   - Windows: perfil nombrado de WebView2 (Runtime 101+).
@@ -38,7 +38,7 @@ const CONTROL_BAR_HEIGHT: f64 = 104.0;
 /// `HEADER_HEIGHT` en `src/main.ts`.
 const HEADER_HEIGHT: f64 = 36.0;
 /// Máximo de pestañas simultáneas (slots 1..=MAX_TABS).
-const MAX_TABS: usize = 20;
+const MAX_TABS: usize = 50;
 /// Separación visual entre celdas (píxeles lógicos).
 const GAP: f64 = 6.0;
 const MIN_ZOOM: f64 = 0.5;
@@ -46,7 +46,7 @@ const MAX_ZOOM: f64 = 2.0;
 
 #[derive(Clone, Serialize)]
 struct TabInfo {
-    /// Slot estable 1..=20. También es el número visible "Pestaña N".
+    /// Slot estable 1..=50. También es el número visible "Pestaña N".
     slot: u64,
     label: String,
     zoom: f64,
@@ -57,6 +57,10 @@ struct LayoutInfo {
     tabs: Vec<TabInfo>,
     /// Label de la pestaña enfocada (v0.4.0) o None = cuadrícula normal.
     focused_label: Option<String>,
+    /// Preset de aspecto por celda (v0.5.0): "libre" | "16:9" | "9:16" | "1:1".
+    preset: String,
+    /// Desplazamiento vertical de la cuadrícula (scroll, v0.5.0).
+    scroll_y: f64,
     control_bar_height: f64,
     header_height: f64,
     gap: f64,
@@ -66,11 +70,13 @@ struct LayoutInfo {
 struct Pestanas {
     tabs: Vec<TabInfo>,
     focused_label: Option<String>,
+    preset: String,
+    scroll_y: f64,
 }
 
 impl Pestanas {
     fn new() -> Self {
-        Self { tabs: Vec::new(), focused_label: None }
+        Self { tabs: Vec::new(), focused_label: None, preset: "libre".into(), scroll_y: 0.0 }
     }
     /// Slot libre más bajo: reabrir un slot recupera su sesión guardada.
     fn free_slot(&self) -> Option<u64> {
@@ -135,7 +141,7 @@ fn grid_dims(n: usize) -> (usize, usize) {
 /// las demás se apilan en la columna derecha (28%). El frontend usa la
 /// misma matemática (`cellRects` en src/main.ts) para encabezados y
 /// bordes morados; si cambias una, cambia la otra.
-fn cell_rects(n: usize, focused: Option<usize>, width: f64, area_height: f64) -> Vec<(f64, f64, f64, f64)> {
+fn cell_rects(n: usize, focused: Option<usize>, width: f64, area_height: f64, preset: &str) -> Vec<(f64, f64, f64, f64)> {
     if n == 0 {
         return Vec::new();
     }
@@ -157,7 +163,15 @@ fn cell_rects(n: usize, focused: Option<usize>, width: f64, area_height: f64) ->
     }
     let (cols, rows) = grid_dims(n);
     let cell_w = width / cols as f64;
-    let cell_h = area_height / rows as f64;
+    // v0.5.0: con preset, el alto de celda sale del aspecto y la
+    // cuadrícula puede exceder el alto visible (scroll). "libre"
+    // reparte el alto visible como antes.
+    let cell_h = match preset {
+        "16:9" => cell_w * 9.0 / 16.0,
+        "9:16" => cell_w * 16.0 / 9.0,
+        "1:1" => cell_w,
+        _ => area_height / rows as f64,
+    };
     (0..n)
         .map(|i| {
             (
@@ -170,18 +184,31 @@ fn cell_rects(n: usize, focused: Option<usize>, width: f64, area_height: f64) ->
         .collect()
 }
 
+/// Alto total del contenido de la cuadrícula (para acotar el scroll).
+fn content_height(n: usize, focused: Option<usize>, width: f64, area_height: f64, preset: &str) -> f64 {
+    cell_rects(n, focused, width, area_height, preset)
+        .iter()
+        .map(|r| r.1 + r.3)
+        .fold(0.0, f64::max)
+}
+
 /// Reposiciona los webviews hijos debajo de su encabezado, en el área
 /// bajo la barra de control. Misma matemática que usa el frontend.
 fn relayout(app: &AppHandle) {
     let Some(window) = app.get_window("main") else {
         return;
     };
-    let (tabs, focused_label): (Vec<TabInfo>, Option<String>) = {
+    let (tabs, focused_label, preset, scroll_y): (Vec<TabInfo>, Option<String>, String, f64) = {
         let state = app.state::<Mutex<Pestanas>>();
         let Ok(guard) = state.lock() else {
             return;
         };
-        (guard.tabs.clone(), guard.focused_label.clone())
+        (
+            guard.tabs.clone(),
+            guard.focused_label.clone(),
+            guard.preset.clone(),
+            guard.scroll_y,
+        )
     };
     if tabs.is_empty() {
         return;
@@ -195,16 +222,38 @@ fn relayout(app: &AppHandle) {
     let focused = focused_label
         .as_ref()
         .and_then(|label| tabs.iter().position(|t| &t.label == label));
-    let rects = cell_rects(tabs.len(), focused, width, area_height);
+    let rects = cell_rects(tabs.len(), focused, width, area_height, &preset);
+    let max_scroll = (content_height(tabs.len(), focused, width, area_height, &preset)
+        - area_height)
+        .max(0.0);
+    let scroll = if focused.is_some() {
+        0.0
+    } else {
+        scroll_y.clamp(0.0, max_scroll)
+    };
 
     for (tab, (cx, cy, cw, ch)) in tabs.iter().zip(rects) {
         let Some(webview) = app.get_webview(&tab.label) else {
             continue;
         };
+        // v0.5.0 scroll: la celda se desplaza -scroll; si queda
+        // totalmente fuera del área visible se oculta el webview, y si
+        // queda parcial arriba se recorta para no tapar la barra.
+        let cell_top = cy - scroll;
+        let cell_bottom = cell_top + ch;
+        if cell_bottom <= 0.0 || cell_top >= area_height {
+            let _ = webview.hide();
+            continue;
+        }
+        let _ = webview.show();
         let x = cx + GAP / 2.0;
-        let y = CONTROL_BAR_HEIGHT + cy + HEADER_HEIGHT + GAP / 2.0;
+        let mut y = CONTROL_BAR_HEIGHT + cell_top + HEADER_HEIGHT + GAP / 2.0;
         let w = (cw - GAP).max(1.0);
-        let h = (ch - HEADER_HEIGHT - GAP).max(1.0);
+        let mut h = (ch - HEADER_HEIGHT - GAP).max(1.0);
+        if y < CONTROL_BAR_HEIGHT {
+            h = (h - (CONTROL_BAR_HEIGHT - y)).max(1.0);
+            y = CONTROL_BAR_HEIGHT;
+        }
         let _ = webview.set_position(LogicalPosition::new(x, y));
         let _ = webview.set_size(LogicalSize::new(w, h));
     }
@@ -405,11 +454,50 @@ async fn get_layout(state: State<'_, Mutex<Pestanas>>) -> Result<LayoutInfo, Str
     Ok(LayoutInfo {
         tabs: guard.tabs.clone(),
         focused_label: guard.focused_label.clone(),
+        preset: guard.preset.clone(),
+        scroll_y: guard.scroll_y,
         control_bar_height: CONTROL_BAR_HEIGHT,
         header_height: HEADER_HEIGHT,
         gap: GAP,
         max_tabs: MAX_TABS,
     })
+}
+
+/// Preset de aspecto por celda (v0.5.0). Al cambiar, scroll a 0.
+#[tauri::command]
+async fn set_preset(
+    app: AppHandle,
+    state: State<'_, Mutex<Pestanas>>,
+    preset: String,
+) -> Result<String, String> {
+    let preset = match preset.as_str() {
+        "16:9" | "9:16" | "1:1" => preset,
+        _ => "libre".to_string(),
+    };
+    {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.preset = preset.clone();
+        guard.scroll_y = 0.0;
+    }
+    relayout(&app);
+    Ok(preset)
+}
+
+/// Scroll vertical de la cuadrícula (v0.5.0). El frontend manda el
+/// desplazamiento; Rust reposiciona/oculta los webviews hijos.
+#[tauri::command]
+async fn set_scroll(
+    app: AppHandle,
+    state: State<'_, Mutex<Pestanas>>,
+    scroll_y: f64,
+) -> Result<f64, String> {
+    let applied = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.scroll_y = scroll_y.max(0.0);
+        guard.scroll_y
+    };
+    relayout(&app);
+    Ok(applied)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -438,6 +526,8 @@ pub fn run() {
             close_all,
             tab_count,
             set_focus,
+            set_preset,
+            set_scroll,
             get_layout
         ])
         .run(tauri::generate_context!())
@@ -480,13 +570,26 @@ mod tests {
 
     #[test]
     fn cell_rects_focus_makes_one_big() {
-        let rects = cell_rects(4, Some(1), 1000.0, 800.0);
+        let rects = cell_rects(4, Some(1), 1000.0, 800.0, "libre");
         assert_eq!(rects[1], (0.0, 0.0, 720.0, 800.0));
         assert_eq!(rects[0].0, 720.0);
         assert!((rects[0].3 - 800.0 / 3.0).abs() < 0.001);
         // Sin enfoque o con 1 pestaña: cuadrícula normal.
-        assert_eq!(cell_rects(1, Some(0), 1000.0, 800.0)[0], (0.0, 0.0, 1000.0, 800.0));
-        assert_eq!(cell_rects(4, None, 1000.0, 800.0)[3], (500.0, 400.0, 500.0, 400.0));
+        assert_eq!(cell_rects(1, Some(0), 1000.0, 800.0, "libre")[0], (0.0, 0.0, 1000.0, 800.0));
+        assert_eq!(cell_rects(4, None, 1000.0, 800.0, "libre")[3], (500.0, 400.0, 500.0, 400.0));
+    }
+
+    #[test]
+    fn cell_rects_preset_aspect_and_scroll_content() {
+        // 20 pestañas, ancho 1000: cols=5, cell_w=200.
+        let vertical = cell_rects(20, None, 1000.0, 800.0, "9:16");
+        assert!((vertical[0].3 - 200.0 * 16.0 / 9.0).abs() < 0.001);
+        // El contenido excede el área visible: hay scroll.
+        assert!(content_height(20, None, 1000.0, 800.0, "9:16") > 800.0);
+        let square = cell_rects(20, None, 1000.0, 800.0, "1:1");
+        assert_eq!(square[0].2, square[0].3);
+        let wide = cell_rects(20, None, 1000.0, 800.0, "16:9");
+        assert!((wide[0].3 - 112.5).abs() < 0.001);
     }
 
     #[test]
@@ -497,5 +600,6 @@ mod tests {
         assert_eq!(grid_dims(4), (2, 2));
         assert_eq!(grid_dims(6), (3, 2));
         assert_eq!(grid_dims(20), (5, 4));
+        assert_eq!(grid_dims(50), (8, 7));
     }
 }
