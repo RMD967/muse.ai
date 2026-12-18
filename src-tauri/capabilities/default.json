@@ -1,14 +1,30 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
-  "description": "Permisos de la barra de control de Muse Hub (webview main). Las pestañas de la cuadrícula (tab-N) no reciben capacidades, así que las páginas que abras no pueden invocar comandos de la app.",
+  "description": "Permisos de la barra de control (webview main). Las pestañas tab-* no están aquí: solo pueden llamar grid_wheel, en capabilities/tab-scroll.json. La API local lee el DOM con el callback nativo del webview y no les concede el resto de comandos.",
   "identifier": "default",
   "permissions": [
     "core:default",
     "updater:default",
-    "process:allow-restart"
-  ],
-  "windows": [
-    "main"
+    "process:allow-restart",
+    "allow-open-tabs",
+    "allow-close-tab",
+    "allow-refresh-tab",
+    "allow-clear-tab-data",
+    "allow-set-tab-zoom",
+    "allow-close-all",
+    "allow-tab-count",
+    "allow-set-focus",
+    "allow-set-preset",
+    "allow-set-scale",
+    "allow-set-scroll",
+    "allow-get-layout",
+    "allow-create-group",
+    "allow-rename-group",
+    "allow-delete-group",
+    "allow-set-active-group",
+    "allow-assign-group",
+    "allow-rename-tab",
+    "allow-split-groups"
   ],
   "webviews": [
     "main"

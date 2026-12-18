@@ -1,6 +1,6 @@
 :root {
   /* Debe coincidir con CONTROL_BAR_HEIGHT en src-tauri/src/lib.rs. */
-  --control-bar-height: 104px;
+  --control-bar-height: 120px;
 }
 
 * {
@@ -25,12 +25,20 @@ body {
 .control-bar {
   height: var(--control-bar-height);
   display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 16px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 16px;
   background: #1e1b3a;
   border-bottom: 1px solid #3a3760;
   overflow: hidden;
+}
+
+.control-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
 .brand {
@@ -141,21 +149,26 @@ button.danger {
 
 .tab-header {
   position: absolute;
+  z-index: 2;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  background: #232040;
-  border: 1px solid #3a3760;
+  gap: 4px;
+  padding: 0 6px;
+  background: #2a2648;
+  border: 1px solid #6d63a8;
   border-bottom: 2px solid #a259ff;
   border-radius: 8px 8px 0 0;
-  overflow: hidden;
+  overflow: visible;
+  box-sizing: border-box;
 }
 
 .tab-title {
   font-weight: 800;
   font-size: 13.5px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
   margin-right: auto;
 }
 
@@ -194,6 +207,7 @@ button.tab-btn {
 /* Borde morado por celda (v0.4.0): distingue cada pestaña. */
 .tab-frame {
   position: absolute;
+  z-index: 1;
   border: 2px solid #a259ff;
   border-radius: 10px;
   pointer-events: none;
@@ -223,8 +237,42 @@ button.tab-btn {
   font-size: 14px;
   font-weight: 700;
 }
-.scroll-buttons { display: flex; gap: 6px; flex: 0 0 auto; }
-.scroll-buttons button { padding: 10px 12px; }
+.scroll-buttons, .scale-buttons { display: flex; gap: 4px; align-items: center; flex: 0 0 auto; }
+.scroll-buttons button, .scale-buttons button { padding: 8px 10px; }
+.meter {
+  min-width: 42px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 800;
+  color: #d9d4ff;
+}
+.tab-menu { position: relative; }
+.tab-menu > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 7px;
+  border: 1px solid #3a3760;
+  background: #232040;
+  font-weight: 800;
+}
+.tab-menu > summary::-webkit-details-marker { display: none; }
+.tab-menu[open] > div {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 180px;
+  padding: 8px;
+  background: #1e1b3a;
+  border: 1px solid #a259ff;
+  border-radius: 8px;
+}
+.tab-menu select, .tab-menu button { width: 100%; }
+.tab-title { cursor: text; }
 
 /* Barra de scroll de la cuadrícula: franja derecha sobre el área,
    visible solo cuando el contenido excede el alto (v0.5.0). */
@@ -233,11 +281,11 @@ button.tab-btn {
   top: 0;
   right: 0;
   bottom: 0;
-  width: 16px;
-  background: rgba(35, 32, 64, 0.85);
+  width: 20px;
+  background: rgba(35, 32, 64, 0.95);
   border-left: 1px solid #3a3760;
   display: none;
-  z-index: 5;
+  z-index: 6;
 }
 #scroll-thumb {
   position: absolute;

@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tab-scroll",
+  "description": "Las pestañas remotas solo pueden pedir que la cuadrícula se desplace. No pueden abrir, cerrar, limpiar ni evaluar comandos de la app.",
+  "webviews": ["tab-*"],
+  "remote": {
+    "urls": ["https://*/*", "http://*/*"]
+  },
+  "permissions": ["allow-grid-wheel"]
+}
