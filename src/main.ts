@@ -24,6 +24,8 @@ interface TabInfo {
 interface LayoutInfo {
   tabs: TabInfo[];
   focused_label: string | null;
+  preset: string;
+  scroll_y: number;
   control_bar_height: number;
   header_height: number;
   gap: number;
@@ -35,6 +37,27 @@ const countEl = document.getElementById('count') as HTMLElement;
 const messageEl = document.getElementById('message') as HTMLElement;
 const headersEl = document.getElementById('headers') as HTMLElement;
 const emptyEl = document.getElementById('empty') as HTMLElement;
+const presetEl = document.getElementById('preset') as HTMLSelectElement;
+const scrollbarEl = document.getElementById('scrollbar') as HTMLElement;
+const thumbEl = document.getElementById('scroll-thumb') as HTMLElement;
+const gridAreaEl = document.querySelector('.grid-area') as HTMLElement;
+
+// Scroll de la cuadrícula (v0.5.0). El frontend manda el desplazamiento
+// a Rust (set_scroll) y dibuja encabezados/bordes con el mismo offset.
+let scrollY = 0;
+let maxScroll = 0;
+let scrollQueued = false;
+function applyScroll(next: number): void {
+  scrollY = Math.min(Math.max(0, next), maxScroll);
+  renderHeaders();
+  if (!scrollQueued) {
+    scrollQueued = true;
+    requestAnimationFrame(() => {
+      scrollQueued = false;
+      void invoke('set_scroll', { scrollY }).catch(() => undefined);
+    });
+  }
+}
 
 let layout: LayoutInfo | null = null;
 
@@ -54,7 +77,7 @@ interface CellRect { x: number; y: number; w: number; h: number }
 /** Misma matemática que `cell_rects` en lib.rs: cuadrícula normal, o con
  * enfoque la pestaña enfocada al 72% izquierdo y las demás apiladas a la
  * derecha. Si cambias una, cambia la otra. */
-function cellRects(n: number, focused: number, width: number, height: number): CellRect[] {
+function cellRects(n: number, focused: number, width: number, height: number, preset: string): CellRect[] {
   if (n === 0) return [];
   if (focused >= 0 && focused < n && n > 1) {
     const bigW = width * 0.72;
@@ -68,7 +91,11 @@ function cellRects(n: number, focused: number, width: number, height: number): C
   }
   const [cols, rows] = gridDims(n);
   const cellW = width / cols;
-  const cellH = height / rows;
+  const cellH =
+    preset === '16:9' ? (cellW * 9) / 16
+    : preset === '9:16' ? (cellW * 16) / 9
+    : preset === '1:1' ? cellW
+    : height / rows;
   return Array.from({ length: n }, (_, i) => ({
     x: (i % cols) * cellW,
     y: Math.floor(i / cols) * cellH,
@@ -116,10 +143,26 @@ function renderHeaders(): void {
   const width = headersEl.clientWidth;
   const height = headersEl.clientHeight;
   const focusedIdx = tabs.findIndex((t) => t.label === layout?.focused_label);
-  const rects = cellRects(tabs.length, focusedIdx, width, height);
+  const rects = cellRects(tabs.length, focusedIdx, width, height, layout?.preset ?? 'libre');
+  const contentH = rects.reduce((m, r) => Math.max(m, r.y + r.h), 0);
+  maxScroll = focusedIdx >= 0 ? 0 : Math.max(0, contentH - height);
+  if (scrollY > maxScroll) scrollY = maxScroll;
+  const offset = focusedIdx >= 0 ? 0 : scrollY;
+  // Barra de scroll propia: los webviews nativos tapan el área, así que
+  // el scroll vive en esta franja derecha + botones + rueda en huecos.
+  scrollbarEl.style.display = maxScroll > 0 ? 'block' : 'none';
+  if (maxScroll > 0) {
+    const thumbH = Math.max(40, (height / contentH) * height);
+    thumbEl.style.height = `${thumbH}px`;
+    thumbEl.style.top = `${(scrollY / maxScroll) * (height - thumbH)}px`;
+  }
 
   tabs.forEach((tab, i) => {
-    const rect = rects[i];
+    const base = rects[i];
+    const rect = { ...base, y: base.y - offset };
+    // Encabezado pegado a su celda dentro del scroll: fuera de vista
+    // no se dibuja; al bajar aparece con su celda completa.
+    if (rect.y + rect.h <= 0 || rect.y >= height) return;
     const isFocused = i === focusedIdx;
     // Borde morado de la celda completa (v0.4.0). Va en la capa de
     // control, debajo del webview nativo: el borde queda en el hueco
@@ -229,7 +272,7 @@ async function open(count: number): Promise<void> {
       url: urlInput.value,
       count,
     });
-    const max = layout?.max_tabs ?? 20;
+    const max = layout?.max_tabs ?? 50;
     showMessage(
       opened < count
         ? `Se abrieron ${opened} y llegaste al límite de ${max} pestañas.`
@@ -268,6 +311,40 @@ urlInput.addEventListener('keydown', (event) => {
   }
 });
 
+presetEl.addEventListener('change', () => {
+  scrollY = 0;
+  void invoke('set_preset', { preset: presetEl.value })
+    .then(() => showMessage(`Tamaño de celda: ${presetEl.selectedOptions[0]?.textContent ?? presetEl.value}.`, false))
+    .catch((error: unknown) => showMessage(String(error), true))
+    .finally(() => void refreshLayout());
+});
+document.getElementById('scroll-up')?.addEventListener('click', () =>
+  applyScroll(scrollY - gridAreaEl.clientHeight * 0.8),
+);
+document.getElementById('scroll-down')?.addEventListener('click', () =>
+  applyScroll(scrollY + gridAreaEl.clientHeight * 0.8),
+);
+gridAreaEl.addEventListener('wheel', (event) => {
+  if (maxScroll > 0) applyScroll(scrollY + event.deltaY);
+}, { passive: true });
+let dragStartY: number | null = null;
+let dragStartScroll = 0;
+thumbEl.addEventListener('pointerdown', (event) => {
+  dragStartY = event.clientY;
+  dragStartScroll = scrollY;
+  thumbEl.setPointerCapture(event.pointerId);
+});
+thumbEl.addEventListener('pointermove', (event) => {
+  if (dragStartY === null) return;
+  const track = scrollbarEl.clientHeight - thumbEl.clientHeight;
+  if (track > 0) applyScroll(dragStartScroll + ((event.clientY - dragStartY) / track) * maxScroll);
+});
+thumbEl.addEventListener('pointerup', () => { dragStartY = null; });
+scrollbarEl.addEventListener('pointerdown', (event) => {
+  if (event.target === thumbEl) return;
+  const rect = scrollbarEl.getBoundingClientRect();
+  applyScroll(((event.clientY - rect.top) / rect.height) * maxScroll);
+});
 window.addEventListener('resize', renderHeaders);
 void refreshLayout();
 window.setInterval(() => void refreshLayout(), 1500);
