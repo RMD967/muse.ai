@@ -1809,6 +1809,30 @@ async fn open_group_with_tabs(
     spawn_tabs_staggered(&app, &label, &jobs, index);
     schedule_relayout(&app, &source_window_label);
     persist(&app);
+    // v0.7.3: grupo independiente desde un contenedor en ventana
+    // solo: si la solo quedó vacía, se borra su estado y se cierra.
+    if source_window_label.starts_with("solo-") {
+        let empty = {
+            let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+            let empty = guard
+                .windows
+                .iter()
+                .any(|w| w.label == source_window_label && w.tabs.is_empty());
+            if empty {
+                guard.windows.retain(|w| w.label != source_window_label);
+            }
+            empty
+        };
+        if empty {
+            persist(&app);
+            let solo = source_window_label.clone();
+            let _ = on_main(&app, move |app| {
+                if let Some(window) = app.get_window(&solo) {
+                    let _ = window.close();
+                }
+            });
+        }
+    }
     Ok(label)
 }
 
@@ -4276,6 +4300,15 @@ async fn return_container_window(
     spawn_tabs_staggered(&app, &target, &jobs, target_index);
     schedule_relayout(&app, &target);
     persist(&app);
+    // v0.7.3: Rust cierra la ventana solo (el frontend no tenía
+    // permiso core:window:allow-close/destroy y la ventana se
+    // quedaba abierta aunque el contenedor ya había regresado).
+    let solo = window_label.clone();
+    let _ = on_main(&app, move |app| {
+        if let Some(window) = app.get_window(&solo) {
+            let _ = window.close();
+        }
+    });
     Ok(target)
 }
 

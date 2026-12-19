@@ -460,7 +460,8 @@ async function toggleContainerWindow(tab: TabInfo): Promise<void> {
     try {
       const origin = await invoke<string>('return_container_window', { windowLabel: WINDOW_LABEL });
       showMessage(`Contenedor devuelto a ${origin === 'main' ? 'la ventana principal' : origin}; sesión intacta.`, false);
-      await getCurrentWindow().close();
+      // Rust ya cierra esta ventana; destroy es solo respaldo.
+      await getCurrentWindow().destroy().catch(() => undefined);
     } catch (error) {
       returningSolo = false;
       showMessage(String(error), true);
@@ -647,6 +648,22 @@ function renderHeaders(): void {
     );
     soloBtn.className = 'tab-btn tab-solo-btn';
     row1.appendChild(soloBtn);
+    // v0.7.3: crear grupo independiente desde este contenedor:
+    // ventana de grupo nueva con este contenedor (misma sesión).
+    const groupBtn = headerButton('👥', 'Crear grupo independiente con este contenedor (ventana nueva, misma sesión)', () => {
+      void (async () => {
+        try {
+          const label = await invoke<string>('open_group_with_tabs', {
+            sourceWindowLabel: WINDOW_LABEL, labels: [tab.label],
+            url: layout?.default_url ?? 'https://muse.ai/', count: 0,
+          });
+          showMessage(`Grupo independiente abierto (${label}) con ${displayName(tab)}; misma sesión.`, false);
+        } catch (error) { showMessage(String(error), true); }
+        await refreshLayout(true);
+      })();
+    });
+    groupBtn.className = 'tab-btn tab-group-btn';
+    row1.appendChild(groupBtn);
 
     row1.appendChild(
       headerButton('−', 'Alejar (zoom -)', () =>
@@ -1149,13 +1166,23 @@ if (!IS_PANEL && WINDOW_LABEL !== 'main') {
 // v0.7.0: cerrar la ventana independiente devuelve el contenedor a
 // su origen (no queda varado invisible); si no cabe, no se cierra.
 if (!IS_PANEL && WINDOW_LABEL.startsWith('solo-')) {
+  // Botón visible en el toolbar para regresar (el ↩ del contenedor
+  // se perdía entre controles).
+  const backBtn = document.getElementById('return-solo') as HTMLButtonElement | null;
+  if (backBtn) {
+    backBtn.hidden = false;
+    backBtn.addEventListener('click', () => {
+      const tab = layout?.tabs?.[0];
+      if (tab) void toggleContainerWindow(tab);
+    });
+  }
   void getCurrentWindow().onCloseRequested(async (event) => {
     if (returningSolo || !(layout?.tabs?.length)) return;
     event.preventDefault();
     returningSolo = true;
     try {
       await invoke('return_container_window', { windowLabel: WINDOW_LABEL });
-      await getCurrentWindow().destroy();
+      await getCurrentWindow().destroy().catch(() => undefined);
     } catch (error) {
       returningSolo = false;
       showMessage(`No se pudo devolver el contenedor: ${String(error)}`, true);
