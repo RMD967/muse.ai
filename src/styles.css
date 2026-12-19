@@ -359,3 +359,15 @@ button.restore-grid {
 .tool-tab-row input[type="text"] { min-width: 0; padding: 7px 9px; font-size: 13px; }
 .tool-tab-row select { padding: 7px; border-radius: 8px; background: #241243; color: #fff; border: 1px solid #A259FF; }
 .tool-tab-row button { padding: 6px 10px; font-size: 13px; }
+
+/* v0.6.9: header de dos filas con control por contenedor */
+.tab-header { flex-direction: column; align-items: stretch; gap: 3px; padding: 3px 6px; }
+.tab-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.tab-title { overflow: hidden; text-overflow: ellipsis; }
+.tab-nav-row button.tab-btn { padding: 2px 6px; font-size: 12.5px; }
+input.tab-url {
+  flex: 1 1 auto; min-width: 40px; padding: 3px 8px;
+  font-size: 12px; border-radius: 6px;
+  border: 1px solid #3a3760; background: #191830; color: #d9d4ff;
+}
+input.tab-url:focus { border-color: #a259ff; color: #fff; }

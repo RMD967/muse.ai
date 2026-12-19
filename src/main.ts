@@ -16,7 +16,7 @@ const WINDOW_LABEL = getCurrentWindow().label;
  * que se sondea tras cada acción, al redimensionar y periódicamente.
  */
 
-const HEADER_HEIGHT = 36;
+const HEADER_HEIGHT = 64; // v0.6.9: dos filas (controles + URL), coincide con lib.rs
 const CELL_SCROLL_W = 14; // franja scroll individual, coincide con lib.rs // debe coincidir con HEADER_HEIGHT en lib.rs
 const GAP = 6; // debe coincidir con GAP en lib.rs
 
@@ -30,6 +30,18 @@ interface TabInfo {
   color?: string;
   muted?: boolean;
   suspended?: boolean;
+  profile_index?: number;
+  profile_slot?: number;
+}
+
+interface TabSessionInfo {
+  slot: number;
+  profile_window: number;
+  profile_slot: number;
+  url: string;
+  host: string;
+  name: string;
+  suspended: boolean;
 }
 
 interface BroadcastResult {
@@ -237,22 +249,17 @@ function renderHeaders(): void {
     header.style.width = `${Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0))}px`;
     header.style.height = `${HEADER_HEIGHT - GAP / 2}px`;
 
+    const row1 = document.createElement('div');
+    row1.className = 'tab-row';
+    const row2 = document.createElement('div');
+    row2.className = 'tab-row tab-nav-row';
     const title = document.createElement('span');
     title.className = 'tab-title';
     title.textContent = `${tab.suspended ? '⏸ ' : ''}${tab.name || `Pestaña ${tab.slot}`}${tab.tag ? ` · ${tab.tag}` : ''}`;
     title.title = tab.url;
-    header.appendChild(title);
+    row1.appendChild(title);
 
-    header.appendChild(
-      headerButton('↻', `Refrescar pestaña ${tab.slot}`, () =>
-        void tabAction(
-          'refresh_tab',
-          { label: tab.label },
-          `Pestaña ${tab.slot} refrescada.`,
-        ),
-      ),
-    );
-    header.appendChild(
+    row1.appendChild(
       headerButton('−', 'Alejar (zoom -)', () =>
         void tabAction(
           'set_tab_zoom',
@@ -264,8 +271,8 @@ function renderHeaders(): void {
     const zoomEl = document.createElement('span');
     zoomEl.className = 'tab-zoom';
     zoomEl.textContent = `${Math.round(tab.zoom * 100)}%`;
-    header.appendChild(zoomEl);
-    header.appendChild(
+    row1.appendChild(zoomEl);
+    row1.appendChild(
       headerButton('+', 'Acercar (zoom +)', () =>
         void tabAction(
           'set_tab_zoom',
@@ -274,7 +281,7 @@ function renderHeaders(): void {
         ),
       ),
     );
-    header.appendChild(
+    row1.appendChild(
       headerButton(
         isFocused ? '⊞' : '⛶',
         isFocused
@@ -290,7 +297,7 @@ function renderHeaders(): void {
           ),
       ),
     );
-    header.appendChild(
+    row1.appendChild(
       headerButton('⌫', `Borrar cookies y datos de la pestaña ${tab.slot}`, () =>
         void tabAction(
           'clear_tab_data',
@@ -299,19 +306,19 @@ function renderHeaders(): void {
         ),
       ),
     );
-    header.appendChild(
+    row1.appendChild(
       headerButton(tab.suspended ? '▶' : '⏸', tab.suspended ? 'Reanudar pestaña' : 'Suspender pestaña', () =>
         void tabAction('suspend_tab', { label: tab.label, suspend: !tab.suspended },
           tab.suspended ? `Pestaña ${tab.slot} reanudada.` : `Pestaña ${tab.slot} suspendida.`),
       ),
     );
-    header.appendChild(
+    row1.appendChild(
       headerButton(tab.muted ? '🔊' : '🔇', tab.muted ? 'Quitar silencio' : 'Silenciar pestaña', () =>
         void tabAction('set_tab_muted', { label: tab.label, muted: !tab.muted },
           tab.muted ? `Pestaña ${tab.slot} con sonido.` : `Pestaña ${tab.slot} silenciada.`),
       ),
     );
-    header.appendChild(
+    row1.appendChild(
       headerButton('✕', `Cerrar pestaña ${tab.slot} (la sesión se guarda)`, () =>
         void tabAction(
           'close_tab',
@@ -320,6 +327,69 @@ function renderHeaders(): void {
         ),
       ),
     );
+
+
+    // v0.6.9: control por contenedor — atrás/adelante/recargar,
+    // URL actual editable (Enter navega solo esta pestaña), copiar,
+    // abrir en navegador externo y estado de sesión/perfil.
+    row2.appendChild(headerButton('←', `Atrás en pestaña ${tab.slot}`, () =>
+      void tabAction('tab_history', { label: tab.label, direction: 'back' }, `Pestaña ${tab.slot}: atrás.`)));
+    row2.appendChild(headerButton('→', `Adelante en pestaña ${tab.slot}`, () =>
+      void tabAction('tab_history', { label: tab.label, direction: 'forward' }, `Pestaña ${tab.slot}: adelante.`)));
+    row2.appendChild(headerButton('↻', `Recargar pestaña ${tab.slot}`, () =>
+      void tabAction('refresh_tab', { label: tab.label }, `Pestaña ${tab.slot} recargada.`)));
+    const tabUrl = document.createElement('input');
+    tabUrl.type = 'text';
+    tabUrl.className = 'tab-url';
+    tabUrl.value = tab.url;
+    tabUrl.title = tab.url;
+    tabUrl.spellcheck = false;
+    tabUrl.autocomplete = 'off';
+    tabUrl.setAttribute('aria-label', `URL de la pestaña ${tab.slot}`);
+    tabUrl.addEventListener('focus', () => tabUrl.select());
+    tabUrl.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.key === 'Enter') {
+        const next = tabUrl.value.trim();
+        tabUrl.blur();
+        if (next) {
+          void tabAction('navigate_tab', { label: tab.label, url: next },
+            `Pestaña ${tab.slot} navegando a ${next}`);
+        }
+      } else if (event.key === 'Escape') {
+        tabUrl.value = tab.url;
+        tabUrl.blur();
+      }
+    });
+    row2.appendChild(tabUrl);
+    const currentUrl = async (): Promise<string> => {
+      try { return await invoke<string>('get_tab_url', { label: tab.label }); }
+      catch { return tab.url; }
+    };
+    row2.appendChild(headerButton('⧉', `Copiar URL de la pestaña ${tab.slot}`, () => {
+      void currentUrl().then(async (url) => {
+        try {
+          await navigator.clipboard.writeText(url);
+          showMessage(`URL copiada: ${url}`, false);
+        } catch {
+          showMessage(`URL pestaña ${tab.slot}: ${url}`, false);
+        }
+      });
+    }));
+    row2.appendChild(headerButton('↗', `Abrir pestaña ${tab.slot} en el navegador externo`, () => {
+      void currentUrl().then((url) =>
+        invoke('open_external', { url })
+          .then(() => showMessage(`Pestaña ${tab.slot} abierta en el navegador externo.`, false))
+          .catch((error: unknown) => showMessage(String(error), true)));
+    }));
+    row2.appendChild(headerButton('ℹ', `Sesión/cookies de la pestaña ${tab.slot}`, () => {
+      void invoke<TabSessionInfo>('tab_session_info', { windowLabel: WINDOW_LABEL, label: tab.label })
+        .then((info) => showMessage(
+          `Pestaña ${info.slot}${info.name ? ` (${info.name})` : ''}: perfil persistente ventana ${info.profile_window} · slot ${info.profile_slot} — cookies propias y separadas, se conservan al cerrar. Ahora en ${info.host || info.url}${info.suspended ? ' · suspendida' : ''}.`,
+          false))
+        .catch((error: unknown) => showMessage(String(error), true));
+    }));
+    header.append(row1, row2);
 
     // Barra de scroll individual de esta celda (v0.6.0): franja
     // derecha reservada en Rust; arrastrar desplaza solo esta página.
@@ -373,9 +443,10 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.tabs.map((t) => `${t.label}:${t.zoom}:${t.name ?? ''}:${t.tag ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}`).join(',')}`
+    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.tabs.map((t) => `${t.label}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.tag ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}`).join(',')}`
     : '';
-  if (force || sig !== lastLayoutSig) {
+  const editingUrl = document.activeElement?.classList.contains('tab-url');
+  if (!editingUrl && (force || sig !== lastLayoutSig)) {
     lastLayoutSig = sig;
     renderHeaders();
   }
@@ -612,7 +683,7 @@ document.getElementById('link-open-tab')?.addEventListener('click', () => {
   const url = pendingLink;
   const label = linkTabSelect.value;
   void closeLinkDialog().then(() =>
-    invoke('navigate_tab', { label, url })
+    invoke('navigate_tab', { windowLabel: WINDOW_LABEL, label, url })
       .then(() => showMessage('Link abierto en la pestaña elegida.', false))
       .catch((error: unknown) => showMessage(String(error), true)),
   );
@@ -1138,6 +1209,7 @@ document.getElementById('saved-group-save')?.addEventListener('click', async () 
 
 /** Atajos: Cmd/Ctrl+B mensaje, K buscar, L lista, Esc salir. */
 window.addEventListener('keydown', (event) => {
+  if ((event.target as HTMLElement)?.classList?.contains('tab-url')) return;
   if (event.key === 'Escape') {
     if (!toolsDialog.hidden) { void closeTools(); return; }
     if (listMode) { void toggleList(false); return; }

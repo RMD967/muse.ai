@@ -1,4 +1,4 @@
-//! Muse Hub v0.6.7: cuadrícula de pestañas por ventana, cada pestaña
+//! Muse Hub v0.6.9: cuadrícula de pestañas por ventana, cada pestaña
 //! con cookies propias; grupos = ventanas nuevas independientes;
 //! estado persistido en disco para restaurar al reabrir la app.
 //!
@@ -31,7 +31,8 @@ use tauri::{
 };
 
 const CONTROL_BAR_HEIGHT: f64 = 150.0;
-const HEADER_HEIGHT: f64 = 36.0;
+/// v0.6.9: dos filas por celda (título/controles + navegación/URL).
+const HEADER_HEIGHT: f64 = 64.0;
 const MAX_TABS: usize = 50;
 const GAP: f64 = 6.0;
 /// Franja derecha de cada celda para su barra de scroll individual.
@@ -1043,16 +1044,90 @@ async fn open_external(url: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Navegar una pestaña existente a otra URL (selector de links, v0.6.1).
+/// Navegar una pestaña existente a otra URL (selector de links, v0.6.1;
+/// URL editable por celda, v0.6.9: también actualiza la URL guardada).
 #[tauri::command]
-async fn navigate_tab(app: AppHandle, label: String, url: String) -> Result<(), String> {
+async fn navigate_tab(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, label: String, url: String) -> Result<String, String> {
     let url = normalize_url(&url)?;
+    let url_text = url.to_string();
+    let label2 = label.clone();
     on_main(&app, move |app| {
-        app.get_webview(&label)
+        app.get_webview(&label2)
             .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
             .navigate(url)
             .map_err(|e| format!("No se pudo navegar la pestaña: {e}"))
+    })??;
+    let _ = with_window(&state, &window_label, |win| {
+        if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
+            tab.url = url_text.clone();
+        }
+    });
+    persist(&app);
+    Ok(url_text)
+}
+
+/// Atrás/adelante por celda (v0.6.9). Tauri/WKWebView no expone
+/// historial nativo; history.back()/forward() de la página sí.
+#[tauri::command]
+async fn tab_history(app: AppHandle, label: String, direction: String) -> Result<(), String> {
+    let js = if direction == "back" { "history.back();" } else { "history.forward();" };
+    on_main(&app, move |app| {
+        app.get_webview(&label)
+            .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
+            .eval(js)
+            .map_err(|e| format!("No se pudo navegar el historial: {e}"))
     })?
+}
+
+/// URL actual real de una pestaña (v0.6.9), sin esperar al sync de 60 s.
+#[tauri::command]
+async fn get_tab_url(app: AppHandle, label: String) -> Result<String, String> {
+    on_main(&app, move |app| {
+        let wv = app.get_webview(&label).ok_or_else(|| "Esa pestaña ya no existe.".to_string())?;
+        wv.url().map(|u| u.to_string()).map_err(|e| format!("No se pudo leer la URL: {e}"))
+    })?
+}
+
+#[derive(Serialize)]
+struct TabSessionInfo {
+    slot: u64,
+    profile_window: u64,
+    profile_slot: u64,
+    url: String,
+    host: String,
+    name: String,
+    suspended: bool,
+}
+
+/// Estado de sesión/cookies de una pestaña (v0.6.9): solo metadatos del
+/// perfil persistente (ventana+slot). NUNCA valores de cookies.
+#[tauri::command]
+async fn tab_session_info(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, label: String) -> Result<TabSessionInfo, String> {
+    let (tab, window_index) = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let win = guard.windows.iter().find(|w| w.label == window_label)
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+        let tab = win.tabs.iter().find(|t| t.label == label).cloned()
+            .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?;
+        (tab, win.index)
+    };
+    let (profile_window, profile_slot) = tab.effective_profile(window_index);
+    let url = app.get_webview(&label)
+        .and_then(|wv| wv.url().ok())
+        .map(|u| u.to_string())
+        .unwrap_or_else(|| tab.url.clone());
+    let host = tauri::Url::parse(&url).ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_default();
+    Ok(TabSessionInfo {
+        slot: tab.slot,
+        profile_window,
+        profile_slot,
+        url,
+        host,
+        name: tab.name.clone(),
+        suspended: tab.suspended,
+    })
 }
 
 /// Ocultar/mostrar pestañas para que el diálogo de links se vea
@@ -1900,6 +1975,9 @@ pub fn run() {
             set_scroll,
             open_external,
             navigate_tab,
+            tab_history,
+            get_tab_url,
+            tab_session_info,
             set_tabs_visible,
             broadcast_message,
             broadcast_cancel,
