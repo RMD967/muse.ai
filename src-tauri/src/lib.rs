@@ -3343,6 +3343,40 @@ fn start_broadcast(
     labels: Option<Vec<String>>,
     delay_secs: Option<f64>,
 ) -> Result<BroadcastResult, String> {
+    let tabs: Vec<TabInfo> = {
+        let state = app.state::<Mutex<AppState>>();
+        // Fix v0.6.17 (E0597): guard ligado a variable, no temporal.
+        let locked = state.lock();
+        match &locked {
+            Ok(guard) => guard
+                .windows
+                .iter()
+                .find(|w| w.label == window_label)
+                .map(|w| w.tabs.clone())
+                .ok_or_else(|| "Esa ventana ya no existe.".to_string())?,
+            Err(_) => return Err("Estado bloqueado.".into()),
+        }
+    };
+    let selected: Vec<TabInfo> = match &labels {
+        Some(list) if !list.is_empty() => tabs
+            .into_iter()
+            .filter(|t| list.contains(&t.label))
+            .collect(),
+        _ => tabs,
+    };
+    start_broadcast_tabs(app, window_label, message, selected, delay_secs)
+}
+
+/// Núcleo drip con pestañas ya resueltas (v0.7.8): el puente puede
+/// mandar a un grupo/todos aunque vivan en OTRA ventana; el progreso
+/// se emite a `window_label`.
+fn start_broadcast_tabs(
+    app: &AppHandle,
+    window_label: String,
+    message: String,
+    selected: Vec<TabInfo>,
+    delay_secs: Option<f64>,
+) -> Result<BroadcastResult, String> {
     let app = app.clone();
     let message = message.trim().to_string();
     if message.is_empty() {
@@ -3359,34 +3393,6 @@ fn start_broadcast(
     if let Some(secs) = delay_secs {
         BROADCAST_DELAY_MS.store(clamp_delay_ms(secs), std::sync::atomic::Ordering::Relaxed);
     }
-    let tabs: Result<Vec<TabInfo>, String> = {
-        let state = app.state::<Mutex<AppState>>();
-        // Fix v0.6.17 (E0597): guard ligado a variable, no temporal.
-        let locked = state.lock();
-        match &locked {
-            Ok(guard) => guard
-                .windows
-                .iter()
-                .find(|w| w.label == window_label)
-                .map(|w| w.tabs.clone())
-                .ok_or_else(|| "Esa ventana ya no existe.".to_string()),
-            Err(_) => Err("Estado bloqueado.".to_string()),
-        }
-    };
-    let tabs = match tabs {
-        Ok(tabs) => tabs,
-        Err(e) => {
-            BROADCAST_RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
-            return Err(e);
-        }
-    };
-    let selected: Vec<TabInfo> = match &labels {
-        Some(list) if !list.is_empty() => tabs
-            .into_iter()
-            .filter(|t| list.contains(&t.label))
-            .collect(),
-        _ => tabs,
-    };
     let total = selected.len();
     if total == 0 {
         BROADCAST_RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -5271,6 +5277,7 @@ struct QueueCommand {
     /// Quién/para qué, se muestra a Damian al aprobar (máx. 200).
     #[serde(default)]
     reason: String,
+    #[serde(deserialize_with = "de_queue_created_at")]
     created_at: u64,
     #[serde(default)]
     slot: Option<u64>,
@@ -5278,12 +5285,21 @@ struct QueueCommand {
     slots: Vec<u64>,
     #[serde(default)]
     group_id: String,
+    /// Alias tolerados (v0.7.8): Muse ha mandado `target:"all"`,
+    /// `group:"tonakayo"` y `delay_seconds` y el comando salía
+    /// inválido (solo Rechazar). Se normalizan en parse.
+    #[serde(default)]
+    target: String,
+    #[serde(default)]
+    group: String,
     #[serde(default)]
     url: String,
     #[serde(default)]
     message: String,
     #[serde(default)]
     delay_secs: Option<f64>,
+    #[serde(default)]
+    delay_seconds: Option<f64>,
     #[serde(default)]
     delta: Option<f64>,
     #[serde(default)]
@@ -5314,6 +5330,68 @@ fn queue_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// created_at tolerante (v0.7.8): epoch número, epoch como string o
+/// ISO-8601 UTC ("2026-12-19T14:59:00Z"). Muse mandó ISO una vez y
+/// el comando salió inválido; la expiración se sigue validando igual.
+fn de_queue_created_at<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match &value {
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .ok_or_else(|| serde::de::Error::custom("created_at debe ser epoch en segundos")),
+        serde_json::Value::String(s) => {
+            let s = s.trim();
+            if let Ok(epoch) = s.parse::<u64>() {
+                return Ok(epoch);
+            }
+            parse_iso_utc(s)
+                .ok_or_else(|| serde::de::Error::custom("created_at ISO inválido (usa ...Z)"))
+        }
+        _ => Err(serde::de::Error::custom(
+            "created_at debe ser epoch o ISO-8601 UTC",
+        )),
+    }
+}
+
+/// "YYYY-MM-DDTHH:MM:SSZ" → epoch segundos (sin dependencias).
+fn parse_iso_utc(s: &str) -> Option<u64> {
+    let s = s.strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-');
+    let (y, m, day): (i64, u32, u32) = (
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+    );
+    if d.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut t = time.split(':');
+    let (hh, mm, ss): (u64, u64, u64) = (
+        t.next()?.parse().ok()?,
+        t.next()?.parse().ok()?,
+        t.next().unwrap_or("0").parse().ok()?,
+    );
+    if t.next().is_some() || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    // Días desde 1970-01-01 (algoritmo civil de H. Hinnant).
+    let y_adj = if m <= 2 { y - 1 } else { y };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = y_adj - era * 400;
+    let mp = ((m + 9) % 12) as i64;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    if days < 0 {
+        return None;
+    }
+    Some(days as u64 * 86400 + hh * 3600 + mm * 60 + ss)
+}
+
 /// Valida un comando de la cola (puro, testeable). `file_id` es el
 /// nombre del archivo sin .json y debe coincidir con el id interno.
 fn parse_queue_command(file_id: &str, bytes: &[u8], now: u64) -> Result<QueueCommand, String> {
@@ -5323,8 +5401,27 @@ fn parse_queue_command(file_id: &str, bytes: &[u8], now: u64) -> Result<QueueCom
     if !queue_id_valid(file_id) {
         return Err("Id de comando inválido.".into());
     }
-    let cmd: QueueCommand =
+    let mut cmd: QueueCommand =
         serde_json::from_slice(bytes).map_err(|e| format!("JSON inválido: {e}"))?;
+    // Normalizar alias (v0.7.8) ANTES de validar: target/group/
+    // delay_seconds equivalen a group_id/delay_secs.
+    if cmd.delay_secs.is_none() {
+        cmd.delay_secs = cmd.delay_seconds;
+    }
+    if cmd.group_id.trim().is_empty() && !cmd.group.trim().is_empty() {
+        cmd.group_id = cmd.group.trim().to_string();
+    }
+    let target = cmd.target.trim().to_ascii_lowercase();
+    if ["all", "todos", "todas", "todo", "*"].contains(&target.as_str()) {
+        cmd.target = "all".into();
+        cmd.group_id.clear();
+        cmd.slots.clear();
+    } else if !target.is_empty() && cmd.group_id.trim().is_empty() && cmd.slots.is_empty() {
+        // target:"tonakayo" = broadcast a ese grupo.
+        cmd.group_id = target;
+        cmd.target.clear();
+    }
+    cmd.group_id = cmd.group_id.trim().to_ascii_lowercase();
     if cmd.id != file_id {
         return Err("El id no coincide con el nombre del archivo.".into());
     }
@@ -5459,11 +5556,11 @@ fn queue_summary(cmd: &QueueCommand) -> String {
         },
         "broadcast" => {
             let target = if !cmd.slots.is_empty() {
-                format!("slots {:?}", cmd.slots)
+                format!("slots {:?} de {}", cmd.slots, cmd.window)
             } else if !cmd.group_id.is_empty() {
-                format!("grupo {}", cmd.group_id)
+                format!("grupo {} (en cualquier ventana)", cmd.group_id)
             } else {
-                format!("TODAS las pestañas de {}", cmd.window)
+                "TODOS los contenedores de todas las ventanas (sin duplicar cuentas)".into()
             };
             format!(
                 "Broadcast a {target} cada {:.0}s: «{}»",
@@ -5658,6 +5755,124 @@ fn queue_slot_label(app: &AppHandle, window: &str, slot: u64) -> Result<String, 
         .ok_or_else(|| format!("Slot {slot} no existe en {window}."))
 }
 
+/// Resuelve destino de broadcast del puente (v0.7.8, puro/testeable).
+/// Fallas reales que corrige: grupo "tonakayo" con window "main"
+/// daba "Ningún contenedor coincide" porque esos contenedores viven
+/// en la ventana grupo-3 (en main su group_id va vacío). Ahora:
+/// - slots: en la ventana pedida; si ahí no hay ninguno, la primera
+///   ventana que sí tenga alguno de esos slots.
+/// - grupo: TODAS las ventanas (group_id del contenedor, o ventana
+///   cuyo grupo dueño/activo/título coincide → todos sus tabs).
+/// - sin slots ni grupo: TODOS los contenedores de todas las
+///   ventanas, sin duplicar la misma cuenta/nombre entre ventanas.
+/// Devuelve (ventana para el progreso, pestañas destino).
+fn resolve_broadcast_targets(
+    windows: &[WindowState],
+    window: &str,
+    slots: &[u64],
+    group_id: &str,
+) -> Result<(String, Vec<TabInfo>), String> {
+    let dedupe = |tabs: Vec<TabInfo>| -> Vec<TabInfo> {
+        let mut seen: HashSet<String> = HashSet::new();
+        tabs.into_iter()
+            .filter(|t| {
+                let key = if !t.account.trim().is_empty() {
+                    t.account.trim().to_ascii_lowercase()
+                } else if !t.name.trim().is_empty() {
+                    t.name.trim().to_ascii_lowercase()
+                } else {
+                    t.label.clone()
+                };
+                seen.insert(key)
+            })
+            .collect()
+    };
+    let progress = |fallback: &str| -> String {
+        if windows.iter().any(|w| w.label == window) {
+            window.to_string()
+        } else {
+            fallback.to_string()
+        }
+    };
+    if !slots.is_empty() {
+        let pick = |w: &WindowState| -> Vec<TabInfo> {
+            w.tabs
+                .iter()
+                .filter(|t| slots.contains(&t.slot))
+                .cloned()
+                .collect()
+        };
+        if let Some(w) = windows.iter().find(|w| w.label == window) {
+            let picked = pick(w);
+            if !picked.is_empty() {
+                return Ok((w.label.clone(), picked));
+            }
+        }
+        for w in windows {
+            let picked = pick(w);
+            if !picked.is_empty() {
+                return Ok((w.label.clone(), picked));
+            }
+        }
+        return Err(format!(
+            "Ningún contenedor con slots {slots:?} en ninguna ventana."
+        ));
+    }
+    let group = group_id.trim().to_ascii_lowercase();
+    if !group.is_empty() {
+        let mut picked: Vec<TabInfo> = Vec::new();
+        let mut best_window = String::new();
+        let mut best_count = 0usize;
+        for w in windows {
+            // Ojo: active_group_id NO cuenta (es solo el filtro de la
+            // toolbar; main lo tenía en tonakayo con tabs sin grupo y
+            // eso inflaría el destino más allá del grupo aprobado).
+            let window_is_group = w.group_id.to_ascii_lowercase() == group
+                || w.title.trim().to_ascii_lowercase() == group;
+            let in_window: Vec<TabInfo> = w
+                .tabs
+                .iter()
+                .filter(|t| window_is_group || t.group_id.to_ascii_lowercase() == group)
+                .cloned()
+                .collect();
+            if in_window.len() > best_count {
+                best_count = in_window.len();
+                best_window = w.label.clone();
+            }
+            picked.extend(in_window);
+        }
+        let picked = dedupe(picked);
+        if picked.is_empty() {
+            let known: Vec<String> = windows
+                .iter()
+                .flat_map(|w| {
+                    std::iter::once(w.group_id.clone())
+                        .chain(std::iter::once(w.active_group_id.clone()))
+                        .chain(w.tabs.iter().map(|t| t.group_id.clone()))
+                })
+                .filter(|g| !g.trim().is_empty())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            return Err(format!(
+                "Grupo {group} sin contenedores. Grupos conocidos: {known:?}."
+            ));
+        }
+        return Ok((progress(&best_window), picked));
+    }
+    // Todos: todas las ventanas, sin duplicar cuentas.
+    let all: Vec<TabInfo> = windows.iter().flat_map(|w| w.tabs.clone()).collect();
+    let all = dedupe(all);
+    if all.is_empty() {
+        return Err("No hay contenedores abiertos en ninguna ventana.".into());
+    }
+    let fallback = windows
+        .first()
+        .map(|w| w.label.clone())
+        .unwrap_or_else(|| "main".into());
+    Ok((progress(&fallback), all))
+}
+
 #[tauri::command]
 async fn approve_queue_command(
     app: AppHandle,
@@ -5732,37 +5947,32 @@ async fn approve_queue_command(
                 Ok(serde_json::json!({ "containers": n }))
             }
             "broadcast" => {
-                let labels = if !cmd.slots.is_empty() || !cmd.group_id.is_empty() {
-                    let windows = api_snapshot(&app)?;
-                    let win = windows
-                        .iter()
-                        .find(|w| w.label == cmd.window)
-                        .ok_or_else(|| format!("Ventana {} no existe.", cmd.window))?;
-                    let picked: Vec<String> = win
-                        .tabs
-                        .iter()
-                        .filter(|t| {
-                            (!cmd.slots.is_empty() && cmd.slots.contains(&t.slot))
-                                || (!cmd.group_id.is_empty() && t.group_id == cmd.group_id)
-                        })
-                        .map(|t| t.label.clone())
-                        .collect();
-                    if picked.is_empty() {
-                        return Err("Ningún contenedor coincide con slots/grupo.".into());
-                    }
-                    Some(picked)
-                } else {
-                    None
-                };
-                let started = start_broadcast(
+                // v0.7.8: grupo/todos se resuelven entre TODAS las
+                // ventanas (el grupo puede vivir en grupo-N, no main).
+                let windows = api_snapshot(&app)?;
+                let (progress_window, targets) =
+                    resolve_broadcast_targets(&windows, &cmd.window, &cmd.slots, &cmd.group_id)?;
+                let names: Vec<String> = targets
+                    .iter()
+                    .map(|t| {
+                        if t.name.trim().is_empty() {
+                            t.label.clone()
+                        } else {
+                            t.name.clone()
+                        }
+                    })
+                    .collect();
+                let started = start_broadcast_tabs(
                     &app,
-                    cmd.window.clone(),
+                    progress_window.clone(),
                     cmd.message.clone(),
-                    labels,
+                    targets,
                     Some(cmd.delay_secs.unwrap_or(5.0)),
                 )?;
                 Ok(serde_json::json!({
                     "started": true, "total": started.total,
+                    "progress_window": progress_window,
+                    "targets": names,
                     "note": "Broadcast gota a gota iniciado; progreso en la barra del Hub."
                 }))
             }
@@ -6665,6 +6875,82 @@ mod tests {
         )
         .unwrap();
         assert!(queue_summary(&b).contains("«hola»"));
+        // v0.7.8 alias que Muse mandó y salían inválidos:
+        // target:"all" + delay_seconds, group:, target:<grupo>,
+        // created_at ISO y epoch como string.
+        let all = parse_queue_command(
+            "cmd-20261219-008",
+            br#"{"id":"cmd-20261219-008","action":"broadcast","message":"hola","target":"all","delay_seconds":5,"created_at":999900}"#,
+            now,
+        )
+        .unwrap();
+        assert_eq!(all.target, "all");
+        assert_eq!(all.delay_secs, Some(5.0));
+        assert!(queue_summary(&all).contains("TODOS los contenedores"));
+        let g = parse_queue_command(
+            "cmd-20261219-009",
+            br#"{"id":"cmd-20261219-009","action":"broadcast","message":"hola","group":"Tonakayo","created_at":"999900"}"#,
+            now,
+        )
+        .unwrap();
+        assert_eq!(g.group_id, "tonakayo");
+        let t = parse_queue_command(
+            "cmd-20261219-010",
+            br#"{"id":"cmd-20261219-010","action":"broadcast","message":"hola","target":"radios","created_at":999900}"#,
+            now,
+        )
+        .unwrap();
+        assert_eq!(t.group_id, "radios");
+        // ISO-8601 UTC: 1970-01-12T13:46:40Z = 1_000_000 epoch.
+        let iso = parse_queue_command(
+            "cmd-20261219-011",
+            br#"{"id":"cmd-20261219-011","action":"status","created_at":"1970-01-12T13:46:40Z"}"#,
+            now,
+        )
+        .unwrap();
+        assert_eq!(iso.created_at, 1_000_000);
+    }
+
+    #[test]
+    fn broadcast_targets_group_and_all_across_windows() {
+        // Estado real de Damian (2026-12-19): main con group_id vacío
+        // y el grupo tonakayo viviendo en grupo-3. Antes: aprobado
+        // pero "Ningún contenedor coincide". Ahora resuelve.
+        let mut main = WindowState::new("main", 1);
+        main.active_group_id = "tonakayo".into();
+        let mut a = TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into());
+        a.name = "esmy.site@gmail.com".into();
+        let mut b = TabInfo::new(2, "tab-2".into(), "https://muse.ai/".into());
+        b.name = "remeda96@gmail.com".into();
+        main.tabs = vec![a, b];
+        let mut grupo = WindowState::new("grupo-3", 3);
+        grupo.group_id = "tonakayo".into();
+        grupo.title = "Tonakayo".into();
+        let mut c = TabInfo::new(1, "tab-grupo-3-1".into(), "https://muse.ai/".into());
+        c.group_id = "tonakayo".into();
+        c.name = "ghl@ghl.tonakayo.com".into();
+        let mut dup = TabInfo::new(2, "tab-grupo-3-2".into(), "https://muse.ai/".into());
+        dup.group_id = "tonakayo".into();
+        dup.name = "remeda96@gmail.com".into(); // misma cuenta que main
+        grupo.tabs = vec![c, dup];
+        let windows = vec![main, grupo];
+        // Grupo pedido desde main: encuentra grupo-3, sin duplicar.
+        let (progress, targets) =
+            resolve_broadcast_targets(&windows, "main", &[], "tonakayo").unwrap();
+        assert_eq!(progress, "main");
+        assert_eq!(targets.len(), 2);
+        // Todos: todas las ventanas, cuenta duplicada una sola vez.
+        let (_, all) = resolve_broadcast_targets(&windows, "main", &[], "").unwrap();
+        assert_eq!(all.len(), 3);
+        // Slots en main; slot inexistente en main cae a otra ventana.
+        let (_, s) = resolve_broadcast_targets(&windows, "main", &[2], "").unwrap();
+        assert_eq!(s[0].label, "tab-2");
+        // Grupo desconocido: error con grupos conocidos, no vacío mudo.
+        let err = match resolve_broadcast_targets(&windows, "main", &[], "nope") {
+            Ok(_) => panic!("grupo desconocido debe fallar"),
+            Err(e) => e,
+        };
+        assert!(err.contains("tonakayo"));
     }
 
     #[test]

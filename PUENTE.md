@@ -53,7 +53,15 @@ eso: una **cola local de comandos aprobada por Damian**.
 | `scroll_tab` | `slot`, `delta_y` (±10000) | Scroll de la página de ese contenedor. |
 | `scroll_grid` | `scroll_y` | Scroll de la cuadrícula de la ventana. |
 | `zoom_all` | `delta` (±0.5) **o** `zoom` (0.5–2) | Zoom general: paso a todos o valor fijo (reset `zoom: 1`). |
-| `broadcast` | `message` (máx. 4000), `slots[]` o `group_id`, `delay_secs` 1–60 (default 5) | Mismo envío gota a gota de la UI; el mensaje completo se ve al aprobar. El resultado confirma el **inicio**, no la entrega por pestaña. |
+| `broadcast` | `message` (máx. 4000), `slots[]`, `group_id` o nada/`target:"all"`, `delay_secs` 1–60 (default 5) | Mismo envío gota a gota de la UI; el mensaje completo se ve al aprobar. El resultado confirma el **inicio**, no la entrega por pestaña, e incluye `total` y `targets`. |
+
+Destino broadcast (v0.7.8, sin fallas de ventana): el grupo se busca
+en **todas** las ventanas (puede vivir en `grupo-N` aunque el comando
+diga `window:"main"`); sin slots ni grupo — o con `target:"all"` —
+va a **todos** los contenedores de todas las ventanas sin duplicar la
+misma cuenta entre ventanas. Alias aceptados: `target:"all"|"todos"`,
+`target:"<grupo>"`, `group:"<grupo>"`, `delay_seconds`, y
+`created_at` como epoch, epoch-string o ISO-8601 UTC (`...Z`).
 
 No hay shell, eval, borrar/cerrar pestañas, tocar sesiones ni leer
 contraseñas/cookies por esta vía. Lo que no está en la tabla se rechaza.
