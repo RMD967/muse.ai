@@ -45,7 +45,10 @@ use tauri::{
     WebviewWindowBuilder, WindowEvent,
 };
 
-const CONTROL_BAR_HEIGHT: f64 = 150.0;
+/// v0.6.20: 0 = la ventana de contenedores es SOLO cuadrícula; el
+/// toolkit vive en su ventana flotante separada (panel-floater,
+/// siempre arriba), una por ventana/grupo. Antes era 150 pegados.
+const CONTROL_BAR_HEIGHT: f64 = 0.0;
 /// v0.6.9 dos filas (título/controles + navegación/URL); v0.6.19
 /// tercera fila: tabs internas del contenedor (misma sesión).
 const HEADER_HEIGHT: f64 = 86.0; // v0.6.19: + fila de tabs internas
@@ -155,9 +158,7 @@ impl TabInfo {
     }
     /// Label del webview activo (el visible / destino de acciones).
     fn active_label(&self) -> String {
-        if self.inner_active != 0
-            && self.inner_tabs.iter().any(|t| t.id == self.inner_active)
-        {
+        if self.inner_active != 0 && self.inner_tabs.iter().any(|t| t.id == self.inner_active) {
             self.inner_label(self.inner_active)
         } else {
             self.label.clone()
@@ -435,6 +436,10 @@ struct LayoutInfo {
     window_title: String,
     active_group_id: String,
     default_url: String,
+    /// v0.6.20: la búsqueda vive en el flotador; la ventana de
+    /// contenedores espeja este preview para que headers y webviews
+    /// queden en el mismo orden.
+    search_preview_labels: Vec<String>,
 }
 
 fn state_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -506,9 +511,7 @@ fn sanitize_state(mut state: AppState) -> AppState {
                     && (t.url.starts_with("http://") || t.url.starts_with("https://"))
             });
             tab.inner_tabs.truncate(9);
-            if tab.inner_active != 0
-                && !tab.inner_tabs.iter().any(|t| t.id == tab.inner_active)
-            {
+            if tab.inner_active != 0 && !tab.inner_tabs.iter().any(|t| t.id == tab.inner_active) {
                 tab.inner_active = 0;
             }
             tab.inner_next = tab
@@ -717,12 +720,15 @@ fn cell_rects(
     }
     let (cols, rows) = grid_dims(n);
     let cell_w = width / cols as f64;
+    // v0.6.20: alto mínimo 160 en todo preset (scroll por filas en
+    // vez de encoger el diseño del contenedor); igual en main.ts.
     let cell_h = match preset {
         "16:9" => cell_w * 9.0 / 16.0,
         "9:16" => cell_w * 16.0 / 9.0,
         "1:1" => cell_w,
         _ => area_height / rows as f64,
-    };
+    }
+    .max(160.0);
     (0..n)
         .map(|i| {
             (
@@ -931,15 +937,17 @@ fn relayout(app: &AppHandle, window_label: &str) {
         } else {
             cell_top + GAP / 2.0
         };
-        // v0.6.10: header compacto en celdas bajas (laterales del modo
-        // enfocado ~35px): con 64px fijos los headers se encimaban.
-        // Misma fórmula que headerHeightFor en main.ts.
-        let header_h = if ch >= 110.0 {
-            HEADER_HEIGHT
-        } else {
+        // v0.6.20: mismo diseño completo (3 filas) en TODOS los
+        // contenedores; compacto solo en la pila lateral del modo
+        // enfocado. Misma fórmula que headerHeightFor en main.ts.
+        let focused_side =
+            focused.is_some() && win.focused_label.as_deref() != Some(tab.label.as_str());
+        let header_h = if focused_side {
             (ch - GAP).max(30.0)
+        } else {
+            HEADER_HEIGHT
         };
-        // Clamp duro, la webview JAMÁS entra a la barra (150px).
+        // Clamp duro: la webview nunca tapa el header de su contenedor.
         let y = (CONTROL_BAR_HEIGHT + header_top + header_h).max(CONTROL_BAR_HEIGHT + header_h);
         let bottom = (CONTROL_BAR_HEIGHT + cell_bottom - GAP / 2.0).min(height);
         let x = (cx + GAP / 2.0).max(0.0);
@@ -1389,7 +1397,14 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
         // perfil del contenedor: misma sesión en cada tab.
         for (id, label, url) in tab.all_inners() {
             if spawn_one_webview(
-                app, &window, window_label, &label, &url, profile, tab.zoom, tab.muted,
+                app,
+                &window,
+                window_label,
+                &label,
+                &url,
+                profile,
+                tab.zoom,
+                tab.muted,
                 tab.suspended,
             ) && id == 0
             {
@@ -1786,8 +1801,15 @@ async fn open_inner_tab(
     on_main(&app, move |app| {
         if let Some(window) = app.get_window(&win_label) {
             spawn_one_webview(
-                &app, &window, &win_label, &inner_label, &url_text, profile, tab.zoom,
-                tab.muted, tab.suspended,
+                &app,
+                &window,
+                &win_label,
+                &inner_label,
+                &url_text,
+                profile,
+                tab.zoom,
+                tab.muted,
+                tab.suspended,
             );
         }
         relayout(&app, &win_label);
@@ -2066,6 +2088,7 @@ async fn get_layout(
             window_title: win.title.clone(),
             active_group_id: win.active_group_id.clone(),
             default_url,
+            search_preview_labels: win.search_preview_labels.clone(),
         }
     };
     if changed {
@@ -2110,6 +2133,44 @@ async fn set_scroll(
     if changed {
         schedule_relayout(&app, &window_label);
     }
+    Ok(applied)
+}
+
+/// Scroll por filas desde el toolkit flotante (v0.6.20): el flotador
+/// no conoce el alto de la cuadrícula; Rust sí. Encaja por fila igual
+/// que la rueda en la ventana de contenedores.
+#[tauri::command]
+async fn scroll_grid_by(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    rows: f64,
+) -> Result<f64, String> {
+    let window = app
+        .get_window(&window_label)
+        .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+    let (inner, scale) = (
+        window.inner_size().map_err(|e| e.to_string())?,
+        window.scale_factor().map_err(|e| e.to_string())?,
+    );
+    let width = inner.width as f64 / scale;
+    let area_height = (inner.height as f64 / scale - CONTROL_BAR_HEIGHT).max(0.0);
+    let applied = with_window(&state, &window_label, |win| {
+        let rects = cell_rects(win.tabs.len(), None, width, area_height, &win.preset);
+        let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
+        let max_scroll = (content_height(win.tabs.len(), None, width, area_height, &win.preset)
+            - area_height)
+            .max(0.0);
+        if row_h > 0.0 {
+            win.scroll_y = (win.scroll_y + rows * row_h).clamp(0.0, max_scroll);
+            // Encaje por fila, salvo el fondo exacto.
+            if win.scroll_y < max_scroll {
+                win.scroll_y = ((win.scroll_y / row_h).round() * row_h).min(max_scroll);
+            }
+        }
+        win.scroll_y
+    })?;
+    schedule_relayout(&app, &window_label);
     Ok(applied)
 }
 
@@ -2633,7 +2694,7 @@ static BROADCAST_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 static BROADCAST_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static BROADCAST_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Tiempo entre pestañas del drip, en ms (v0.6.8, ajustable en vivo).
-static BROADCAST_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2000);
+static BROADCAST_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(5000); // v0.6.20: 5s (2s era muy rápido)
 
 fn clamp_delay_ms(delay_secs: f64) -> u64 {
     if !delay_secs.is_finite() {
@@ -3106,8 +3167,7 @@ async fn open_url_all(
             // URL nueva en la tab activa de cada contenedor (v0.6.19).
             if tab.inner_active == 0 {
                 tab.url = url.to_string();
-            } else if let Some(inner) =
-                tab.inner_tabs.iter_mut().find(|t| t.id == tab.inner_active)
+            } else if let Some(inner) = tab.inner_tabs.iter_mut().find(|t| t.id == tab.inner_active)
             {
                 inner.url = url.to_string();
             }
@@ -3666,7 +3726,7 @@ async fn open_panel_window(
         "list" => ("Lista de bots", 1020.0, 920.0),
         // Flotador (v0.6.18): opciones categorizadas en ventana
         // pequeña siempre arriba; opera sobre la ventana origen.
-        "floater" => ("Flotador", 1240.0, 240.0),
+        "floater" => ("Toolkit", 1280.0, 260.0),
         _ => return Err("Panel desconocido.".into()),
     };
     let source_title = {
@@ -3716,9 +3776,7 @@ async fn open_panel_window(
             .inner_size(width, height)
             .min_inner_size(560.0, 480.0);
         if kind == "floater" {
-            builder = builder
-                .min_inner_size(720.0, 190.0)
-                .always_on_top(true);
+            builder = builder.min_inner_size(720.0, 190.0).always_on_top(true);
         }
         builder
             .build()
@@ -4613,6 +4671,7 @@ pub fn run() {
             set_focus,
             set_preset,
             set_scroll,
+            scroll_grid_by,
             open_external,
             navigate_tab,
             tab_history,
@@ -4756,9 +4815,18 @@ mod tests {
     fn inner_tabs_labels_active_and_sanitize() {
         let mut tab = TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into());
         tab.inner_tabs = vec![
-            InnerTabInfo { id: 2, url: "https://example.com/".into() },
-            InnerTabInfo { id: 2, url: "https://dup.example/".into() },
-            InnerTabInfo { id: 3, url: "javascript:alert(1)".into() },
+            InnerTabInfo {
+                id: 2,
+                url: "https://example.com/".into(),
+            },
+            InnerTabInfo {
+                id: 2,
+                url: "https://dup.example/".into(),
+            },
+            InnerTabInfo {
+                id: 3,
+                url: "javascript:alert(1)".into(),
+            },
         ];
         tab.inner_active = 2;
         tab.inner_next = 1;

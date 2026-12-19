@@ -1,8 +1,8 @@
 # Muse Hub
 
 App de escritorio en **Rust con Tauri v2** (frontend TypeScript simple, sin
-framework): **una sola ventana contenedor** con una barra de control arriba y
-una **cuadrícula de pestañas** debajo, donde **cada pestaña tiene sus propias
+framework): **ventanas de contenedores** (solo cuadrícula, sin toolbar pegada) con el
+**toolkit en su ventana flotante separada** siempre arriba — una por ventana/grupo — y una **cuadrícula de pestañas**, donde **cada pestaña tiene sus propias
 cookies**, como si cada una fuera un navegador distinto.
 
 - Con **1 pestaña**, llena toda el área.
@@ -13,6 +13,7 @@ cookies**, como si cada una fuera un navegador distinto.
 - **Buscar** sube temporalmente las coincidencias al frente (la primera al primer recuadro); al borrar la búsqueda cada pestaña vuelve a su lugar original.
 - **Categorías separadas (v0.6.18)**: barra Ventana | Mensaje | Grupos; cada contenedor trae su toolbar (identidad/vista + navegación/URL/sesión) con número angosto; **Flotador** abre las opciones en ventana siempre arriba; ↗ abre la ventana separada de cada grupo. El scroll encaja por fila para que ninguna toolbar quede cortada arriba.
 - **Layout parejo (v0.6.19)**: todos los contenedores con el mismo encabezado de dos filas (número+nombre+zoom+enfocar / navegación+URL+sesión), sin círculo de iniciales/pfp en el contenedor (el nombre ya va en el título; la pfp sigue en Lista). **Tabs por contenedor**: fila de chips (1, 2, … + tab) — cada tab es un webview con el mismo perfil del contenedor, o sea **misma sesión/cookies**; solo la activa se ve, broadcast/navegación/URL van a la activa, zoom/silencio/suspender aplican a todas; máximo 10 por contenedor y se restauran al abrir.
+- **Toolkit separado + diseño parejo (v0.6.20)**: la ventana de contenedores ya NO trae la barra pegada; cada ventana (principal o de grupo) abre sola su **Toolkit flotante** (Ventana | Mensaje | Grupos, siempre arriba) y queda solo el chip arrastrable **Toolkit ↗** para reabrirlo/avisar. Cada grupo = su ventana separada + su flotador. Todos los contenedores llevan el mismo diseño completo de 3 filas (celda mínima 160px, scroll por filas; compacto solo en la pila lateral del modo enfocado). Broadcast por defecto cada **5 s**.
 - **Reorganizar**: arrastra el encabezado (⠿) o la fila en Lista, o escribe otro número en el cuadro de número de la pestaña y Enter. El número es el lugar (1..n); la sesión/perfil de cada pestaña no cambia al moverla.
 
 Sirve para probar una app con varias sesiones al mismo tiempo desde un solo

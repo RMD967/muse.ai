@@ -1,6 +1,7 @@
 :root {
-  /* Debe coincidir con CONTROL_BAR_HEIGHT en src-tauri/src/lib.rs. */
-  --control-bar-height: 150px;
+  /* v0.6.20: 0 en ventanas de contenedores (toolkit separado);
+     debe coincidir con CONTROL_BAR_HEIGHT en src-tauri/src/lib.rs. */
+  --control-bar-height: 0px;
 }
 
 * {
@@ -495,3 +496,23 @@ button.inner-chip-pick, button.inner-chip-close, button.inner-chip-add {
 button.inner-chip-close { padding: 1px 5px 1px 0; opacity: .75; }
 button.inner-chip-add { border: 1px dashed #a259ff; border-radius: 999px; color: #c9a4ff; }
 .tab-header.compact .tab-inner-row { display: none; }
+
+/* v0.6.20: toolkit SIEMPRE en ventana flotante separada; la ventana de
+   contenedores es solo cuadrícula (cada grupo = su ventana + su flotador).
+   Todos los contenedores con el mismo diseño completo de 3 filas: el
+   compacto queda solo para la pila lateral del modo enfocado. */
+body:not(.panel-window) .control-bar { display: none !important; }
+body:not(.panel-window) .grid-area { top: 0; }
+#reopen-floater {
+  position: fixed; top: 6px; right: 22px; z-index: 30;
+  padding: 4px 10px; font-size: 12px; font-weight: 900;
+  border: 2px solid #a259ff; border-radius: 999px;
+  background: #191830; color: #c9a4ff; opacity: .92;
+}
+#reopen-floater:hover { background: #a259ff; color: #fff; opacity: 1; }
+body.panel-window #reopen-floater { display: none !important; }
+body.panel-floater .control-bar {
+  height: 100vh; max-height: 100vh; overflow-y: auto;
+  align-content: flex-start; padding: 12px 14px;
+}
+.tab-header:not(.compact) .tab-row { display: flex; }

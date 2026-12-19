@@ -7,9 +7,10 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
-    <!-- Barra de control: alto fijo de 150px. Rust reserva esta franja y
-         acomoda las pestañas (webviews hijos nativos) debajo de ella.
-         El alto debe coincidir con CONTROL_BAR_HEIGHT en lib.rs. -->
+    <!-- Toolkit (v0.6.20): SOLO vive en su ventana flotante separada
+         (panel-floater, siempre arriba). En las ventanas de contenedores
+         esta barra NO se dibuja: la cuadrícula llena toda la ventana y
+         cada grupo tiene su ventana + su flotador. -->
     <header class="control-bar" aria-label="Opciones de Muse Hub por categoría">
       <div class="brand">
         <h1>Muse Hub</h1>
@@ -67,7 +68,7 @@
         <button id="broadcast-all" class="primary" title="Enviar a todas las pestañas muse.ai de esta ventana">Enviar a todas</button>
         <button id="broadcast-pause" hidden title="Pausar/reanudar envío gota a gota">⏸ Pausar</button>
         <button id="broadcast-cancel" class="danger" hidden title="Cancelar envío gota a gota">Cancelar envío</button>
-        <label class="drip-delay" title="Tiempo entre pestañas del envío gota a gota">Cada <input id="broadcast-delay" type="number" min="0" max="60" step="0.5" value="2" aria-label="Segundos entre pestañas" /> s</label>
+        <label class="drip-delay" title="Tiempo entre pestañas del envío gota a gota">Cada <input id="broadcast-delay" type="number" min="0" max="60" step="0.5" value="5" aria-label="Segundos entre pestañas" /> s</label>
         <button id="restore-grid" class="restore-grid" hidden title="Salir del modo enfocado (Esc)">⊞ Restaurar cuadrícula</button>
         <input id="search-tab" type="search" placeholder="Buscar bot, cuenta…" autocomplete="off" aria-label="Buscar bot por nombre, cuenta, etiqueta o URL" />
         <span id="search-count" class="search-count" role="status" aria-live="polite"></span>
@@ -84,6 +85,10 @@
     <!-- Área de la cuadrícula. Las pestañas reales son webviews nativos
          que Rust posiciona sobre esta zona; este texto solo se ve
          cuando no hay ninguna pestaña abierta. -->
+    <!-- Único rastro en la ventana de contenedores: chip mínimo para
+         reabrir el toolkit flotante si Damian lo cerró. No es toolbar. -->
+    <button id="reopen-floater" type="button" title="Abrir el toolkit en su ventana flotante separada">Toolkit ↗</button>
+
     <main class="grid-area">
       <div id="headers"></div>
       <section id="list-panel" class="list-panel" hidden aria-label="Lista completa de bots" tabindex="0">
@@ -125,7 +130,8 @@
       <div id="scrollbar"><div id="scroll-thumb"></div></div>
       <p class="empty" id="empty">
         <span>
-          Sin pestañas todavía. Pega una URL y da clic en
+          Sin pestañas todavía. En la ventana flotante del
+          <strong>Toolkit</strong> pega una URL y da clic en
           <strong>Abrir pestaña</strong>: con 1 llena la ventana, con 2
           quedan lado a lado, y así hasta 50 en cuadrícula con scroll. Cada pestaña guarda su sesión y la app restaura ventanas y pestañas al reabrir. Nuevo grupo abre otra ventana para otra pantalla.
         </span>

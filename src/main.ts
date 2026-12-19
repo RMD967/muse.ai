@@ -26,7 +26,7 @@ if (IS_PANEL) document.body.classList.add('panel-window', `panel-${PANEL_KIND}`)
  * que se sondea tras cada acción, al redimensionar y periódicamente.
  */
 
-const HEADER_HEIGHT = 86; // v0.6.19: tres filas (+ tabs internas), coincide con lib.rs
+const HEADER_HEIGHT = 86; // v0.6.20: tres filas en TODOS los contenedores, coincide con lib.rs
 const CELL_SCROLL_W = 14; // franja scroll individual, coincide con lib.rs // debe coincidir con HEADER_HEIGHT en lib.rs
 const GAP = 6; // debe coincidir con GAP en lib.rs
 
@@ -125,6 +125,7 @@ interface LayoutInfo {
   window_title?: string;
   active_group_id?: string;
   default_url?: string;
+  search_preview_labels?: string[];
 }
 
 const urlInput = document.getElementById('url') as HTMLInputElement;
@@ -182,8 +183,24 @@ let layout: LayoutInfo | null = null;
 let searchQuery = '';
 const restoreGridEl = document.getElementById('restore-grid') as HTMLButtonElement;
 
+let chipToastTimer: number | undefined;
 function showMessage(text: string, isError: boolean): void {
   messageEl.textContent = text;
+  // v0.6.20: sin toolbar pegada, el aviso se ve en el chip Toolkit.
+  if (!IS_PANEL) {
+    const chip = document.getElementById('reopen-floater');
+    if (chip) {
+      chip.textContent = text.length > 64 ? `${text.slice(0, 64)}…` : text;
+      chip.title = text;
+      chip.style.borderColor = isError ? '#ef476f' : '#a259ff';
+      window.clearTimeout(chipToastTimer);
+      chipToastTimer = window.setTimeout(() => {
+        chip.textContent = 'Toolkit ↗';
+        chip.title = 'Abrir el toolkit en su ventana flotante separada (arrastra para mover este chip)';
+        chip.style.borderColor = '';
+      }, 4500);
+    }
+  }
   messageEl.classList.toggle('error', isError);
   document.querySelectorAll<HTMLElement>('.panel-message').forEach((el) => {
     el.textContent = text;
@@ -221,6 +238,9 @@ function tabInActiveGroup(tab: TabInfo): boolean {
  * al primer recuadro), resto en su orden. Sin búsqueda = original,
  * así al terminar cada pestaña vuelve a su lugar. */
 function previewLabels(): string[] {
+  // v0.6.20: en la ventana de contenedores la búsqueda la manda el
+  // flotador; espejar el preview de Rust para alinear headers/webviews.
+  if (!IS_PANEL && !searchQuery) return layout?.search_preview_labels ?? [];
   if (!searchQuery) return [];
   return (layout?.tabs ?? [])
     .filter((t) => tabMatches(t) && tabInActiveGroup(t))
@@ -332,11 +352,14 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
   }
   const [cols, rows] = gridDims(n);
   const cellW = width / cols;
-  const cellH =
+  // v0.6.20: alto mínimo de celda 160px en todo preset; si no cabe,
+  // la cuadrícula hace scroll por filas en vez de encoger el diseño
+  // del contenedor (antes los de arriba salían recortados/compactos).
+  const cellH = Math.max(160,
     preset === '16:9' ? (cellW * 9) / 16
     : preset === '9:16' ? (cellW * 16) / 9
     : preset === '1:1' ? cellW
-    : height / rows;
+    : height / rows);
   return Array.from({ length: n }, (_, i) => ({
     x: (i % cols) * cellW,
     y: Math.floor(i / cols) * cellH,
@@ -345,11 +368,11 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
   }));
 }
 
-/** v0.6.10: en celdas chicas (enfocado: laterales de ~35px) el header
- * de 64px se encimaba con el siguiente. Header compacto de una fila
- * cuando la celda es baja; misma fórmula en lib.rs. */
-function headerHeightFor(cellH: number): number {
-  return cellH >= 110 ? HEADER_HEIGHT : Math.max(30, cellH - GAP);
+/** v0.6.20: TODOS los contenedores llevan el mismo diseño completo
+ * (3 filas). El header compacto queda SOLO para la pila lateral del
+ * modo enfocado (~35px por celda); misma fórmula en lib.rs. */
+function headerHeightFor(cellH: number, focusedSide = false): number {
+  return focusedSide ? Math.max(30, cellH - GAP) : HEADER_HEIGHT;
 }
 
 interface CachedCell { frame: HTMLElement; header: HTMLElement; cellBar: HTMLElement }
@@ -704,7 +727,7 @@ function positionHeaders(): void {
     const base = rects[orderIdx.get(tab.label) ?? i];
     const rect = { ...base, y: base.y - offset };
     const visible = rect.y + rect.h > 0 && rect.y < height;
-    const hh = headerHeightFor(rect.h);
+    const hh = headerHeightFor(rect.h, focusedIdx >= 0 && i !== focusedIdx);
     const matches = tabMatches(tab);
     cell.frame.className = `tab-frame${i === focusedIdx ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
     cell.frame.style.display = visible ? '' : 'none';
@@ -745,6 +768,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   }
   if (layout && !scrollQueued && !IS_PANEL && Math.abs((layout.scroll_y ?? 0) - scrollY) > 2) {
     scrollY = layout.scroll_y ?? 0;
+    positionHeaders();
   }
   if (layout && presetEl.value !== layout.preset) presetEl.value = layout.preset;
   if (layout?.default_url && document.activeElement !== urlInput && !urlInput.dataset.touched) {
@@ -758,7 +782,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.groups ?? []).map((g) => `${g.id}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}`).join(',')}`
+    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.search_preview_labels ?? []).join(',')}|${(layout.groups ?? []).map((g) => `${g.id}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}`).join(',')}`
     : '';
   const editingUrl = document.activeElement?.classList.contains('tab-url')
     || document.activeElement?.classList.contains('tab-pos');
@@ -826,12 +850,19 @@ presetEl.addEventListener('change', () => {
     .catch((error: unknown) => showMessage(String(error), true))
     .finally(() => void refreshLayout());
 });
-document.getElementById('scroll-up')?.addEventListener('click', () =>
-  applyScroll(scrollY - (rowHeight() || gridAreaEl.clientHeight * 0.8)),
-);
-document.getElementById('scroll-down')?.addEventListener('click', () =>
-  applyScroll(scrollY + (rowHeight() || gridAreaEl.clientHeight * 0.8)),
-);
+// v0.6.20: desde el flotador el scroll va por filas vía Rust (él
+// conoce el alto real de la cuadrícula de la ventana origen).
+function scrollGrid(rows: number): void {
+  if (IS_PANEL) {
+    void invoke<number>('scroll_grid_by', { windowLabel: WINDOW_LABEL, rows })
+      .then(() => refreshLayout())
+      .catch((e: unknown) => showMessage(String(e), true));
+  } else {
+    applyScroll(scrollY + rows * (rowHeight() || gridAreaEl.clientHeight * 0.8));
+  }
+}
+document.getElementById('scroll-up')?.addEventListener('click', () => scrollGrid(-1));
+document.getElementById('scroll-down')?.addEventListener('click', () => scrollGrid(1));
 gridAreaEl.addEventListener('wheel', (event) => {
   if (maxScroll <= 0) return;
   // v0.6.7: normalizar deltaMode (líneas/páginas de trackpad/mouse) y
@@ -950,7 +981,9 @@ window.addEventListener('resize', () => {
   });
 });
 void refreshLayout();
-window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 15000);
+// v0.6.20: 2s para espejar rápido lo que haga el toolkit flotante
+// (abrir/cerrar, preset, búsqueda, scroll, grupo activo).
+window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 2000);
 
 /** Actualizador (v0.4.0): revisa GitHub Releases al arrancar. Si el
  * endpoint/llave todavía son placeholders, falla en silencio. */
@@ -1042,12 +1075,14 @@ const broadcastPauseEl = document.getElementById('broadcast-pause') as HTMLButto
 const broadcastDelayEl = document.getElementById('broadcast-delay') as HTMLInputElement;
 function dripDelaySecs(): number {
   const v = Number(broadcastDelayEl.value);
-  return Number.isFinite(v) ? Math.min(60, Math.max(0, v)) : 2;
+  return Number.isFinite(v) ? Math.min(60, Math.max(0, v)) : 5;
 }
-broadcastDelayEl.value = String(loadJson<number>('musehub-drip-delay', 2));
+// v0.6.20: 5s por defecto (Damian: 2s era muy rápido); clave nueva
+// para no heredar el 2 guardado de versiones anteriores.
+broadcastDelayEl.value = String(loadJson<number>('musehub-drip-delay-v2', 5));
 broadcastDelayEl.addEventListener('change', () => {
   broadcastDelayEl.value = String(dripDelaySecs());
-  saveJson('musehub-drip-delay', dripDelaySecs());
+  saveJson('musehub-drip-delay-v2', dripDelaySecs());
   void invoke('broadcast_set_delay', { delaySecs: dripDelaySecs() }).catch(() => undefined);
 });
 let listMode = false;
@@ -1877,8 +1912,13 @@ window.addEventListener('keydown', (event) => {
   }
   if (!(event.metaKey || event.ctrlKey)) return;
   const key = event.key.toLowerCase();
-  if (key === 'b') { event.preventDefault(); broadcastTextEl.focus(); }
-  if (key === 'k') { event.preventDefault(); searchTabEl.focus(); }
+  // v0.6.20: en ventana de contenedores no hay toolbar pegada; B/K
+  // abren el toolkit flotante separado (ahí vive mensaje/búsqueda).
+  if (key === 'b' || key === 'k') {
+    event.preventDefault();
+    if (IS_PANEL) (key === 'b' ? broadcastTextEl : searchTabEl).focus();
+    else void openPanel('floater');
+  }
   if (key === 'l') { event.preventDefault(); void toggleList(); }
 });
 
@@ -1934,7 +1974,11 @@ function renderGroupChips(): void {
       b.setAttribute('aria-label', b.title);
       b.addEventListener('click', () => {
         void invoke<string>('open_bot_group', { groupId: g.id })
-          .then(() => showMessage(`Ventana de ${g.name} abierta; perfiles intactos.`, false))
+          .then(async (label) => {
+            // Cada grupo: su ventana separada + su toolkit flotante.
+            await invoke('open_panel_window', { kind: 'floater', sourceWindowLabel: label }).catch(() => undefined);
+            showMessage(`Ventana de ${g.name} abierta con su toolkit flotante; perfiles intactos.`, false);
+          })
           .catch((e: unknown) => showMessage(String(e), true))
           .finally(() => void refreshLayout(true));
       });
@@ -2009,7 +2053,10 @@ function renderGroupsPanel(): void {
     openWin.title = 'Mueve los bots del grupo a su ventana con su sesión intacta';
     openWin.addEventListener('click', () => {
       void invoke<string>('open_bot_group', { groupId: g.id })
-        .then((label) => showMessage(`Ventana de ${g.name} abierta (${label}); perfiles/sesiones intactos.`, false))
+        .then(async (label) => {
+          await invoke('open_panel_window', { kind: 'floater', sourceWindowLabel: label }).catch(() => undefined);
+          showMessage(`Ventana de ${g.name} abierta (${label}) con su toolkit flotante; perfiles/sesiones intactos.`, false);
+        })
         .catch((e: unknown) => showMessage(String(e), true))
         .finally(() => void refreshLayout(true));
     });
@@ -2103,6 +2150,48 @@ if (IS_PANEL) {
   window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 5000);
 }
 
+
+/** v0.6.20: toolkit separado por defecto. Cada ventana de
+ * contenedores (principal o de grupo) abre SOLA su flotador siempre
+ * arriba al cargar; la ventana de contenedores queda solo cuadrícula.
+ * El chip "Toolkit ↗" lo reabre si Damian lo cerró. */
+if (!IS_PANEL) {
+  const chip = document.getElementById('reopen-floater');
+  if (chip) {
+    // Chip arrastrable (posición guardada) para que nunca tape el
+    // contenedor que Damian esté usando; clic sin arrastrar abre.
+    try {
+      const saved = JSON.parse(localStorage.getItem('musehub-chip-pos') ?? 'null') as
+        | { x: number; y: number } | null;
+      if (saved) { chip.style.left = `${saved.x}px`; chip.style.top = `${saved.y}px`; chip.style.right = 'auto'; }
+    } catch { /* posición por defecto */ }
+    let drag: { dx: number; dy: number; moved: boolean } | null = null;
+    chip.addEventListener('pointerdown', (e) => {
+      const r = chip.getBoundingClientRect();
+      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, moved: false };
+      chip.setPointerCapture(e.pointerId);
+    });
+    chip.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const x = Math.min(Math.max(0, e.clientX - drag.dx), window.innerWidth - 60);
+      const y = Math.min(Math.max(0, e.clientY - drag.dy), window.innerHeight - 32);
+      if (Math.abs(x - chip.getBoundingClientRect().left) > 3) drag.moved = true;
+      chip.style.left = `${x}px`; chip.style.top = `${y}px`; chip.style.right = 'auto';
+    });
+    chip.addEventListener('pointerup', () => {
+      if (!drag) return;
+      const wasDrag = drag.moved;
+      drag = null;
+      if (wasDrag) {
+        const r = chip.getBoundingClientRect();
+        try { localStorage.setItem('musehub-chip-pos', JSON.stringify({ x: r.left, y: r.top })); } catch { /* ok */ }
+      } else {
+        void openPanel('floater');
+      }
+    });
+  }
+  window.setTimeout(() => void openPanel('floater'), 350);
+}
 
 document.getElementById('default-url-save')?.addEventListener('click', () => {
   const input = document.getElementById('default-url') as HTMLInputElement;
