@@ -63,6 +63,7 @@ interface TabInfo {
   profile_slot?: number;
   inner_tabs?: { id: number; url: string }[];
   inner_active?: number;
+  notes?: { id: number; text: string; created_at: number }[];
 }
 
 /** Tabs internas (v0.6.19): misma sesión del contenedor. */
@@ -129,7 +130,7 @@ interface LayoutInfo {
   tabs: TabInfo[];
   focused_label: string | null;
   preset: string;
-  visible_rows?: number;
+  columns?: number;
   scroll_y: number;
   control_bar_height: number;
   header_height: number;
@@ -143,6 +144,7 @@ interface LayoutInfo {
   default_url?: string;
   search_preview_labels?: string[];
   toolkit_collapsed?: boolean;
+  restore_last_window_only?: boolean;
 }
 
 const urlInput = document.getElementById('url') as HTMLInputElement;
@@ -237,7 +239,7 @@ function accountOf(tab: TabInfo): string {
   return tab.account?.trim() || (tab.name?.includes('@') ? tab.name.trim() : '');
 }
 function tabSearchText(tab: TabInfo): string {
-  return `${posOf(tab)} ${tab.slot} ${tab.label} ${tab.name ?? ''} ${tab.account ?? ''} ${tab.tag ?? ''} ${tab.group_id ?? ''} ${groupById(tab.group_id)?.name ?? ''} ${tab.url}`.toLowerCase();
+  return `${posOf(tab)} ${tab.slot} ${tab.label} ${tab.name ?? ''} ${tab.account ?? ''} ${tab.tag ?? ''} ${tab.group_id ?? ''} ${groupById(tab.group_id)?.name ?? ''} ${tab.url} ${(tab.notes ?? []).map((n) => n.text).join(' ')}`.toLowerCase();
 }
 function tabMatches(tab: TabInfo): boolean {
   return !searchQuery || tabSearchText(tab).includes(searchQuery);
@@ -374,7 +376,7 @@ function parseCustomPreset(preset: string): { w: number; h: number } | null {
   return w >= 160 && w <= 3840 && h >= 120 && h <= 2160 ? { w, h } : null;
 }
 
-function cellRects(n: number, focused: number, width: number, height: number, preset: string, visibleRows = layout?.visible_rows ?? 0): CellRect[] {
+function cellRects(n: number, focused: number, width: number, height: number, preset: string, columns = layout?.columns ?? 0): CellRect[] {
   if (n === 0) return [];
   if (focused >= 0 && focused < n && n > 1) {
     const bigW = width * 0.72;
@@ -399,9 +401,12 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
       : baseCols;
   // v0.7.1: nunca celdas más angostas que MIN_CELL_WIDTH (salvo
   // Custom explícito): header ordenado, nada amontonado/recortado.
-  const cols = custom
-    ? wantedCols
-    : Math.min(wantedCols, Math.max(1, Math.floor(width / MIN_CELL_WIDTH)));
+  // v0.7.9: Columnas 2-6 elegidas mandan: 4 = 4 a lo ancho.
+  const cols = columns >= 2 && columns <= 6
+    ? Math.min(columns, n)
+    : custom
+      ? wantedCols
+      : Math.min(wantedCols, Math.max(1, Math.floor(width / MIN_CELL_WIDTH)));
   const rows = Math.ceil(n / cols);
   const cellW = width / cols;
   // v0.7.0 sin espacio muerto ni sobreposición: el alto nunca deja
@@ -413,11 +418,9 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
     : preset === '9:16' ? (cellW * 16) / 9
     : preset === '1:1' ? cellW
     : height / rows;
-  // v0.7.5: filas visibles elegibles 2-6 (1080×1920 y presets):
-  // alto exacto área/filas, filas completas sin medias; Auto = preset.
-  const cellH = visibleRows >= 2 && visibleRows <= 6
-    ? height / visibleRows
-    : Math.max(160, presetH, height / rows);
+  // v0.7.9: con Columnas el alto lo da el preset (1080×1920 =
+  // vertical) o llena el área en Libre; scroll por fila completa.
+  const cellH = Math.max(160, presetH, height / rows);
   const lastRow = n - (rows - 1) * cols;
   // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
   // NO se estira (antes esos contenedores salían más anchos que los
@@ -685,6 +688,18 @@ function renderHeaders(): void {
     });
     groupBtn.className = 'tab-btn tab-group-btn';
     row1.appendChild(groupBtn);
+    // Notas log por contenedor (v0.7.9): 📝 con conteo si hay.
+    const noteCount = tab.notes?.length ?? 0;
+    const lastNote = noteCount ? tab.notes![noteCount - 1] : undefined;
+    const notesBtn = headerButton(
+      noteCount ? `📝${noteCount}` : '📝',
+      lastNote
+        ? `Notas (${noteCount}) · última ${formatNoteWhen(lastNote.created_at)}: ${lastNote.text}`
+        : 'Notas de este contenedor (log con fecha/hora, persistente)',
+      () => void openNotesDialog(tab),
+    );
+    notesBtn.className = `tab-btn tab-notes-btn${noteCount ? ' has-notes' : ''}`;
+    row1.appendChild(notesBtn);
 
     row1.appendChild(
       headerButton('−', 'Alejar (zoom -)', () =>
@@ -931,7 +946,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     scrollY = layout.scroll_y ?? 0;
     positionHeaders();
   }
-  if (layout) { syncPresetControls(layout.preset); syncVisibleRows(layout.visible_rows ?? 0); }
+  if (layout) { syncPresetControls(layout.preset); syncColumns(layout.columns ?? 0); syncRestoreLast(layout.restore_last_window_only ?? true); }
   if (layout) syncGlobalZoom(layout.tabs);
   // v0.6.21: estado colapsado/expandido persistido por ventana.
   if (!IS_PANEL && !toolkitSyncing && layout
@@ -950,7 +965,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.visible_rows ?? 0}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.search_preview_labels ?? []).join(',')}|${(layout.groups ?? []).map((g) => `${g.id}:${g.name}:${g.color}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}`).join(',')}`
+    ? `${layout.preset}|${layout.columns ?? 0}|${layout.restore_last_window_only ? 1 : 0}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.search_preview_labels ?? []).join(',')}|${(layout.groups ?? []).map((g) => `${g.id}:${g.name}:${g.color}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}:${t.notes?.length ?? 0}/${t.notes?.[t.notes.length - 1]?.id ?? 0}`).join(',')}`
     : '';
   const editingUrl = document.activeElement?.classList.contains('tab-url')
     || document.activeElement?.classList.contains('tab-pos')
@@ -1052,18 +1067,18 @@ presetEl.addEventListener('change', () => {
   applyPreset(presetEl.value, presetEl.selectedOptions[0]?.textContent ?? presetEl.value);
 });
 document.getElementById('custom-apply')?.addEventListener('click', applyCustomSize);
-// v0.7.5: filas visibles 2-6 (o Auto) por ventana, persistido en Rust.
-const visibleRowsEl = document.getElementById('visible-rows') as HTMLSelectElement | null;
-function syncVisibleRows(rows: number): void {
-  if (visibleRowsEl && document.activeElement !== visibleRowsEl) {
-    visibleRowsEl.value = String(rows >= 2 && rows <= 6 ? rows : 0);
+// v0.7.9: columnas 2-6 (o Auto) por ventana, persistido en Rust.
+const columnsEl = document.getElementById('columns') as HTMLSelectElement | null;
+function syncColumns(columns: number): void {
+  if (columnsEl && document.activeElement !== columnsEl) {
+    columnsEl.value = String(columns >= 2 && columns <= 6 ? columns : 0);
   }
 }
-visibleRowsEl?.addEventListener('change', () => {
-  const rows = Number(visibleRowsEl.value);
+columnsEl?.addEventListener('change', () => {
+  const columns = Number(columnsEl.value);
   scrollY = 0;
-  void invoke('set_visible_rows', { windowLabel: WINDOW_LABEL, rows })
-    .then(() => showMessage(rows ? `Filas visibles: ${rows} completas.` : 'Filas visibles: Auto (preset).', false))
+  void invoke('set_columns', { windowLabel: WINDOW_LABEL, columns })
+    .then(() => showMessage(columns ? `Columnas: ${columns} a lo ancho.` : 'Columnas: Auto (preset).', false))
     .catch((error: unknown) => showMessage(String(error), true))
     .finally(() => void refreshLayout(true));
 });
@@ -1284,6 +1299,117 @@ async function checkForUpdates(): Promise<void> {
   }
 }
 if (!IS_PANEL) void checkForUpdates();
+
+/** Notas por contenedor (v0.7.9): log con fecha/hora persistente. */
+function formatNoteWhen(epochSecs: number): string {
+  if (!epochSecs) return 'sin fecha';
+  return new Intl.DateTimeFormat('es-MX', {
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  }).format(new Date(epochSecs * 1000));
+}
+let notesTabLabel = '';
+function renderNotesList(): void {
+  const list = document.getElementById('notes-list');
+  const title = document.getElementById('notes-title');
+  const tab = layout?.tabs.find((t) => t.label === notesTabLabel);
+  if (!list || !title) return;
+  title.textContent = tab ? `Notas · ${displayName(tab)}` : 'Notas';
+  const notes = [...(tab?.notes ?? [])].reverse();
+  if (!notes.length) {
+    const p = document.createElement('p');
+    p.className = 'notes-empty';
+    p.textContent = 'Sin notas todavía. La primera queda con fecha y hora.';
+    list.replaceChildren(p);
+    return;
+  }
+  list.replaceChildren(...notes.map((note) => {
+    const box = document.createElement('div');
+    box.className = 'note-entry';
+    const head = document.createElement('div');
+    head.className = 'note-entry-head';
+    const when = document.createElement('span');
+    when.className = 'note-when';
+    when.textContent = formatNoteWhen(note.created_at);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'note-delete';
+    del.textContent = 'Borrar';
+    del.title = 'Borrar esta nota del log';
+    del.addEventListener('click', () => {
+      void invoke('delete_tab_note', { windowLabel: WINDOW_LABEL, label: notesTabLabel, id: note.id })
+        .then(async () => { await refreshLayout(true); renderNotesList(); })
+        .catch((e: unknown) => showMessage(String(e), true));
+    });
+    head.append(when, del);
+    const text = document.createElement('p');
+    text.className = 'note-text';
+    text.textContent = note.text;
+    box.append(head, text);
+    return box;
+  }));
+}
+async function openNotesDialog(tab: TabInfo): Promise<void> {
+  notesTabLabel = tab.label;
+  await refreshLayout(true);
+  renderNotesList();
+  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
+  const dialog = document.getElementById('notes-dialog');
+  if (dialog) dialog.hidden = false;
+  document.getElementById('notes-input')?.focus();
+}
+async function closeNotesDialog(): Promise<void> {
+  const dialog = document.getElementById('notes-dialog');
+  if (dialog) dialog.hidden = true;
+  notesTabLabel = '';
+  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: true }).catch(() => undefined);
+  await refreshLayout(true);
+}
+async function addNoteFromInput(): Promise<void> {
+  const input = document.getElementById('notes-input') as HTMLTextAreaElement | null;
+  const text = input?.value.trim() ?? '';
+  if (!text || !notesTabLabel) return;
+  try {
+    await invoke('add_tab_note', { windowLabel: WINDOW_LABEL, label: notesTabLabel, text });
+    if (input) input.value = '';
+    await refreshLayout(true);
+    renderNotesList();
+    showMessage('Nota guardada con fecha y hora.', false);
+    input?.focus();
+  } catch (e) {
+    showMessage(String(e), true);
+  }
+}
+document.getElementById('notes-add')?.addEventListener('click', () => void addNoteFromInput());
+document.getElementById('notes-close')?.addEventListener('click', () => void closeNotesDialog());
+document.getElementById('notes-input')?.addEventListener('keydown', (event) => {
+  const e = event as KeyboardEvent;
+  e.stopPropagation();
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    void addNoteFromInput();
+  } else if (e.key === 'Escape') {
+    void closeNotesDialog();
+  }
+});
+
+/** Ajuste v0.7.9: al abrir solo la última ventana (default ON). */
+function syncRestoreLast(enabled: boolean): void {
+  const box = document.getElementById('restore-last-window') as HTMLInputElement | null;
+  if (box && document.activeElement !== box) box.checked = enabled;
+}
+document.getElementById('restore-last-window')?.addEventListener('change', (event) => {
+  const enabled = (event.target as HTMLInputElement).checked;
+  void invoke<boolean>('set_restore_last_window_only', { enabled })
+    .then((value) => showMessage(
+      value
+        ? 'Al abrir: solo la última ventana. Las demás quedan guardadas.'
+        : 'Al abrir: todas las ventanas guardadas, como antes.',
+      false,
+    ))
+    .catch((e: unknown) => showMessage(String(e), true))
+    .finally(() => void refreshLayout(true));
+});
 
 /** Selector de links externos (v0.6.1). */
 const linkDialog = document.getElementById('link-dialog') as HTMLElement;
@@ -2543,11 +2669,12 @@ function renderGroupChips(): void {
     sel.title = 'Grupo activo: la cuadrícula muestra SOLO ese grupo (Todos = todos) y el envío va solo a ese grupo';
     winSel.replaceChildren(
       new Option('↗ Ventana de grupo…', ''),
+      new Option('↗ Principal', '__main__'),
       ...groups().map((g) => new Option(`↗ ${g.name}`, g.id)),
     );
     winSel.value = '';
-    winSel.title = 'Abrir la ventana separada de un grupo (sus bots, sesión intacta)';
-    winSel.disabled = groups().length === 0;
+    winSel.title = 'Abrir la ventana separada de un grupo o la Principal (guardadas/dormidas se reabren con su sesión intacta)';
+    winSel.disabled = false;
   }
   const active = activeGroup();
   broadcastAllEl.textContent = active ? `Enviar a ${active.name}` : 'Enviar a todas';
@@ -2583,9 +2710,12 @@ document.getElementById('group-window-select')?.addEventListener('change', (even
   select.value = '';
   if (!groupId) return;
   const g = groupById(groupId);
-  void invoke<string>('open_bot_group', { groupId })
+  const open = groupId === '__main__'
+    ? invoke<string>('open_saved_window', { label: 'main' })
+    : invoke<string>('open_bot_group', { groupId });
+  void open
     .then((label) => {
-      showMessage(`Ventana de ${g?.name ?? groupId} abierta (${label}); perfiles intactos.`, false);
+      showMessage(`Ventana de ${groupId === '__main__' ? 'Principal' : (g?.name ?? groupId)} abierta (${label}); perfiles intactos.`, false);
     })
     .catch((e: unknown) => showMessage(String(e), true))
     .finally(() => void refreshLayout(true));

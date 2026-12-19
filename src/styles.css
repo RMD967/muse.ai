@@ -297,6 +297,22 @@ button.tab-btn {
   background: #241243; color: #fff; cursor: pointer; font-size: 14px;
 }
 .link-dialog-box button.primary { background: #A259FF; font-weight: 700; }
+/* Notas por contenedor (v0.7.9) */
+.notes-box { width: min(560px, 94vw); max-height: 92vh; }
+.notes-box textarea {
+  padding: 10px 12px; border-radius: 8px; border: 1px solid #A259FF;
+  background: #241243; color: #fff; font: inherit; font-size: 14px; resize: vertical;
+}
+.notes-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 44vh; padding-right: 4px; }
+.note-entry { border: 1px solid #3a3760; border-radius: 8px; padding: 8px 10px; background: #232040; }
+.note-entry-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.note-when { color: #C9A4FF; font-size: 12px; font-weight: 700; }
+.note-delete { padding: 2px 8px !important; font-size: 12px !important; }
+.note-text { margin: 4px 0 0; font-size: 14px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+.notes-empty { color: #b9b4d9; font-size: 13.5px; margin: 4px 0; }
+.tools-check { flex-direction: row !important; align-items: flex-start; gap: 8px !important; cursor: pointer; }
+.tools-check input { width: 18px; height: 18px; flex: 0 0 auto; accent-color: #A259FF; margin-top: 1px; }
+.tab-notes-btn.has-notes { background: #A259FF; color: #fff; font-weight: 700; }
 
 /* Selector de grupo (v0.6.5) */
 .group-dialog-box { width: min(560px, 94vw); max-height: 92vh; }
@@ -519,7 +535,7 @@ body.toolkit-collapsed .control-bar .cat-label,
 body.toolkit-collapsed .control-bar #url,
 body.toolkit-collapsed .control-bar .buttons,
 body.toolkit-collapsed .control-bar .preset-label,
-body.toolkit-collapsed .control-bar .rows-label,
+body.toolkit-collapsed .control-bar .columns-label,
 body.toolkit-collapsed .control-bar .custom-size,
 body.toolkit-collapsed .control-bar .global-zoom,
 body.toolkit-collapsed .control-bar .scroll-buttons,

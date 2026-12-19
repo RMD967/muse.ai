@@ -91,6 +91,18 @@ struct InnerTabInfo {
     url: String,
 }
 
+/// Nota de log por contenedor (v0.7.9): entrada con fecha/hora
+/// (epoch segundos) que persiste en state.json y viaja con el
+/// contenedor al moverlo/restaurarlo. Máx. 200 por contenedor.
+#[derive(Clone, Serialize, Deserialize)]
+struct NoteEntry {
+    id: u64,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    created_at: u64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct TabInfo {
     slot: u64,
@@ -144,6 +156,9 @@ struct TabInfo {
     /// Siguiente id interno libre (nunca se reusa: labels únicos).
     #[serde(default)]
     inner_next: u64,
+    /// Log de notas con fecha/hora (v0.7.9), orden cronológico.
+    #[serde(default)]
+    notes: Vec<NoteEntry>,
 }
 
 impl TabInfo {
@@ -167,6 +182,7 @@ impl TabInfo {
             inner_tabs: Vec::new(),
             inner_active: 0,
             inner_next: 1,
+            notes: Vec::new(),
         }
     }
     /// Label del webview de una tab interna.
@@ -208,9 +224,11 @@ struct WindowState {
     /// 1 = principal; 2.. = grupos. Define el rango de perfiles.
     index: u64,
     preset: String,
-    /// Filas visibles elegidas 2-6 (v0.7.5); 0 = Auto (preset).
-    #[serde(default)]
-    visible_rows: u8,
+    /// Columnas elegidas 2-6 (v0.7.9; antes "Filas" v0.7.5, Damian
+    /// pidió columnas: 4 = 4 contenedores a lo ancho); 0 = Auto.
+    /// El alias migra el valor guardado de visible_rows a columnas.
+    #[serde(default, alias = "visible_rows")]
+    columns: u8,
     /// Grupo dueño de esta ventana (v0.6.15), vacío = principal/mixta.
     #[serde(default)]
     group_id: String,
@@ -251,7 +269,7 @@ impl WindowState {
             label: label.into(),
             index,
             preset: "libre".into(),
-            visible_rows: 0,
+            columns: 0,
             group_id: String::new(),
             title: String::new(),
             active_group_id: String::new(),
@@ -499,6 +517,16 @@ struct AppState {
     /// cambiable en Herramientas y persistente en state.json.
     #[serde(default = "default_link")]
     default_url: String,
+    /// Al abrir, restaurar SOLO la última ventana usada (v0.7.9,
+    /// default ON: antes salían las 6 ventanas guardadas y sus
+    /// pestañas de golpe). Las demás quedan guardadas/dormidas y
+    /// se reabren con ↗ Ventana de grupo / Principal. Ajuste en
+    /// Herramientas → Ajustes.
+    #[serde(default = "default_true")]
+    restore_last_window_only: bool,
+    /// Última ventana de contenedores enfocada/creada (v0.7.9).
+    #[serde(default)]
+    last_window_label: String,
     /// Historial + pestañas cerradas restaurables (v0.7.7).
     #[serde(default)]
     history: Vec<HistoryEntry>,
@@ -506,6 +534,10 @@ struct AppState {
     closed_tabs: Vec<ClosedTab>,
     #[serde(default)]
     next_history_id: u64,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_link() -> String {
@@ -623,6 +655,8 @@ impl Default for AppState {
             control_api_enabled: false,
             control_api_write_enabled: false,
             command_queue_enabled: false,
+            restore_last_window_only: true,
+            last_window_label: String::new(),
             default_url: default_link(),
             history: Vec::new(),
             closed_tabs: Vec::new(),
@@ -636,7 +670,7 @@ struct LayoutInfo {
     tabs: Vec<TabInfo>,
     focused_label: Option<String>,
     preset: String,
-    visible_rows: u8,
+    columns: u8,
     scroll_y: f64,
     control_bar_height: f64,
     header_height: f64,
@@ -654,6 +688,8 @@ struct LayoutInfo {
     search_preview_labels: Vec<String>,
     /// Toolkit pegado colapsado/expandido de esta ventana (v0.6.21).
     toolkit_collapsed: bool,
+    /// Ajuste v0.7.9: al abrir solo la última ventana (default ON).
+    restore_last_window_only: bool,
 }
 
 fn state_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -702,8 +738,8 @@ fn sanitize_state(mut state: AppState) -> AppState {
         if !valid_preset(&win.preset) {
             win.preset = "libre".into();
         }
-        if !(win.visible_rows == 0 || (2..=6).contains(&win.visible_rows)) {
-            win.visible_rows = 0;
+        if !(win.columns == 0 || (2..=6).contains(&win.columns)) {
+            win.columns = 0;
         }
         let mut seen_slots = HashSet::new();
         let mut seen_labels = HashSet::new();
@@ -743,6 +779,17 @@ fn sanitize_state(mut state: AppState) -> AppState {
                 .inner_next
                 .max(tab.inner_tabs.iter().map(|t| t.id + 1).max().unwrap_or(1))
                 .max(1);
+            // Notas (v0.7.9): ids únicos >=1, texto acotado, tope 200.
+            let mut seen_notes = HashSet::new();
+            tab.notes
+                .retain(|n| n.id >= 1 && seen_notes.insert(n.id) && !n.text.trim().is_empty());
+            for n in tab.notes.iter_mut() {
+                n.text = n.text.trim().chars().take(2000).collect();
+            }
+            if tab.notes.len() > 200 {
+                let extra = tab.notes.len() - 200;
+                tab.notes.drain(..extra);
+            }
         }
         normalize_positions(&mut win.tabs);
         win.focused_label = None;
@@ -798,6 +845,13 @@ fn sanitize_state(mut state: AppState) -> AppState {
                 }
             }
         }
+    }
+    if !state
+        .windows
+        .iter()
+        .any(|w| w.label == state.last_window_label)
+    {
+        state.last_window_label.clear();
     }
     state.default_url = normalize_url(&state.default_url)
         .map(|u| u.to_string())
@@ -965,7 +1019,7 @@ fn cell_rects(
     width: f64,
     area_height: f64,
     preset: &str,
-    visible_rows: u8,
+    columns: u8,
 ) -> Vec<(f64, f64, f64, f64)> {
     if n == 0 {
         return Vec::new();
@@ -1000,7 +1054,11 @@ fn cell_rects(
     };
     // v0.7.1: nunca celdas más angostas que MIN_CELL_WIDTH (salvo
     // Custom explícito); igual que main.ts.
-    let cols = if custom.is_some() {
+    // v0.7.9: Columnas 2-6 elegidas por Damian mandan sobre el
+    // preset/ancho mínimo: 4 = exactamente 4 a lo ancho.
+    let cols = if (2..=6).contains(&columns) {
+        (columns as usize).min(n)
+    } else if custom.is_some() {
         wanted_cols
     } else {
         wanted_cols.min(((width / MIN_CELL_WIDTH).floor() as usize).max(1))
@@ -1021,13 +1079,10 @@ fn cell_rects(
             _ => area_height / rows as f64,
         }
     };
-    // v0.7.5: filas visibles 2-6 = alto exacto área/filas (filas
-    // completas, snap perfecto); 0 = Auto según preset. = main.ts.
-    let cell_h = if (2..=6).contains(&visible_rows) {
-        area_height / visible_rows as f64
-    } else {
-        preset_h.max(area_height / rows as f64).max(160.0)
-    };
+    // v0.7.9: con Columnas el alto lo da el preset (1080x1920 =
+    // contenedor vertical) o llena el área en Libre; scroll por
+    // fila completa. = main.ts.
+    let cell_h = preset_h.max(area_height / rows as f64).max(160.0);
     let last_row = n - (rows - 1) * cols;
     // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
     // NO se estira; mismo tamaño que las demás y CENTRADA.
@@ -1053,9 +1108,9 @@ fn content_height(
     width: f64,
     area_height: f64,
     preset: &str,
-    visible_rows: u8,
+    columns: u8,
 ) -> f64 {
-    cell_rects(n, focused, width, area_height, preset, visible_rows)
+    cell_rects(n, focused, width, area_height, preset, columns)
         .iter()
         .map(|r| r.1 + r.3)
         .fold(0.0, f64::max)
@@ -1213,7 +1268,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
         grid_width,
         area_height,
         &win.preset,
-        win.visible_rows,
+        win.columns,
     );
     // v0.7.5: scroll DISCRETO por fila completa, igual que main.ts:
     // max encajado a fila (techo) y offset siempre múltiplo de fila,
@@ -1225,7 +1280,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
         grid_width,
         area_height,
         &win.preset,
-        win.visible_rows,
+        win.columns,
     ) - area_height)
         .max(0.0);
     let max_scroll = if row_h > 0.0 {
@@ -1825,17 +1880,84 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
     }
 }
 
+/// Ventanas a abrir al arrancar (v0.7.9): por defecto SOLO la
+/// última usada (antes salían las 6 guardadas con todas sus
+/// pestañas: lento y crash al reabrir). Sin última válida, main.
+/// Con el ajuste apagado, todas como antes.
+fn startup_window_labels(state: &AppState) -> Vec<String> {
+    if !state.restore_last_window_only {
+        return state.windows.iter().map(|w| w.label.clone()).collect();
+    }
+    if state
+        .windows
+        .iter()
+        .any(|w| w.label == state.last_window_label)
+    {
+        vec![state.last_window_label.clone()]
+    } else {
+        vec!["main".to_string()]
+    }
+}
+
+fn window_title(win: &WindowState) -> String {
+    if win.title.is_empty() {
+        if win.label == "main" {
+            "Muse Hub".to_string()
+        } else if win.label.starts_with("solo-") {
+            format!("Muse Hub — Contenedor {}", win.index)
+        } else {
+            format!("Muse Hub — Grupo {}", win.index)
+        }
+    } else {
+        format!("Muse Hub — {}", win.title)
+    }
+}
+
+/// Recuerda la última ventana de contenedores usada (v0.7.9) para
+/// reabrir solo esa. Paneles no cuentan.
+fn mark_last_window(app: &AppHandle, label: &str) {
+    if label.starts_with("panel-") || label.starts_with("popup-") {
+        return;
+    }
+    let changed = {
+        let state = app.state::<Mutex<AppState>>();
+        let Ok(mut guard) = state.lock() else { return };
+        if guard.last_window_label == label || !guard.windows.iter().any(|w| w.label == label) {
+            false
+        } else {
+            guard.last_window_label = label.to_string();
+            true
+        }
+    };
+    if changed {
+        persist(app);
+    }
+}
+
 fn watch_resize(app: &AppHandle, window_label: &str) {
+    // Sin duplicar handlers si la ventana se reabre (v0.7.9).
+    {
+        use std::sync::OnceLock;
+        static WATCHED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        let watched = WATCHED.get_or_init(|| Mutex::new(HashSet::new()));
+        let Ok(mut guard) = watched.lock() else {
+            return;
+        };
+        if !guard.insert(window_label.to_string()) {
+            return;
+        }
+    }
     if let Some(window) = app.get_window(window_label) {
         let handle = app.clone();
         let label = window_label.to_string();
-        window.on_window_event(move |event| {
-            if matches!(
-                event,
-                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
-            ) {
+        window.on_window_event(move |event| match event {
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 schedule_relayout(&handle, &label);
             }
+            WindowEvent::Focused(true) => {
+                mark_last_window(&handle, &label);
+            }
+            _ => {}
         });
     }
 }
@@ -2017,6 +2139,7 @@ async fn open_group_with_tabs(
                 inner_tabs: old.inner_tabs,
                 inner_active: old.inner_active,
                 inner_next: old.inner_next,
+                notes: old.notes,
             };
             win.tabs.push(tab.clone());
             jobs.push(tab);
@@ -2509,6 +2632,7 @@ async fn get_layout(
     let layout = {
         let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
         let default_url = guard.default_url.clone();
+        let restore_last_window_only = guard.restore_last_window_only;
         let groups_info: Vec<BotGroupInfo> = guard
             .groups
             .iter()
@@ -2572,7 +2696,7 @@ async fn get_layout(
             tabs: win.tabs.clone(),
             focused_label: win.focused_label.clone(),
             preset: win.preset.clone(),
-            visible_rows: win.visible_rows,
+            columns: win.columns,
             scroll_y: win.scroll_y,
             control_bar_height: control_bar_height(win.toolkit_collapsed),
             header_height: HEADER_HEIGHT,
@@ -2586,6 +2710,7 @@ async fn get_layout(
             default_url,
             search_preview_labels: win.search_preview_labels.clone(),
             toolkit_collapsed: win.toolkit_collapsed,
+            restore_last_window_only,
         }
     };
     // v0.7.7: cada navegación real entra al historial (dedupe por URL).
@@ -2620,20 +2745,24 @@ async fn set_preset(
 }
 
 #[tauri::command]
-async fn set_visible_rows(
+async fn set_columns(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
     window_label: String,
-    rows: u8,
+    columns: u8,
 ) -> Result<u8, String> {
-    let rows = if (2..=6).contains(&rows) { rows } else { 0 };
+    let columns = if (2..=6).contains(&columns) {
+        columns
+    } else {
+        0
+    };
     with_window(&state, &window_label, |win| {
-        win.visible_rows = rows;
+        win.columns = columns;
         win.scroll_y = 0.0;
     })?;
     schedule_relayout(&app, &window_label);
     persist(&app);
-    Ok(rows)
+    Ok(columns)
 }
 
 #[tauri::command]
@@ -2669,23 +2798,10 @@ async fn set_scroll(
     };
     let (applied, changed) = with_window(&state, &window_label, |win| {
         let n = visible_tabs(win).len();
-        let rects = cell_rects(
-            n,
-            None,
-            grid_width,
-            area_height,
-            &win.preset,
-            win.visible_rows,
-        );
+        let rects = cell_rects(n, None, grid_width, area_height, &win.preset, win.columns);
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
-        let raw_max = (content_height(
-            n,
-            None,
-            grid_width,
-            area_height,
-            &win.preset,
-            win.visible_rows,
-        ) - area_height)
+        let raw_max = (content_height(n, None, grid_width, area_height, &win.preset, win.columns)
+            - area_height)
             .max(0.0);
         let next = if row_h > 0.0 && area_height > 0.0 {
             let max_scroll = (raw_max / row_h).ceil() * row_h;
@@ -2735,23 +2851,10 @@ async fn scroll_grid_by(
     let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
     let applied = with_window(&state, &window_label, |win| {
         let n = visible_tabs(win).len();
-        let rects = cell_rects(
-            n,
-            None,
-            grid_width,
-            area_height,
-            &win.preset,
-            win.visible_rows,
-        );
+        let rects = cell_rects(n, None, grid_width, area_height, &win.preset, win.columns);
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
-        let raw_max = (content_height(
-            n,
-            None,
-            grid_width,
-            area_height,
-            &win.preset,
-            win.visible_rows,
-        ) - area_height)
+        let raw_max = (content_height(n, None, grid_width, area_height, &win.preset, win.columns)
+            - area_height)
             .max(0.0);
         if row_h > 0.0 {
             // v0.7.5: fondo también encajado a fila completa.
@@ -3860,6 +3963,7 @@ async fn duplicate_tab(
                     inner_tabs: Vec::new(),
                     inner_active: 0,
                     inner_next: 1,
+                    notes: Vec::new(),
                 };
                 win.tabs.push(tab.clone());
                 normalize_positions(&mut win.tabs);
@@ -4976,6 +5080,124 @@ async fn restore_all_closed(
 }
 
 /// Cambiar el link por defecto (v0.6.15, Herramientas → Ajustes).
+/// Reabrir una ventana guardada/dormida (v0.7.9): Principal o un
+/// grupo que no abrió al arrancar. Sesiones/perfiles intactos;
+/// pestañas ya abiertas no se duplican.
+#[tauri::command]
+async fn open_saved_window(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    label: String,
+) -> Result<String, String> {
+    let win = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard
+            .windows
+            .iter()
+            .find(|w| w.label == label)
+            .cloned()
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?
+    };
+    if app.get_window(&label).is_none() {
+        let label2 = label.clone();
+        let title = window_title(&win);
+        let (w, h, mw, mh) = if label.starts_with("solo-") {
+            (1150.0, 880.0, 520.0, 440.0)
+        } else {
+            (1400.0, 900.0, 800.0, 600.0)
+        };
+        on_main(&app, move |app| {
+            WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App("index.html".into()))
+                .title(title)
+                .inner_size(w, h)
+                .min_inner_size(mw, mh)
+                .build()
+                .map(|_| ())
+                .map_err(|e| format!("No se pudo abrir la ventana: {e}"))
+        })??;
+    } else {
+        let label2 = label.clone();
+        let _ = on_main(&app, move |app| {
+            if let Some(window) = app.get_window(&label2) {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        });
+    }
+    watch_resize(&app, &label);
+    spawn_tabs_staggered(&app, &label, &win.tabs, win.index);
+    mark_last_window(&app, &label);
+    Ok(label)
+}
+
+/// Ajuste v0.7.9 (Herramientas): al abrir solo la última ventana.
+#[tauri::command]
+async fn set_restore_last_window_only(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    enabled: bool,
+) -> Result<bool, String> {
+    {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.restore_last_window_only = enabled;
+    }
+    persist(&app);
+    Ok(enabled)
+}
+
+/// Nota de log por contenedor (v0.7.9): se agrega con fecha/hora
+/// del momento y persiste en state.json.
+#[tauri::command]
+async fn add_tab_note(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+    text: String,
+) -> Result<NoteEntry, String> {
+    let text: String = text.trim().chars().take(2000).collect();
+    if text.is_empty() {
+        return Err("Escribe la nota primero.".into());
+    }
+    let entry = with_window(&state, &window_label, |win| {
+        let tab = win
+            .tabs
+            .iter_mut()
+            .find(|t| t.label == label)
+            .ok_or_else(|| "Ese contenedor ya no existe.".to_string())?;
+        let entry = NoteEntry {
+            id: tab.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1,
+            text,
+            created_at: now_secs(),
+        };
+        tab.notes.push(entry.clone());
+        if tab.notes.len() > 200 {
+            let extra = tab.notes.len() - 200;
+            tab.notes.drain(..extra);
+        }
+        Ok::<NoteEntry, String>(entry)
+    })??;
+    persist(&app);
+    Ok(entry)
+}
+
+#[tauri::command]
+async fn delete_tab_note(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+    id: u64,
+) -> Result<(), String> {
+    with_window(&state, &window_label, |win| {
+        if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
+            tab.notes.retain(|n| n.id != id);
+        }
+    })?;
+    persist(&app);
+    Ok(())
+}
+
 #[tauri::command]
 async fn set_default_url(
     app: AppHandle,
@@ -6692,36 +6914,66 @@ fn api_respond(stream: &mut std::net::TcpStream, status: u16, body: serde_json::
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Segunda apertura (v0.7.9): si ya corre, la nueva instancia
+        // no crea ventanas ni perfiles duplicados; enfoca la última
+        // ventana de la instancia viva y sale.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let label = {
+                let state = app.state::<Mutex<AppState>>();
+                state
+                    .lock()
+                    .map(|g| g.last_window_label.clone())
+                    .unwrap_or_default()
+            };
+            let window = app
+                .get_window(&label)
+                .or_else(|| app.get_window("main"))
+                .or_else(|| app.windows().into_values().next());
+            if let Some(window) = window {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(Mutex::new(AppState::default()))
         .setup(|app| {
-            // Restaurar estado guardado (v0.6.0): ventanas y pestañas.
+            // Restaurar estado guardado: por defecto SOLO la última
+            // ventana usada (v0.7.9, ajuste en Herramientas). Las
+            // demás quedan guardadas sin abrir ni cargar pestañas;
+            // se reabren con ↗ Ventana de grupo / Principal.
             let restored = load_state(app.handle());
+            let to_open = startup_window_labels(&restored);
             let windows = restored.windows.clone();
             *app.state::<Mutex<AppState>>().lock().unwrap() = restored;
-            for win in &windows {
+            for win in windows.iter().filter(|w| to_open.contains(&w.label)) {
                 if win.label != "main" && app.get_window(&win.label).is_none() {
                     let _ = WebviewWindowBuilder::new(
                         app.handle(),
                         &win.label,
                         WebviewUrl::App("index.html".into()),
                     )
-                    .title(if win.title.is_empty() {
-                        if win.label.starts_with("solo-") {
-                            format!("Muse Hub — Contenedor {}", win.index)
-                        } else {
-                            format!("Muse Hub — Grupo {}", win.index)
-                        }
-                    } else {
-                        format!("Muse Hub — {}", win.title)
-                    })
+                    .title(window_title(win))
                     .inner_size(1400.0, 900.0)
                     .min_inner_size(800.0, 600.0)
                     .build();
                 }
                 watch_resize(app.handle(), &win.label);
                 spawn_tabs_staggered(app.handle(), &win.label, &win.tabs, win.index);
+            }
+            // La principal la crea la config sí o sí: si la última
+            // fue otra, se oculta dormida (sin cargar sus pestañas)
+            // en vez de salir como ventana extra.
+            if !to_open.iter().any(|l| l == "main") {
+                if let Some(main) = app.get_window("main") {
+                    let _ = main.hide();
+                }
+            }
+            if let Some(last) = to_open.last() {
+                if let Some(window) = app.get_window(last) {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
             }
             // API local opcional (v0.6.14): solo si Damian la activó.
             let _ = sync_control_api(app.handle());
@@ -6749,7 +7001,7 @@ pub fn run() {
             close_all,
             set_focus,
             set_preset,
-            set_visible_rows,
+            set_columns,
             set_scroll,
             scroll_grid_by,
             open_external,
@@ -6789,6 +7041,10 @@ pub fn run() {
             open_container_window,
             return_container_window,
             set_toolkit_collapsed,
+            open_saved_window,
+            set_restore_last_window_only,
+            add_tab_note,
+            delete_tab_note,
             set_default_url,
             get_control_api,
             set_control_api,
@@ -7139,6 +7395,51 @@ mod tests {
     }
 
     #[test]
+    fn startup_only_last_window_by_default() {
+        // v0.7.9: 6 ventanas guardadas -> abre solo la última.
+        let mut state = AppState::default();
+        state.windows.push(WindowState::new("grupo-2", 2));
+        state.windows.push(WindowState::new("grupo-3", 3));
+        state.last_window_label = "grupo-3".into();
+        assert_eq!(startup_window_labels(&state), vec!["grupo-3"]);
+        // Ajuste apagado: todas, como antes.
+        state.restore_last_window_only = false;
+        assert_eq!(startup_window_labels(&state).len(), 3);
+        // Sin última válida: principal. Estado viejo sin el campo
+        // nuevo entra con el ajuste ON (default).
+        state.restore_last_window_only = true;
+        state.last_window_label = "grupo-99".into();
+        assert_eq!(startup_window_labels(&state), vec!["main"]);
+        let old: AppState = serde_json::from_str(r#"{"windows":[],"next_group":2}"#).unwrap();
+        assert!(old.restore_last_window_only);
+        // Notas: sanitize acota y deduplica; viajan en el contenedor.
+        let mut tab = TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into());
+        tab.notes = vec![
+            NoteEntry {
+                id: 1,
+                text: " primera ".into(),
+                created_at: 100,
+            },
+            NoteEntry {
+                id: 1,
+                text: "dup".into(),
+                created_at: 101,
+            },
+            NoteEntry {
+                id: 2,
+                text: "  ".into(),
+                created_at: 102,
+            },
+        ];
+        let mut state = AppState::default();
+        state.windows[0].tabs.push(tab);
+        let clean = sanitize_state(state);
+        assert_eq!(clean.windows[0].tabs[0].notes.len(), 1);
+        assert_eq!(clean.windows[0].tabs[0].notes[0].text, "primera");
+        assert_eq!(clean.windows[0].tabs[0].notes[0].created_at, 100);
+    }
+
+    #[test]
     fn normalize_url_accepts_and_rejects() {
         assert_eq!(
             normalize_url("ejemplo.com").unwrap().as_str(),
@@ -7154,11 +7455,23 @@ mod tests {
         assert!(content_height(20, None, 1000.0, 800.0, "9:16", 0) > 800.0);
         let rects = cell_rects(4, Some(1), 1000.0, 800.0, "libre", 0);
         assert_eq!(rects[1], (0.0, 0.0, 720.0, 800.0));
-        // Filas visibles 2-6: alto exacto área/filas en 1080x1920.
-        for rows in 2..=6u8 {
-            let r = cell_rects(24, None, 1064.0, 1800.0, "9:16", rows);
-            assert!((r[0].3 - 1800.0 / rows as f64).abs() < 0.001);
+        // Columnas 2-6 (v0.7.9): ancho exacto área/columnas y
+        // exactamente ese número a lo ancho (el 5.º baja de fila
+        // con 4 columnas); alto según preset 1080x1920.
+        for columns in 2..=6u8 {
+            let r = cell_rects(48, None, 1064.0, 1800.0, "9:16", columns);
+            assert!((r[0].2 - 1064.0 / columns as f64).abs() < 0.001);
+            assert!((r[0].3 - r[0].2 * 16.0 / 9.0).abs() < 0.001);
+            let c = columns as usize;
+            assert_eq!(r[c - 1].1, 0.0);
+            assert!(r[c].1 > 0.0);
         }
+        // Migración: el visible_rows guardado (v0.7.5) entra como
+        // columnas, sin perder la elección de Damian.
+        let win: WindowState =
+            serde_json::from_str(r#"{"label":"main","index":1,"preset":"9:16","visible_rows":4}"#)
+                .unwrap();
+        assert_eq!(win.columns, 4);
     }
 
     #[test]

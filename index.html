@@ -48,9 +48,9 @@
             <option value="custom">Custom…</option>
           </select>
         </label>
-        <label class="preset-label rows-label" title="Filas completas visibles en la cuadrícula (1080×1920 y demás presets)">
-          <span class="preset-word">Filas</span>
-          <select id="visible-rows" aria-label="Filas visibles">
+        <label class="preset-label columns-label" title="Columnas de contenedores a lo ancho (4 = 4 por fila; Auto = según preset)">
+          <span class="preset-word">Columnas</span>
+          <select id="columns" aria-label="Columnas">
             <option value="0">Auto</option>
             <option value="2">2</option>
             <option value="3">3</option>
@@ -177,6 +177,20 @@
       </div>
     </div>
 
+    <!-- Notas por contenedor (v0.7.9): log con fecha/hora, persistente. -->
+    <div id="notes-dialog" class="link-dialog" hidden>
+      <div class="link-dialog-box notes-box">
+        <h2 id="notes-title">Notas</h2>
+        <p class="group-hint">Log del contenedor: cada nota queda con su fecha y hora, se guarda al cerrar la app y viaja con el contenedor.</p>
+        <label>Nueva nota
+          <textarea id="notes-input" rows="3" maxlength="2000" placeholder="Escribe la nota… (Enter guarda, Shift+Enter salto de línea)"></textarea>
+        </label>
+        <button id="notes-add" class="primary">Agregar nota con fecha/hora</button>
+        <div id="notes-list" class="notes-list"></div>
+        <button id="notes-close" class="danger">Cerrar</button>
+      </div>
+    </div>
+
     <!-- Selector de grupo (v0.6.5): cuáles pestañas existentes se
          lleva el grupo nuevo. -->
     <div id="group-dialog" class="link-dialog" hidden>
@@ -245,6 +259,10 @@
           <label class="tools-import">Importar cuentas<input id="tools-import-file" type="file" accept="application/json" hidden /></label>
         </div>
         <h3>Ajustes</h3>
+        <label class="tools-check">
+          <input id="restore-last-window" type="checkbox" checked />
+          Al abrir, solo la última ventana (las demás quedan guardadas; se reabren con ↗ Ventana de grupo / Principal)
+        </label>
         <label>Link por defecto al abrir pestañas
           <span class="tools-row">
             <input id="default-url" type="url" value="https://muse.ai/" spellcheck="false" autocomplete="off" />

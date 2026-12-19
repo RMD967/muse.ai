@@ -1,6 +1,6 @@
 [package]
 name = "muse-hub"
-version = "0.7.8"
+version = "0.7.9"
 description = "Muse Hub: una ventana con una cuadrícula de pestañas, cada una con sus propias cookies."
 edition = "2021"
 
@@ -20,3 +20,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+# Segunda apertura (v0.7.9): una sola instancia; reabrir enfoca la
+# ventana existente en vez de duplicar ventanas/perfiles y crashear.
+tauri-plugin-single-instance = "2"
