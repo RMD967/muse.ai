@@ -263,6 +263,12 @@ struct WindowState {
     /// cerrar la ventana. Vacío en ventanas normales/estados viejos.
     #[serde(default)]
     solo_origin: String,
+    /// v0.8.4 dropdown Tabs abierto: (label, px extra sobre el
+    /// webview). El webview de ese contenedor BAJA debajo del menú
+    /// en vez de ocultarse (quedaba en blanco oscuro, captura
+    /// container 3); al cerrar vuelve exacto. No se persiste.
+    #[serde(skip)]
+    menu_overlay: Option<(String, f64)>,
 }
 
 impl WindowState {
@@ -281,6 +287,7 @@ impl WindowState {
             search_preview_labels: Vec::new(),
             toolkit_collapsed: false,
             solo_origin: String::new(),
+            menu_overlay: None,
         }
     }
     fn free_slot(&self) -> Option<u64> {
@@ -1346,6 +1353,19 @@ fn webview_rect(
     geom: &GridGeometry,
     window_height: f64,
 ) -> Option<(f64, f64, f64, f64)> {
+    webview_rect_overlay(cell, geom, window_height, 0.0)
+}
+
+/// v0.8.4: con el dropdown Tabs abierto, el webview de ESE
+/// contenedor baja `extra_top` px (alto del menú) en vez de
+/// ocultarse: la página sigue visible debajo del menú y no queda
+/// el contenedor en blanco oscuro. extra_top=0 = rect normal.
+fn webview_rect_overlay(
+    cell: &CellGeometry,
+    geom: &GridGeometry,
+    window_height: f64,
+    extra_top: f64,
+) -> Option<(f64, f64, f64, f64)> {
     let cell_top = cell.y - geom.scroll_y;
     let cell_bottom = cell_top + cell.h;
     if cell_bottom <= 0.0 || cell_top >= geom.area_height {
@@ -1365,7 +1385,8 @@ fn webview_rect(
     // zoom de página WKWebView y no entra en esta geometría; el
     // header vive en la franja reservada que el webview no pisa.
     let y = (geom.bar_h + header_top + cell.header_h - GAP / 2.0 + 2.0)
-        .max(geom.bar_h + cell.header_h - GAP / 2.0 + 2.0);
+        .max(geom.bar_h + cell.header_h - GAP / 2.0 + 2.0)
+        + extra_top.max(0.0);
     let bottom = (geom.bar_h + cell_bottom - GAP / 2.0).min(window_height);
     let x = (cell.x + GAP / 2.0).max(0.0);
     let right = (cell.x + cell.w - GAP / 2.0).min(geom.grid_width);
@@ -1441,7 +1462,11 @@ fn relayout(app: &AppHandle, window_label: &str) {
         let Some(webview) = app.get_webview(&active) else {
             continue;
         };
-        match webview_rect(cell, &geom, height) {
+        let extra_top = match &win.menu_overlay {
+            Some((label, extra)) if *label == cell.label => *extra,
+            _ => 0.0,
+        };
+        match webview_rect_overlay(cell, &geom, height, extra_top) {
             None => {
                 let _ = webview.hide();
                 if let Ok(mut cache) = layout_cache().lock() {
@@ -1560,6 +1585,46 @@ async fn set_container_webview_visible(
         });
     }
     Ok(())
+}
+
+/// v0.8.4: dropdown Tabs abierto/cerrado. extra_top=Some(px)
+/// baja el webview de ese contenedor debajo del menú HTML (sin
+/// ocultarlo); None lo devuelve exacto bajo su header.
+#[tauri::command]
+async fn set_container_menu_overlay(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+    extra_top: Option<f64>,
+) -> Result<(), String> {
+    let active = with_window(&state, &window_label, |win| {
+        win.menu_overlay = extra_top
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| (label.clone(), v.min(2000.0)));
+        win.tabs
+            .iter()
+            .find(|t| t.label == label)
+            .map(|t| t.active_label())
+    })?;
+    if let Some(active) = active {
+        invalidate_layout_cache(Some(&active));
+    }
+    schedule_relayout(&app, &window_label);
+    Ok(())
+}
+
+/// v0.8.4 placement puro del dropdown Tabs (espejo en main.ts):
+/// ancho constreñido a su contenedor y left dentro del header, así
+/// nunca se sale sobre el vecino cuyo webview nativo taparía el
+/// menú HTML (captura container 3, 5 columnas, zoom 50%).
+fn tabs_menu_placement(header_left: f64, header_right: f64, viewport_width: f64) -> (f64, f64) {
+    let header_w = (header_right - header_left).max(0.0);
+    let width = 320.0_f64.min((header_w - 8.0).max(160.0));
+    let max_left = (header_right - width - 4.0).max(4.0);
+    let left = (header_left + 4.0).clamp(4.0, max_left);
+    let left = left.min((viewport_width - width - 4.0).max(4.0));
+    (left, width)
 }
 
 fn with_window<R>(
@@ -7192,6 +7257,7 @@ pub fn run() {
             set_scroll,
             relayout_window,
             set_container_webview_visible,
+            set_container_menu_overlay,
             scroll_grid_by,
             open_external,
             navigate_tab,
@@ -7695,6 +7761,55 @@ mod tests {
             let (_, y, _, _) = webview_rect(&geom.cells[0], &geom, 900.0).unwrap();
             assert!(y >= geom.bar_h + 94.0, "zoom {zoom} y={y}");
         }
+    }
+
+    #[test]
+    fn tabs_menu_v084_constrained_and_webview_lowers() {
+        // Captura 2026-12-19 container 3: 5 columnas, zoom 50%,
+        // preset 1080x1920. El menú no debe salir de su header
+        // (vecino a la derecha) en ninguna posición, incl. borde
+        // derecho, y el webview baja sin desaparecer.
+        for (hl, hr) in [
+            (110.0, 500.0),   // container 3 de la captura
+            (4.0, 300.0),     // borde izquierdo angosto
+            (1200.0, 1502.0), // borde derecho
+            (0.0, 220.0),     // muy angosto
+        ] {
+            let (left, width) = tabs_menu_placement(hl, hr, 1512.0);
+            assert!(width <= 320.0);
+            assert!(left >= 4.0, "left={left}");
+            assert!(
+                left + width <= hr - 3.99 || hr - hl < 168.0,
+                "menú se sale del contenedor: left={left} width={width} header={hl}..{hr}"
+            );
+            assert!(left + width <= 1512.0 - 3.99);
+        }
+        // Webview baja el alto del menú y sigue visible; al
+        // cerrar (extra=0) regresa exacto.
+        let mut win = WindowState::new("main", 1);
+        win.columns = 5;
+        win.preset = "custom:1080x1920".into();
+        win.tabs = (1..=16u64)
+            .map(|slot| {
+                let mut t = TabInfo::new(slot, format!("tab-{slot}"), "https://muse.ai/".into());
+                t.zoom = 0.5;
+                t
+            })
+            .collect();
+        let geom = compute_geometry(&win, 1512.0, 982.0).unwrap();
+        let cell = &geom.cells[2]; // container 3
+        let normal = webview_rect(cell, &geom, 982.0).unwrap();
+        let lowered = webview_rect_overlay(cell, &geom, 982.0, 340.0).unwrap();
+        assert!((lowered.1 - normal.1 - 340.0).abs() < 0.01);
+        assert!(lowered.3 > 8.0, "webview desaparece: h={}", lowered.3);
+        assert_eq!(normal.0, lowered.0);
+        assert_eq!(normal.2, lowered.2);
+        // Vecinos intactos: su rect no cambia con el overlay.
+        let neighbor = &geom.cells[3];
+        assert_eq!(
+            webview_rect(neighbor, &geom, 982.0),
+            webview_rect_overlay(neighbor, &geom, 982.0, 0.0)
+        );
     }
 
     #[test]

@@ -880,19 +880,23 @@ body { background: #191830; }
 .status-dot.live { background: #ff3b57; }
 /* Dropdown de tabs internas */
 .tabs-menu {
-  position: fixed; z-index: 60; width: 280px; max-height: 60vh; overflow-y: auto;
+  /* v0.8.4: ancho inline constreñido a su contenedor (main.ts);
+     textos completos que envuelven, sin recorte. */
+  position: fixed; z-index: 60; width: 280px; max-width: calc(100vw - 8px);
+  box-sizing: border-box; max-height: 60vh; overflow-y: auto;
+  overscroll-behavior: contain;
   background: #232040; border: 2px solid #A259FF; border-radius: 12px;
   padding: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.5);
   display: flex; flex-direction: column; gap: 4px;
 }
-.tabs-menu-head { font-size: 12px; font-weight: 800; color: #C9A4FF; padding: 2px 6px 6px; }
+.tabs-menu-head { font-size: 12px; font-weight: 800; color: #C9A4FF; padding: 2px 6px 6px; overflow-wrap: anywhere; }
 .tabs-menu-row { display: flex; gap: 4px; align-items: stretch; }
 .tabs-menu-row.active .tabs-menu-pick { border-color: #A259FF; color: #fff; }
 .tabs-menu-pick {
   flex: 1 1 auto; min-width: 0; text-align: left; padding: 8px 10px;
   font-size: 12.5px; font-weight: 700; color: #d9d4ff;
   background: #191830; border: 1px solid #3a3760; border-radius: 8px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+  white-space: normal; overflow-wrap: anywhere; line-height: 1.25; cursor: pointer;
 }
 .tabs-menu-close {
   flex: 0 0 auto; width: 34px; padding: 0; font-size: 12px;
@@ -901,6 +905,7 @@ body { background: #191830; }
 }
 .tabs-menu-add {
   padding: 9px 10px; font-size: 13px; font-weight: 800; color: #fff;
+  white-space: normal; overflow-wrap: anywhere;
   background: #A259FF; border: 0; border-radius: 8px; cursor: pointer;
 }
 /* Live rojo discreto en el toolkit */

@@ -213,6 +213,9 @@ function applyScroll(next: number): void {
   const target = snapToRow(next);
   if (Math.abs(target - scrollY) < 1 && scrollSeq > 0) return;
   scrollY = target;
+  // v0.8.4: el menú Tabs es fixed; si la cuadrícula se mueve, se
+  // cierra (y el webview regresa) en vez de quedar desanclado.
+  if (tabsMenuEl) void closeTabsMenu();
   lastLocalScrollAt = Date.now();
   const seq = ++scrollSeq;
   positionHeaders();
@@ -553,10 +556,12 @@ async function createGroupFromTab(tab: TabInfo): Promise<void> {
   await refreshLayout(true);
 }
 
-/** v0.8.1 dropdown de tabs internas: un solo menú a la vez. Al
- * abrirlo se oculta SOLO el webview de ese contenedor (el menú es
- * HTML y el webview nativo lo taparía); al cerrarlo, relayout lo
- * devuelve exactamente bajo su header. */
+/** v0.8.4 dropdown de tabs internas: un solo menú a la vez,
+ * CONSTREÑIDO a su contenedor (antes 280px desde el botón se
+ * salía sobre el vecino y su webview nativo recortaba el menú:
+ * captura container 3, 5 columnas, zoom 50%). El webview propio
+ * ya no se oculta (quedaba en blanco oscuro): Rust lo BAJA debajo
+ * del menú y al cerrar lo devuelve exacto bajo su header. */
 let tabsMenuEl: HTMLElement | null = null;
 let tabsMenuLabel = '';
 async function closeTabsMenu(): Promise<void> {
@@ -566,8 +571,8 @@ async function closeTabsMenu(): Promise<void> {
   const label = tabsMenuLabel;
   tabsMenuLabel = '';
   if (label) {
-    await invoke('set_container_webview_visible', {
-      windowLabel: WINDOW_LABEL, label, visible: true,
+    await invoke('set_container_menu_overlay', {
+      windowLabel: WINDOW_LABEL, label, extraTop: null,
     }).catch(() => undefined);
   }
 }
@@ -656,11 +661,25 @@ async function toggleTabsMenu(tab: TabInfo, anchorBtn: HTMLElement): Promise<voi
   document.body.appendChild(menu);
   tabsMenuEl = menu;
   tabsMenuLabel = tab.label;
-  const r = anchorBtn.getBoundingClientRect();
-  menu.style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - 284))}px`;
-  menu.style.top = `${r.bottom + 4}px`;
-  await invoke('set_container_webview_visible', {
-    windowLabel: WINDOW_LABEL, label: tab.label, visible: false,
+  // Placement constreñido al header de SU contenedor (espejo de
+  // tabs_menu_placement en lib.rs, testeado): ancho <= header-8 y
+  // left dentro del header, nunca sobre el vecino.
+  const header = anchorBtn.closest('.tab-header')?.getBoundingClientRect()
+    ?? anchorBtn.getBoundingClientRect();
+  const width = Math.min(320, Math.max(160, header.width - 8));
+  const maxLeft = Math.max(4, header.right - width - 4);
+  const left = Math.min(
+    Math.max(4, Math.min(header.left + 4, maxLeft)),
+    Math.max(4, window.innerWidth - width - 4),
+  );
+  menu.style.width = `${width}px`;
+  menu.style.left = `${left}px`;
+  menu.style.top = `${header.bottom + 2}px`;
+  menu.style.maxHeight = `${Math.max(180, window.innerHeight - header.bottom - 10)}px`;
+  // Bajar el webview propio debajo del menú (no ocultarlo).
+  await invoke('set_container_menu_overlay', {
+    windowLabel: WINDOW_LABEL, label: tab.label,
+    extraTop: menu.offsetHeight + 6,
   }).catch(() => undefined);
 }
 document.addEventListener('click', (event) => {
