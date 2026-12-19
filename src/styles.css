@@ -920,3 +920,14 @@ h1, .tools-box > h2, .tabs-menu-head {
    enfocar; quedan punto, nombre, Tabs y zoom, todo legible. */
 .tab-header.narrow2 input.tab-pos { display: none; }
 .tab-header.narrow2 .tab-row > button.tab-btn:last-child { display: none; }
+
+/* v0.8.2: scroll de paneles/diálogos aislado de la cuadrícula */
+body.panel-window { overscroll-behavior: none; }
+.tools-box, .list-panel, .link-dialog-box, .live-log { overscroll-behavior: contain; }
+.live-warn .tools-row { margin-top: 8px; }
+
+/* v0.8.2: header de container en franja reservada (66px en Rust,
+   webview nativo 2px debajo de su fondo). Filas fijas que nunca
+   se encogen: la fila 2 no puede salirse de la franja. */
+.tab-header { min-height: 60px; justify-content: flex-start; }
+.tab-header .tab-row { flex: 0 0 24px; height: 24px; }

@@ -640,6 +640,83 @@ pub fn live_ffmpeg_ok() -> bool {
     find_ffmpeg().is_some()
 }
 
+/// Busca Homebrew en rutas típicas de Mac (Apple Silicon e Intel).
+pub fn find_brew() -> Option<PathBuf> {
+    for cand in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
+        if Path::new(cand).exists() {
+            return Some(PathBuf::from(cand));
+        }
+    }
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let cand = dir.join("brew");
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Serialize)]
+pub struct FfmpegInstallResult {
+    ffmpeg_ok: bool,
+    brew_ok: bool,
+    message: String,
+}
+
+/// v0.8.2: instala ffmpeg con Homebrew tras confirmación visible en
+/// la UI. Sin brew no ejecuta nada: devuelve instrucciones paso a
+/// paso. Nunca pide contraseñas ni claves; si macOS/brew necesita
+/// la contraseña de la Mac, la pide el sistema, no Muse Hub.
+#[tauri::command]
+pub async fn live_install_ffmpeg() -> FfmpegInstallResult {
+    if find_ffmpeg().is_some() {
+        return FfmpegInstallResult {
+            ffmpeg_ok: true,
+            brew_ok: find_brew().is_some(),
+            message: "ffmpeg ya está instalado. Ya puedes iniciar el live.".into(),
+        };
+    }
+    let Some(brew) = find_brew() else {
+        return FfmpegInstallResult {
+            ffmpeg_ok: false,
+            brew_ok: false,
+            message: "No tienes Homebrew, el instalador que usa Muse Hub. Paso a paso: 1) Abre Terminal en tu Mac. 2) Instala Homebrew desde brew.sh siguiendo su comando oficial. 3) En Terminal corre: brew install ffmpeg. 4) Vuelve aquí y pulsa \u{201c}Volver a comprobar\u{201d}. No necesitas reiniciar Muse Hub.".into(),
+        };
+    };
+    let output = tauri::async_runtime::spawn_blocking(move || {
+        Command::new(&brew).args(["install", "ffmpeg"]).output()
+    })
+    .await;
+    let ffmpeg_ok = find_ffmpeg().is_some();
+    let message = match output {
+        Ok(Ok(out)) if ffmpeg_ok => {
+            "ffmpeg instalado con Homebrew. Ya puedes iniciar el live.".to_string()
+        }
+        Ok(Ok(out)) => {
+            let tail: String = String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!(
+                "Homebrew terminó pero ffmpeg no aparece. Pulsa \u{201c}Volver a comprobar\u{201d} o corre en Terminal: brew install ffmpeg. Detalle: {tail}"
+            )
+        }
+        Ok(Err(e)) => format!(
+            "No se pudo ejecutar Homebrew ({e}). En Terminal corre: brew install ffmpeg y luego \u{201c}Volver a comprobar\u{201d}."
+        ),
+        Err(e) => format!("La instalación se interrumpió ({e}). Inténtalo de nuevo."),
+    };
+    FfmpegInstallResult {
+        ffmpeg_ok,
+        brew_ok: true,
+        message,
+    }
+}
+
 /// Arranca el live de UN perfil. Otros perfiles pueden estar en vivo
 /// al mismo tiempo: cada uno es su propio proceso ffmpeg con su
 /// propio puerto/key local y sus propias keys de destino.
@@ -756,6 +833,7 @@ pub struct LiveProfileStatus {
 #[derive(Serialize)]
 pub struct LiveStatus {
     ffmpeg_ok: bool,
+    brew_ok: bool,
     profiles: Vec<LiveProfileStatus>,
 }
 
@@ -780,6 +858,7 @@ pub fn live_status(state: State<LiveState>) -> LiveStatus {
     }
     LiveStatus {
         ffmpeg_ok: find_ffmpeg().is_some(),
+        brew_ok: find_brew().is_some(),
         profiles,
     }
 }
@@ -787,6 +866,15 @@ pub fn live_status(state: State<LiveState>) -> LiveStatus {
 #[cfg(test)]
 mod profile_tests {
     use super::*;
+
+    #[test]
+    fn brew_solo_rutas_conocidas() {
+        // En el sandbox no hay brew de Mac: no debe inventar una ruta.
+        if let Some(brew) = find_brew() {
+            let p = brew.to_string_lossy().to_string();
+            assert!(p.ends_with("/brew"), "ruta inesperada: {p}");
+        }
+    }
 
     #[test]
     fn perfiles_puertos_y_keys_distintos() {

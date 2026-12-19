@@ -983,6 +983,16 @@ function positionHeaders(): void {
   // header vs webview y la fila 2 quedaba tapada en casi todos.
   // Fallback local solo si Rust aún no mandó geometría.
   const geom = layout?.geometry;
+  // v0.8.2: el alto del toolkit también viene de Rust (bar_h).
+  // Si el CSS var local difiere del bar_h con el que Rust puso
+  // los webviews, los headers HTML se dibujan corridos y el
+  // webview nativo tapa la fila 2. Una sola fuente de verdad.
+  if (geom && !IS_PANEL) {
+    const want = `${geom.bar_h}px`;
+    if (document.documentElement.style.getPropertyValue('--control-bar-height') !== want) {
+      document.documentElement.style.setProperty('--control-bar-height', want);
+    }
+  }
   const geomByLabel = geom && geom.cells.length === tabs.length
     ? new Map(geom.cells.map((c) => [c.label, c]))
     : null;
@@ -1261,6 +1271,7 @@ zoomAllResetEl?.addEventListener('click', () => applyGlobalZoom(0, 1, '100% en t
 }));
 // v0.6.21: scroll por filas local (toolkit pegado en esta ventana).
 function scrollGrid(rows: number): void {
+  if (IS_PANEL) return;
   applyScroll(scrollY + rows * (rowHeight() || gridAreaEl.clientHeight * 0.8));
 }
 document.getElementById('scroll-up')?.addEventListener('click', () => scrollGrid(-1));
@@ -1270,7 +1281,10 @@ document.getElementById('scroll-down')?.addEventListener('click', () => scrollGr
 let wheelAccum = 0;
 let wheelResetTimer: number | undefined;
 gridAreaEl.addEventListener('wheel', (event) => {
-  if (maxScroll <= 0) return;
+  if (IS_PANEL || maxScroll <= 0) return;
+  // Diálogos/paneles dentro de la ventana principal: su scroll es
+  // suyo, no de la cuadrícula que tienen detrás.
+  if ((event.target as HTMLElement).closest('.link-dialog, .list-panel, .notes-pop, .tabs-dropdown')) return;
   event.preventDefault();
   const unit = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? gridAreaEl.clientHeight : 1;
   wheelAccum += event.deltaY * unit;
@@ -2589,10 +2603,14 @@ let livePoll: number | undefined;
 function liveProfile(): LiveProfile | undefined {
   return liveProfiles.find((p) => p.id === liveSelectedId) ?? liveProfiles[0];
 }
-async function renderLive(): Promise<void> {
+async function renderLive(refetch = true): Promise<void> {
   const box = document.getElementById('live-panel');
   if (!box) return;
-  try {
+  // v0.8.2: refetch=false re-dibuja desde el estado local. Antes
+  // cada clic de fuente llamaba renderLive() que recargaba perfiles
+  // de Rust y descartaba la selección sin guardar: parecía que los
+  // botones Cámara/Pantalla/Archivo no dejaban seleccionar.
+  if (refetch || !liveProfiles.length) try {
     const all = await invoke<{ profiles: LiveProfile[] }>('live_get_profiles');
     liveProfiles = all.profiles;
     if (!liveProfiles.some((p) => p.id === liveSelectedId)) {
@@ -2620,7 +2638,74 @@ async function renderLive(): Promise<void> {
   warn.id = 'live-ffmpeg-warn';
   warn.className = 'live-warn';
   warn.hidden = true;
-  warn.textContent = '⚠️ Falta ffmpeg, el motor que reparte el video. En Mac: brew install ffmpeg. Sin ffmpeg no se puede transmitir.';
+  const warnText = document.createElement('div');
+  warnText.id = 'live-ffmpeg-text';
+  warnText.textContent = '⚠️ Falta ffmpeg, el motor que reparte el video. Puedes elegir fuente y destinos desde ya; solo Iniciar live necesita ffmpeg.';
+  const warnRow = document.createElement('span');
+  warnRow.className = 'tools-row';
+  const installBtn = document.createElement('button');
+  installBtn.id = 'live-ffmpeg-install';
+  installBtn.className = 'primary';
+  installBtn.textContent = 'Instalar ffmpeg';
+  const recheckBtn = document.createElement('button');
+  recheckBtn.id = 'live-ffmpeg-recheck';
+  recheckBtn.textContent = 'Volver a comprobar';
+  const warnMsg = document.createElement('div');
+  warnMsg.id = 'live-ffmpeg-msg';
+  warnMsg.className = 'live-note';
+  installBtn.addEventListener('click', () => {
+    // Confirmación visible en dos pasos: nada se instala con un
+    // clic accidental. Rust detecta Homebrew; sin brew devuelve
+    // instrucciones paso a paso y no ejecuta nada.
+    if (installBtn.dataset.armed !== '1') {
+      installBtn.dataset.armed = '1';
+      installBtn.textContent = '¿Seguro? Ejecutar brew install ffmpeg';
+      warnMsg.textContent = 'Se ejecutará "brew install ffmpeg" en esta Mac. Puede tardar unos minutos y pedir tu contraseña de Mac en la ventana del sistema, nunca aquí.';
+      return;
+    }
+    installBtn.disabled = true;
+    installBtn.textContent = 'Instalando ffmpeg…';
+    warnMsg.textContent = 'Instalando con Homebrew, no cierres Muse Hub…';
+    void invoke<{ ffmpeg_ok: boolean; brew_ok: boolean; message: string }>('live_install_ffmpeg')
+      .then((r) => {
+        warnMsg.textContent = r.message;
+        showMessage(r.message, !r.ffmpeg_ok);
+        return pollLive();
+      })
+      .catch((e: unknown) => { warnMsg.textContent = String(e); showMessage(String(e), true); })
+      .finally(() => {
+        installBtn.disabled = false;
+        installBtn.dataset.armed = '';
+        installBtn.textContent = 'Instalar ffmpeg';
+      });
+  });
+  recheckBtn.addEventListener('click', () => {
+    void pollLive().then(() => {
+      const still = document.getElementById('live-ffmpeg-warn')?.hidden === false;
+      warnMsg.textContent = still
+        ? 'Todavía no aparece ffmpeg. Si lo acabas de instalar, espera unos segundos y vuelve a comprobar.'
+        : 'ffmpeg detectado. Ya puedes iniciar el live.';
+    });
+  });
+  // Damian: el comando tal cual, visible y copiable.
+  const cmdRow = document.createElement('span');
+  cmdRow.className = 'tools-row';
+  const cmdInput = document.createElement('input');
+  cmdInput.type = 'text';
+  cmdInput.value = 'brew install ffmpeg';
+  cmdInput.readOnly = true;
+  cmdInput.spellcheck = false;
+  cmdInput.setAttribute('aria-label', 'Comando para instalar ffmpeg en Terminal');
+  const copyCmdBtn = document.createElement('button');
+  copyCmdBtn.textContent = 'Copiar comando';
+  copyCmdBtn.addEventListener('click', () => {
+    void navigator.clipboard.writeText('brew install ffmpeg')
+      .then(() => showMessage('Comando copiado: brew install ffmpeg. Pégalo en Terminal y luego pulsa Volver a comprobar.', false))
+      .catch(() => { cmdInput.select(); showMessage('Cópialo manualmente, está seleccionado.', true); });
+  });
+  cmdRow.append(cmdInput, copyCmdBtn);
+  warnRow.append(installBtn, recheckBtn);
+  warn.append(warnText, cmdRow, warnRow, warnMsg);
   box.appendChild(warn);
 
   // Selector de perfil + crear desde contenedor.
@@ -2630,7 +2715,7 @@ async function renderLive(): Promise<void> {
   profileSel.setAttribute('aria-label', 'Perfil de live (cada Muse el suyo)');
   for (const p of liveProfiles) profileSel.appendChild(new Option(`Perfil: ${p.name}`, p.id));
   profileSel.value = profile.id;
-  profileSel.addEventListener('change', () => { liveSelectedId = profileSel.value; void renderLive(); });
+  profileSel.addEventListener('change', () => { liveSelectedId = profileSel.value; void renderLive(false); });
   const containerSel = document.createElement('select');
   containerSel.setAttribute('aria-label', 'Crear perfil desde un contenedor');
   containerSel.appendChild(new Option('Crear perfil desde contenedor…', ''));
@@ -2693,7 +2778,7 @@ async function renderLive(): Promise<void> {
         : kind === 'screen' ? { kind, audio: '0' }
         : kind === 'file' ? { kind, path: '' }
         : { kind: 'rtmp_local' };
-      void renderLive();
+      void renderLive(false);
     });
     sourceRow.appendChild(btn);
   }
@@ -2733,12 +2818,15 @@ async function renderLive(): Promise<void> {
     audio.type = 'text'; audio.value = src.audio; audio.placeholder = 'Micrófono (0 = primero)';
     audio.addEventListener('input', () => { src.audio = audio.value; });
     row.append(video, audio);
-    sourceExtra.appendChild(row);
+    const note = document.createElement('div');
+    note.className = 'live-note';
+    note.textContent = '0 = primera cámara/micrófono. Al iniciar, macOS puede pedir permiso de Cámara y Micrófono para Muse Hub: acéptalo en Ajustes del Sistema → Privacidad y seguridad si no aparece el aviso.';
+    sourceExtra.append(note, row);
   } else if (cfg.source.kind === 'screen') {
     const src = cfg.source;
     const note = document.createElement('div');
     note.className = 'live-note';
-    note.textContent = 'Comparte tu pantalla completa. En Mac, la primera vez pide permiso de Grabación de pantalla.';
+    note.textContent = 'Comparte tu pantalla completa. La primera vez macOS pide permiso de Grabación de pantalla para Muse Hub (Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla); actívalo y vuelve a iniciar el live.';
     const row = document.createElement('span');
     row.className = 'tools-row';
     const audio = document.createElement('input');

@@ -1350,8 +1350,13 @@ fn webview_rect(
     } else {
         cell_top + GAP / 2.0
     };
-    let y = (geom.bar_h + header_top + cell.header_h - GAP / 2.0)
-        .max(geom.bar_h + cell.header_h - GAP / 2.0);
+    // v0.8.2 garantía anti-solape (captura container 7, zoom 90%):
+    // el webview nativo SIEMPRE empieza 2px DEBAJO del fondo del
+    // header HTML de 2 filas. El zoom del contenedor (50-125%) es
+    // zoom de página WKWebView y no entra en esta geometría; el
+    // header vive en la franja reservada que el webview no pisa.
+    let y = (geom.bar_h + header_top + cell.header_h - GAP / 2.0 + 2.0)
+        .max(geom.bar_h + cell.header_h - GAP / 2.0 + 2.0);
     let bottom = (geom.bar_h + cell_bottom - GAP / 2.0).min(window_height);
     let x = (cell.x + GAP / 2.0).max(0.0);
     let right = (cell.x + cell.w - GAP / 2.0).min(geom.grid_width);
@@ -1448,10 +1453,32 @@ fn relayout(app: &AppHandle, window_label: &str) {
                 // de otro. Ahora: show + set_bounds de una sola vez,
                 // siempre, para las celdas visibles (son pocas).
                 let _ = webview.show();
+                let _ = webview.set_auto_resize(false);
                 let _ = webview.set_bounds(tauri::Rect {
                     position: LogicalPosition::new(x, y).into(),
                     size: LogicalSize::new(w, h).into(),
                 });
+                // v0.8.2: verificar el bounds REAL que dejó AppKit.
+                // Si el webview quedó por encima de lo pedido
+                // (taparía la fila 2 del header), se re-aplica con
+                // set_position/set_size y, si aún así no obedece,
+                // se baja lo que falte. El header manda.
+                if let Ok(pos) = webview.position() {
+                    let real_y = pos.y as f64 / scale;
+                    if real_y < y - 1.5 {
+                        let _ = webview.set_position(LogicalPosition::new(x, y));
+                        let _ = webview.set_size(LogicalSize::new(w, h));
+                        if let Ok(pos2) = webview.position() {
+                            let real_y2 = pos2.y as f64 / scale;
+                            if real_y2 < y - 1.5 {
+                                let deficit = y - real_y2;
+                                let _ = webview.set_position(LogicalPosition::new(x, y + deficit));
+                                let _ =
+                                    webview.set_size(LogicalSize::new(w, (h - deficit).max(8.0)));
+                            }
+                        }
+                    }
+                }
                 if let Ok(mut cache) = layout_cache().lock() {
                     cache.insert(
                         active.clone(),
@@ -1898,6 +1925,7 @@ fn spawn_one_webview(
     }
     // Oculta hasta que relayout la ponga en su celda (v0.6.7).
     if let Some(wv) = app.get_webview(label) {
+        let _ = wv.set_auto_resize(false);
         let _ = wv.hide();
         if (zoom - 1.0).abs() > f64::EPSILON {
             let _ = wv.set_zoom(zoom);
@@ -7174,6 +7202,7 @@ pub fn run() {
             live::live_save_profile,
             live::live_delete_profile,
             live::live_ffmpeg_ok,
+            live::live_install_ffmpeg,
             live::live_start,
             live::live_stop,
             live::live_status,
@@ -7492,7 +7521,7 @@ mod tests {
                                             geom.bar_h + cell_top + GAP / 2.0 + cell.header_h
                                                 - GAP / 2.0;
                                         assert!(
-                                            (y - header_bottom).abs() < 0.01,
+                                            y >= header_bottom + 1.99 && y <= header_bottom + 2.01,
                                             "n={n} cols={columns} preset={preset} \
                                              collapsed={collapsed} scroll={scroll}: \
                                              webview y={y} header_bottom={header_bottom}"
@@ -7518,6 +7547,83 @@ mod tests {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn geometry_focused_solo_zooms_resize_never_cover_header() {
+        // v0.8.2 (captura container 7 gruposradiofbl, zoom 90%):
+        // enfocado (grande + pila lateral), solo (1 contenedor),
+        // toolkit expandido/colapsado, tamaños de ventana tipo
+        // resize/fullscreen y zooms de página 50/75/90/100/125%.
+        // El zoom es de página y NO debe mover el webview: la
+        // geometría es idéntica con cualquier zoom y el borde
+        // superior siempre queda bajo el header completo.
+        for n in [1usize, 2, 7, 17, 25] {
+            for focused in [false, true] {
+                if focused && n == 1 {
+                    continue;
+                }
+                for collapsed in [false, true] {
+                    for (width, height) in [
+                        (1512.0, 982.0),
+                        (963.0, 926.0),
+                        (800.0, 600.0),
+                        (1920.0, 1080.0),
+                        (2560.0, 1440.0),
+                    ] {
+                        let mut rects_by_zoom: Vec<Vec<Option<(i64, i64, i64, i64)>>> = Vec::new();
+                        for zoom in [0.5, 0.75, 0.9, 1.0, 1.25] {
+                            let mut win = WindowState::new("main", 1);
+                            win.columns = 4;
+                            win.toolkit_collapsed = collapsed;
+                            win.tabs = (1..=n as u64)
+                                .map(|slot| {
+                                    let mut t = TabInfo::new(
+                                        slot,
+                                        format!("tab-{slot}"),
+                                        "https://muse.ai/".into(),
+                                    );
+                                    t.zoom = zoom;
+                                    t
+                                })
+                                .collect();
+                            if focused {
+                                win.focused_label = Some("tab-1".into());
+                            }
+                            let geom = compute_geometry(&win, width, height).unwrap();
+                            let mut mine = Vec::new();
+                            for cell in &geom.cells {
+                                let r = webview_rect(cell, &geom, height);
+                                if let Some((x, y, w, h)) = r {
+                                    let header_bottom = geom.bar_h
+                                        + (cell.y - geom.scroll_y).max(0.0)
+                                        + cell.header_h;
+                                    assert!(
+                                        y >= header_bottom - 0.01,
+                                        "n={n} focused={focused} collapsed={collapsed}                                          {width}x{height} zoom={zoom}: webview y={y}                                          tapa header_bottom={header_bottom}"
+                                    );
+                                    assert!(y + h <= height + 0.01);
+                                    assert!(x + w <= geom.grid_width + 0.01);
+                                }
+                                mine.push(r.map(|(x, y, w, h)| {
+                                    (
+                                        (x * 100.0) as i64,
+                                        (y * 100.0) as i64,
+                                        (w * 100.0) as i64,
+                                        (h * 100.0) as i64,
+                                    )
+                                }));
+                            }
+                            rects_by_zoom.push(mine);
+                        }
+                        // Mismo rect con cualquier zoom de página.
+                        for other in &rects_by_zoom[1..] {
+                            assert_eq!(&rects_by_zoom[0], other);
                         }
                     }
                 }
