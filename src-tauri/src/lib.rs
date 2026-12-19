@@ -6,13 +6,12 @@
 //!   cada una con su barra de control, cuadrícula, preset y scroll general.
 //! - Cada pestaña es un webview hijo nativo (add_child, API unstable)
 //!   con profile_identifier ESTABLE por ventana+slot: sesiones persisten.
-//! - Scroll individual por celda (v0.6.0): se reserva una franja derecha
-//!   de CELL_SCROLL_W px en cada celda; el frontend dibuja ahí la barra
-//!   de esa celda y al arrastrarla manda `scroll_tab`, que hace
-//!   window.scrollBy dentro de esa página (eval). Limitación honesta:
-//!   WKWebView no expone la posición/alto de scroll de la página a Tauri,
-//!   así que el pulgar no refleja la posición exacta; arrastrar desplaza
-//!   proporcional y la rueda sobre la página sigue funcionando nativa.
+//! - Sin barra gruesa a la derecha del contenedor (v0.7.0, pedido de
+//!   Damian): se quitó la franja de scroll individual por celda; la
+//!   página usa todo el ancho y su propio scroll nativo (rueda/trackpad).
+//! - Ventana independiente por contenedor (v0.7.0): 🪟 mueve UN
+//!   contenedor a su ventana "solo-N" conservando perfil/sesión e
+//!   internas; ↩ o cerrar esa ventana lo devuelve a su origen.
 //! - Encabezado fijo (v0.6.0): el frontend lo pega al borde visible de
 //!   la celda (sticky) para que nombre/botones nunca se pierdan.
 //! - Perfiles compartidos OAuth (v0.6.11): los popups de conexión se
@@ -64,13 +63,11 @@ fn control_bar_height(collapsed: bool) -> f64 {
         CONTROL_BAR_EXPANDED
     }
 }
-/// v0.6.9 dos filas (título/controles + navegación/URL); v0.6.19
-/// tercera fila: tabs internas del contenedor (misma sesión).
-const HEADER_HEIGHT: f64 = 86.0; // v0.6.19: + fila de tabs internas
+/// v0.7.0 header de SOLO 2 filas: número+nombre+chips de tabs
+/// internas++tab+ventana+zoom / navegación+URL+sesión.
+const HEADER_HEIGHT: f64 = 58.0;
 const MAX_TABS: usize = 50;
 const GAP: f64 = 6.0;
-/// Franja derecha de cada celda para su barra de scroll individual.
-const CELL_SCROLL_W: f64 = 14.0;
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 2.0;
 
@@ -229,6 +226,11 @@ struct WindowState {
     /// viejos sin el campo abren expandidos.
     #[serde(default)]
     toolkit_collapsed: bool,
+    /// Ventana de origen si es ventana independiente de un contenedor
+    /// (v0.7.0, label "solo-N"): a dónde regresa al devolverlo o al
+    /// cerrar la ventana. Vacío en ventanas normales/estados viejos.
+    #[serde(default)]
+    solo_origin: String,
 }
 
 impl WindowState {
@@ -245,6 +247,7 @@ impl WindowState {
             scroll_y: 0.0,
             search_preview_labels: Vec::new(),
             toolkit_collapsed: false,
+            solo_origin: String::new(),
         }
     }
     fn free_slot(&self) -> Option<u64> {
@@ -451,7 +454,6 @@ struct LayoutInfo {
     control_bar_height: f64,
     header_height: f64,
     gap: f64,
-    cell_scroll_w: f64,
     max_tabs: usize,
     window_label: String,
     groups: Vec<BotGroupInfo>,
@@ -502,7 +504,7 @@ fn sanitize_state(mut state: AppState) -> AppState {
             win.index = max_index + 1;
         }
         max_index = max_index.max(win.index);
-        if !matches!(win.preset.as_str(), "16:9" | "9:16" | "1:1") {
+        if !valid_preset(&win.preset) {
             win.preset = "libre".into();
         }
         let mut seen_slots = HashSet::new();
@@ -709,6 +711,23 @@ fn grid_dims(n: usize) -> (usize, usize) {
     (cols, n.div_ceil(cols))
 }
 
+/// Preset custom "custom:ANCHOxALTO" (v0.7.0), editable en la barra.
+fn parse_custom_preset(preset: &str) -> Option<(f64, f64)> {
+    let rest = preset.strip_prefix("custom:")?;
+    let (w, h) = rest.split_once('x')?;
+    let w: u32 = w.parse().ok()?;
+    let h: u32 = h.parse().ok()?;
+    if (160..=3840).contains(&w) && (120..=2160).contains(&h) {
+        Some((w as f64, h as f64))
+    } else {
+        None
+    }
+}
+
+fn valid_preset(preset: &str) -> bool {
+    matches!(preset, "libre" | "16:9" | "9:16" | "1:1") || parse_custom_preset(preset).is_some()
+}
+
 fn cell_rects(
     n: usize,
     focused: Option<usize>,
@@ -735,25 +754,43 @@ fn cell_rects(
             })
             .collect();
     }
-    let (cols, rows) = grid_dims(n);
+    // v0.7.0 preset 1920x1080 (16:9): cada contenedor ocupa 4
+    // celdas (2x2 de la cuadrícula base), usable. Custom ancho x
+    // alto: columnas según el ancho pedido, aspecto exacto.
+    let custom = parse_custom_preset(preset);
+    let (base_cols, _) = grid_dims(n);
+    let cols = if let Some((cw, _)) = custom {
+        ((width / cw).round() as usize).clamp(1, n)
+    } else if preset == "16:9" {
+        base_cols.div_ceil(2).max(1)
+    } else {
+        base_cols
+    };
+    let rows = n.div_ceil(cols);
     let cell_w = width / cols as f64;
-    // v0.6.20: alto mínimo 160 en todo preset (scroll por filas en
-    // vez de encoger el diseño del contenedor); igual en main.ts.
-    let cell_h = match preset {
-        "16:9" => cell_w * 9.0 / 16.0,
-        "9:16" => cell_w * 16.0 / 9.0,
-        "1:1" => cell_w,
-        _ => area_height / rows as f64,
-    }
-    .max(160.0);
+    // v0.7.0 sin espacio muerto: el alto nunca deja hueco abajo
+    // (si el preset da celdas bajas, se estiran hasta llenar el
+    // área) y la última fila incompleta se reparte todo el ancho.
+    // Alto mínimo 160 (scroll por filas si no cabe); igual main.ts.
+    let preset_h = if let Some((cw, ch)) = custom {
+        cell_w * ch / cw
+    } else {
+        match preset {
+            "16:9" => cell_w * 9.0 / 16.0,
+            "9:16" => cell_w * 16.0 / 9.0,
+            "1:1" => cell_w,
+            _ => area_height / rows as f64,
+        }
+    };
+    let cell_h = preset_h.max(area_height / rows as f64).max(160.0);
+    let last_row = n - (rows - 1) * cols;
     (0..n)
         .map(|i| {
-            (
-                (i % cols) as f64 * cell_w,
-                (i / cols) as f64 * cell_h,
-                cell_w,
-                cell_h,
-            )
+            let row = i / cols;
+            let col = i % cols;
+            let in_row = if row == rows - 1 { last_row } else { cols };
+            let w = width / in_row as f64;
+            (col as f64 * w, row as f64 * cell_h, w, cell_h)
         })
         .collect()
 }
@@ -953,7 +990,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
         } else {
             cell_top + GAP / 2.0
         };
-        // v0.6.20: mismo diseño completo (3 filas) en TODOS los
+        // v0.6.20: mismo diseño completo (2 filas) en TODOS los
         // contenedores; compacto solo en la pila lateral del modo
         // enfocado. Misma fórmula que headerHeightFor en main.ts.
         let focused_side =
@@ -967,7 +1004,8 @@ fn relayout(app: &AppHandle, window_label: &str) {
         let y = (bar_h + header_top + header_h).max(bar_h + header_h);
         let bottom = (bar_h + cell_bottom - GAP / 2.0).min(height);
         let x = (cx + GAP / 2.0).max(0.0);
-        let right = (cx + cw - GAP / 2.0 - CELL_SCROLL_W).min(width);
+        // v0.7.0: sin franja de scroll a la derecha; ancho completo.
+        let right = (cx + cw - GAP / 2.0).min(width);
         let w = right - x;
         let h = bottom - y;
         if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 8.0 || h < 8.0 {
@@ -2096,7 +2134,6 @@ async fn get_layout(
             control_bar_height: control_bar_height(win.toolkit_collapsed),
             header_height: HEADER_HEIGHT,
             gap: GAP,
-            cell_scroll_w: CELL_SCROLL_W,
             max_tabs: MAX_TABS,
             window_label: win.label.clone(),
             groups: groups_info,
@@ -2121,9 +2158,10 @@ async fn set_preset(
     window_label: String,
     preset: String,
 ) -> Result<String, String> {
-    let preset = match preset.as_str() {
-        "16:9" | "9:16" | "1:1" => preset,
-        _ => "libre".to_string(),
+    let preset = if valid_preset(&preset) {
+        preset
+    } else {
+        "libre".to_string()
     };
     with_window(&state, &window_label, |win| {
         win.preset = preset.clone();
@@ -3303,7 +3341,7 @@ async fn set_tab_meta(
     tag: String,
     color: String,
 ) -> Result<(), String> {
-    with_window(&state, &window_label, |win| {
+    let solo_title = with_window(&state, &window_label, |win| {
         if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
             tab.name = name.chars().take(120).collect();
             tab.tag = tag.chars().take(60).collect();
@@ -3313,7 +3351,31 @@ async fn set_tab_meta(
                 String::new()
             };
         }
+        // v0.7.0 renombrar contenedor: si vive en ventana
+        // independiente, el título de la ventana sigue su nombre.
+        if win.label.starts_with("solo-") {
+            if let Some(tab) = win.tabs.iter().find(|t| t.label == label) {
+                let raw = if !tab.name.trim().is_empty() {
+                    tab.name.trim().to_string()
+                } else if !tab.account.trim().is_empty() {
+                    tab.account.trim().to_string()
+                } else {
+                    "Contenedor".to_string()
+                };
+                win.title = raw.chars().take(60).collect();
+                return Some(win.title.clone());
+            }
+        }
+        None
     })?;
+    if let Some(title) = solo_title {
+        let label2 = window_label.clone();
+        let _ = on_main(&app, move |app| {
+            if let Some(window) = app.get_window(&label2) {
+                let _ = window.set_title(&format!("Muse Hub — {title}"));
+            }
+        });
+    }
     persist(&app);
     Ok(())
 }
@@ -3825,6 +3887,249 @@ async fn open_bot_group(
     Ok(label)
 }
 
+/// Mueve UN contenedor entre ventanas (v0.7.0) conservando perfil
+/// original (sesión), tabs internas, grupo, nombre y zoom. Solo
+/// cambian slot/position/label en la ventana destino; el perfil
+/// (profile_index/profile_slot) queda fijo para siempre.
+/// Devuelve el contenedor ya movido y los labels de webview viejos
+/// (principal + internas) para cerrarlos y reabrirlos en destino.
+fn transfer_tab(
+    state: &mut AppState,
+    source_label: &str,
+    label: &str,
+    target_label: &str,
+) -> Result<(TabInfo, Vec<String>), String> {
+    if source_label == target_label {
+        return Err("El contenedor ya está en esa ventana.".into());
+    }
+    let source_idx = state
+        .windows
+        .iter()
+        .position(|w| w.label == source_label)
+        .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+    let target_idx = state
+        .windows
+        .iter()
+        .position(|w| w.label == target_label)
+        .ok_or_else(|| "La ventana destino ya no existe.".to_string())?;
+    if state.windows[target_idx].tabs.len() >= MAX_TABS {
+        return Err(format!(
+            "La ventana destino ya tiene el máximo de {MAX_TABS} contenedores."
+        ));
+    }
+    let free_slot = state.windows[target_idx]
+        .free_slot()
+        .ok_or_else(|| "La ventana destino no tiene lugar libre.".to_string())?;
+    let source_index = state.windows[source_idx].index;
+    let pos = state.windows[source_idx]
+        .tabs
+        .iter()
+        .position(|t| t.label == label)
+        .ok_or_else(|| "Ese contenedor ya no existe.".to_string())?;
+    let mut tab = state.windows[source_idx].tabs.remove(pos);
+    normalize_positions(&mut state.windows[source_idx].tabs);
+    if state.windows[source_idx].focused_label.as_deref() == Some(label) {
+        state.windows[source_idx].focused_label = None;
+    }
+    state.windows[source_idx]
+        .search_preview_labels
+        .retain(|l| l != label);
+    let old_labels: Vec<String> = tab.all_inners().into_iter().map(|(_, l, _)| l).collect();
+    let (p_index, p_slot) = tab.effective_profile(source_index);
+    tab.profile_index = p_index;
+    tab.profile_slot = p_slot;
+    tab.slot = free_slot;
+    tab.position = state.windows[target_idx].tabs.len() as u64 + 1;
+    tab.label = tab_label(target_label, free_slot);
+    state.windows[target_idx].tabs.push(tab.clone());
+    Ok((tab, old_labels))
+}
+
+fn close_webviews(app: &AppHandle, labels: &[String]) {
+    let labels = labels.to_vec();
+    let _ = on_main(app, move |app| {
+        for l in &labels {
+            invalidate_layout_cache(Some(l));
+            if let Some(wv) = app.get_webview(l) {
+                let _ = wv.close();
+            }
+        }
+    });
+}
+
+/// Sacar un contenedor a su ventana independiente (v0.7.0): ventana
+/// "solo-N" con su toolkit pegado, mismo perfil/sesión e internas.
+/// Se restaura al reabrir la app; ↩ o cerrar la ventana lo devuelve
+/// a su origen (solo_origin).
+#[tauri::command]
+async fn open_container_window(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+) -> Result<String, String> {
+    if window_label.starts_with("solo-") {
+        return Err("Ese contenedor ya está en su ventana independiente.".into());
+    }
+    let (title, index, collapsed) = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let win = guard
+            .windows
+            .iter()
+            .find(|w| w.label == window_label)
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+        let tab = win
+            .tabs
+            .iter()
+            .find(|t| t.label == label)
+            .ok_or_else(|| "Ese contenedor ya no existe.".to_string())?;
+        let raw = if !tab.name.trim().is_empty() {
+            tab.name.trim().to_string()
+        } else if !tab.account.trim().is_empty() {
+            tab.account.trim().to_string()
+        } else {
+            format!(
+                "Contenedor {}",
+                if tab.position > 0 {
+                    tab.position
+                } else {
+                    tab.slot
+                }
+            )
+        };
+        (
+            raw.chars().take(60).collect::<String>(),
+            guard.next_group,
+            win.toolkit_collapsed,
+        )
+    };
+    let solo_label = format!("solo-{index}");
+    let solo2 = solo_label.clone();
+    let win_title = format!("Muse Hub — {title}");
+    on_main(&app, move |app| {
+        WebviewWindowBuilder::new(&app, &solo2, WebviewUrl::App("index.html".into()))
+            .title(win_title)
+            .inner_size(1150.0, 880.0)
+            .min_inner_size(520.0, 440.0)
+            .build()
+            .map(|_| ())
+            .map_err(|e| format!("No se pudo crear la ventana del contenedor: {e}"))
+    })??;
+    let moved = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        if guard.windows.iter().any(|w| w.label == solo_label) {
+            Err("Esa ventana ya existe; inténtalo otra vez.".to_string())
+        } else {
+            guard.next_group = guard.next_group.max(index + 1);
+            let mut win = WindowState::new(&solo_label, index);
+            win.title = title;
+            win.solo_origin = window_label.clone();
+            win.toolkit_collapsed = collapsed;
+            guard.windows.push(win);
+            match transfer_tab(&mut guard, &window_label, &label, &solo_label) {
+                Ok(v) => Ok(v),
+                Err(e) => {
+                    guard.windows.retain(|w| w.label != solo_label);
+                    Err(e)
+                }
+            }
+        }
+    };
+    let (job, old_labels) = match moved {
+        Ok(v) => v,
+        Err(e) => {
+            let solo2 = solo_label.clone();
+            let _ = on_main(&app, move |app| {
+                if let Some(window) = app.get_window(&solo2) {
+                    let _ = window.close();
+                }
+            });
+            return Err(e);
+        }
+    };
+    close_webviews(&app, &old_labels);
+    watch_resize(&app, &solo_label);
+    spawn_tabs_staggered(&app, &solo_label, &[job], index);
+    schedule_relayout(&app, &window_label);
+    persist(&app);
+    Ok(solo_label)
+}
+
+/// Devolver el contenedor de su ventana independiente a su origen
+/// (v0.7.0). Si el origen ya no está abierto o está lleno, va a la
+/// principal; si tampoco cabe, error y la ventana solo se queda.
+/// Mueve TODOS los contenedores de la ventana solo (por si Damian
+/// abrió más ahí) y borra su estado; el frontend cierra la ventana.
+#[tauri::command]
+async fn return_container_window(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+) -> Result<String, String> {
+    if !window_label.starts_with("solo-") {
+        return Err("Esa no es una ventana independiente.".into());
+    }
+    let origin = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard
+            .windows
+            .iter()
+            .find(|w| w.label == window_label)
+            .map(|w| w.solo_origin.clone())
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?
+    };
+    let origin_open =
+        !origin.is_empty() && origin != window_label && app.get_window(&origin).is_some();
+    let (target, jobs, old_labels, target_index) = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let solo = guard
+            .windows
+            .iter()
+            .find(|w| w.label == window_label)
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+        let count = solo.tabs.len();
+        let labels: Vec<String> = solo.tabs.iter().map(|t| t.label.clone()).collect();
+        let mut candidates: Vec<String> = Vec::new();
+        if origin_open {
+            candidates.push(origin.clone());
+        }
+        if !candidates.iter().any(|c| c == "main") {
+            candidates.push("main".to_string());
+        }
+        let target = candidates
+            .into_iter()
+            .find(|c| {
+                guard
+                    .windows
+                    .iter()
+                    .any(|w| &w.label == c && w.tabs.len() + count <= MAX_TABS)
+            })
+            .ok_or_else(|| {
+                "La ventana de destino está llena; libera un lugar y reintenta.".to_string()
+            })?;
+        let mut jobs = Vec::new();
+        let mut old_labels = Vec::new();
+        for label in &labels {
+            let (job, old) = transfer_tab(&mut guard, &window_label, label, &target)?;
+            jobs.push(job);
+            old_labels.extend(old);
+        }
+        guard.windows.retain(|w| w.label != window_label);
+        let target_index = guard
+            .windows
+            .iter()
+            .find(|w| w.label == target)
+            .map(|w| w.index)
+            .unwrap_or(1);
+        (target, jobs, old_labels, target_index)
+    };
+    close_webviews(&app, &old_labels);
+    spawn_tabs_staggered(&app, &target, &jobs, target_index);
+    schedule_relayout(&app, &target);
+    persist(&app);
+    Ok(target)
+}
+
 /// Cambiar el link por defecto (v0.6.15, Herramientas → Ajustes).
 #[tauri::command]
 async fn set_default_url(
@@ -3963,7 +4268,7 @@ async fn open_group_urls(
         guard.next_group = guard.next_group.max(index + 1);
         let mut win = WindowState::new(&label, index);
         if let Some(p) = preset {
-            if matches!(p.as_str(), "16:9" | "9:16" | "1:1") {
+            if valid_preset(&p) {
                 win.preset = p;
             }
         }
@@ -4786,7 +5091,11 @@ pub fn run() {
                         WebviewUrl::App("index.html".into()),
                     )
                     .title(if win.title.is_empty() {
-                        format!("Muse Hub — Grupo {}", win.index)
+                        if win.label.starts_with("solo-") {
+                            format!("Muse Hub — Contenedor {}", win.index)
+                        } else {
+                            format!("Muse Hub — Grupo {}", win.index)
+                        }
                     } else {
                         format!("Muse Hub — {}", win.title)
                     })
@@ -4854,6 +5163,8 @@ pub fn run() {
             move_bot_group,
             open_bot_group,
             open_panel_window,
+            open_container_window,
+            return_container_window,
             set_toolkit_collapsed,
             set_default_url,
             get_control_api,
@@ -4891,6 +5202,80 @@ mod tests {
         assert_eq!(move_tab_in_vec(&mut tabs, "tab-4", 99), Some(4));
         assert_eq!(tabs[3].label, "tab-4");
         assert_eq!(move_tab_in_vec(&mut tabs, "nope", 1), None);
+    }
+
+    #[test]
+    fn transfer_tab_to_solo_window_preserves_session() {
+        // v0.7.0 ventana independiente: perfil/internas/grupo viajan,
+        // la origen se renumera sin tocar slots de los demás.
+        let mut state = AppState::default();
+        let mut tab = TabInfo::new(3, "tab-3".into(), "https://muse.ai/".into());
+        tab.position = 2;
+        tab.name = "Bot Tres".into();
+        tab.group_id = "tonakayo".into();
+        tab.inner_tabs = vec![InnerTabInfo {
+            id: 1,
+            url: "https://example.com/".into(),
+        }];
+        tab.inner_active = 1;
+        tab.inner_next = 2;
+        state.windows[0].tabs = vec![
+            TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into()),
+            tab,
+        ];
+        state.windows[0].tabs[0].position = 1;
+        let mut solo = WindowState::new("solo-2", 2);
+        solo.solo_origin = "main".into();
+        state.windows.push(solo);
+        let (moved, old) = transfer_tab(&mut state, "main", "tab-3", "solo-2").unwrap();
+        assert_eq!(old, vec!["tab-3".to_string(), "tab-3-i1".to_string()]);
+        assert_eq!(moved.label, "tab-solo-2-1");
+        assert_eq!((moved.profile_index, moved.profile_slot), (1, 3));
+        assert_eq!(moved.inner_active, 1);
+        assert_eq!(moved.group_id, "tonakayo");
+        assert_eq!(state.windows[0].tabs.len(), 1);
+        assert_eq!(state.windows[0].tabs[0].position, 1);
+        // Y de regreso a main: mismo perfil, slot libre nuevo.
+        let (back, _) = transfer_tab(&mut state, "solo-2", "tab-solo-2-1", "main").unwrap();
+        assert_eq!((back.profile_index, back.profile_slot), (1, 3));
+        assert_eq!(back.position, 2);
+        // Estado viejo sin solo_origin abre vacío.
+        let win: WindowState =
+            serde_json::from_str(r#"{"label":"main","index":1,"preset":"libre","tabs":[]}"#)
+                .unwrap();
+        assert!(win.solo_origin.is_empty());
+    }
+
+    #[test]
+    fn grid_fills_area_without_dead_space() {
+        // v0.7.0: 21 en 1000x900 libre llena exacto; última fila
+        // (1 celda) a todo el ancho; preset bajo se estira al área.
+        let rects = cell_rects(21, None, 1000.0, 900.0, "libre");
+        let bottom = rects.iter().map(|r| r.1 + r.3).fold(0.0, f64::max);
+        assert!((bottom - 900.0).abs() < 0.01);
+        assert!((rects[20].2 - 1000.0).abs() < 0.01);
+        // Preset 1920x1080: cada contenedor ocupa 2x2 celdas base.
+        // 21 -> base 5x5, super 3 cols de 600px en 1800 de ancho.
+        let wide = cell_rects(21, None, 1800.0, 900.0, "16:9");
+        assert!((wide[0].2 - 600.0).abs() < 0.01);
+        assert!((wide[0].3 - 337.5).abs() < 0.01);
+        assert!((wide[1].0 - 600.0).abs() < 0.01);
+        // Custom 640x360 en 1800: 3 cols, aspecto exacto 16:9.
+        let custom = cell_rects(21, None, 1800.0, 900.0, "custom:640x360");
+        assert!((custom[0].2 - 600.0).abs() < 0.01);
+        assert!((custom[0].3 - 337.5).abs() < 0.01);
+        assert!(valid_preset("custom:640x360"));
+        assert!(!valid_preset("custom:10x10"));
+        // Sin sobreposición: rects disjuntos (salvo bordes).
+        for (i, a) in rects.iter().enumerate() {
+            for b in rects.iter().skip(i + 1) {
+                let overlap = a.0 < b.0 + b.2 - 0.01
+                    && b.0 < a.0 + a.2 - 0.01
+                    && a.1 < b.1 + b.3 - 0.01
+                    && b.1 < a.1 + a.3 - 0.01;
+                assert!(!overlap);
+            }
+        }
     }
 
     #[test]

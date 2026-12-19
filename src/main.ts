@@ -26,8 +26,7 @@ if (IS_PANEL) document.body.classList.add('panel-window', `panel-${PANEL_KIND}`)
  * que se sondea tras cada acción, al redimensionar y periódicamente.
  */
 
-const HEADER_HEIGHT = 86; // v0.6.20: tres filas en TODOS los contenedores, coincide con lib.rs
-const CELL_SCROLL_W = 14; // franja scroll individual, coincide con lib.rs // debe coincidir con HEADER_HEIGHT en lib.rs
+const HEADER_HEIGHT = 58; // v0.7.0: header de SOLO 2 filas en todos los contenedores, coincide con lib.rs
 const GAP = 6; // debe coincidir con GAP en lib.rs
 
 interface TabInfo {
@@ -326,6 +325,15 @@ interface CellRect { x: number; y: number; w: number; h: number }
 /** Misma matemática que `cell_rects` en lib.rs: cuadrícula normal, o con
  * enfoque la pestaña enfocada al 72% izquierdo y las demás apiladas a la
  * derecha. Si cambias una, cambia la otra. */
+/** Preset custom "custom:ANCHOxALTO" (v0.7.0), editable en la barra. */
+function parseCustomPreset(preset: string): { w: number; h: number } | null {
+  const m = /^custom:(\d+)x(\d+)$/.exec(preset);
+  if (!m) return null;
+  const w = Number(m[1]);
+  const h = Number(m[2]);
+  return w >= 160 && w <= 3840 && h >= 120 && h <= 2160 ? { w, h } : null;
+}
+
 function cellRects(n: number, focused: number, width: number, height: number, preset: string): CellRect[] {
   if (n === 0) return [];
   if (focused >= 0 && focused < n && n > 1) {
@@ -338,32 +346,47 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
         : { x: bigW, y: smallI++ * smallH, w: width - bigW, h: smallH },
     );
   }
-  const [cols, rows] = gridDims(n);
+  // v0.7.0 preset 1920×1080 (16:9): cada contenedor ocupa 4 celdas
+  // (2×2 de la cuadrícula base) para que sea usable, no miniatura.
+  // Custom ancho×alto: columnas según el ancho pedido y aspecto
+  // exacto ancho/alto; la cuadrícula se reajusta al aplicar.
+  const custom = parseCustomPreset(preset);
+  const [baseCols] = gridDims(n);
+  const cols = custom
+    ? Math.min(n, Math.max(1, Math.round(width / custom.w)))
+    : preset === '16:9'
+      ? Math.max(1, Math.ceil(baseCols / 2))
+      : baseCols;
+  const rows = Math.ceil(n / cols);
   const cellW = width / cols;
-  // v0.6.20: alto mínimo de celda 160px en todo preset; si no cabe,
-  // la cuadrícula hace scroll por filas en vez de encoger el diseño
-  // del contenedor (antes los de arriba salían recortados/compactos).
-  const cellH = Math.max(160,
-    preset === '16:9' ? (cellW * 9) / 16
+  // v0.7.0 sin espacio muerto ni sobreposición: el alto nunca deja
+  // hueco abajo (preset bajo se estira hasta llenar el área) y la
+  // última fila incompleta se reparte todo el ancho. Alto mínimo
+  // 160px (scroll por filas si no cabe); igual que lib.rs.
+  const presetH = custom ? (cellW * custom.h) / custom.w
+    : preset === '16:9' ? (cellW * 9) / 16
     : preset === '9:16' ? (cellW * 16) / 9
     : preset === '1:1' ? cellW
-    : height / rows);
-  return Array.from({ length: n }, (_, i) => ({
-    x: (i % cols) * cellW,
-    y: Math.floor(i / cols) * cellH,
-    w: cellW,
-    h: cellH,
-  }));
+    : height / rows;
+  const cellH = Math.max(160, presetH, height / rows);
+  const lastRow = n - (rows - 1) * cols;
+  return Array.from({ length: n }, (_, i) => {
+    const row = Math.floor(i / cols);
+    const col = i % cols;
+    const inRow = row === rows - 1 ? lastRow : cols;
+    const w = width / inRow;
+    return { x: col * w, y: row * cellH, w, h: cellH };
+  });
 }
 
 /** v0.6.20: TODOS los contenedores llevan el mismo diseño completo
- * (3 filas). El header compacto queda SOLO para la pila lateral del
+ * (2 filas, v0.7.0). El header compacto queda SOLO para la pila lateral del
  * modo enfocado (~35px por celda); misma fórmula en lib.rs. */
 function headerHeightFor(cellH: number, focusedSide = false): number {
   return focusedSide ? Math.max(30, cellH - GAP) : HEADER_HEIGHT;
 }
 
-interface CachedCell { frame: HTMLElement; header: HTMLElement; cellBar: HTMLElement }
+interface CachedCell { frame: HTMLElement; header: HTMLElement }
 const cellCache = new Map<string, CachedCell>();
 
 function headerButton(
@@ -393,6 +416,35 @@ async function tabAction(
     showMessage(String(error), true);
   }
   await refreshLayout();
+}
+
+/** Ventana independiente por contenedor (v0.7.0): 🪟 saca el
+ * contenedor a su propia ventana (misma sesión/perfil e internas);
+ * en esa ventana ↩ lo devuelve a su ventana de origen. Cerrar la
+ * ventana independiente también lo devuelve (onCloseRequested). */
+let returningSolo = false;
+async function toggleContainerWindow(tab: TabInfo): Promise<void> {
+  if (WINDOW_LABEL.startsWith('solo-')) {
+    returningSolo = true;
+    try {
+      const origin = await invoke<string>('return_container_window', { windowLabel: WINDOW_LABEL });
+      showMessage(`Contenedor devuelto a ${origin === 'main' ? 'la ventana principal' : origin}; sesión intacta.`, false);
+      await getCurrentWindow().close();
+    } catch (error) {
+      returningSolo = false;
+      showMessage(String(error), true);
+    }
+    return;
+  }
+  try {
+    const label = await invoke<string>('open_container_window', {
+      windowLabel: WINDOW_LABEL, label: tab.label,
+    });
+    showMessage(`${displayName(tab)} en ventana independiente (${label}); misma sesión, muévela a otra pantalla.`, false);
+  } catch (error) {
+    showMessage(String(error), true);
+  }
+  await refreshLayout(true);
 }
 
 /** Dibuja los encabezados alineados con las celdas que Rust posiciona. */
@@ -431,8 +483,6 @@ function renderHeaders(): void {
     row1.className = 'tab-row';
     const row2 = document.createElement('div');
     row2.className = 'tab-row tab-nav-row';
-    const row3 = document.createElement('div');
-    row3.className = 'tab-row tab-inner-row';
     const handle = document.createElement('span');
     handle.className = 'drag-handle';
     handle.textContent = '⠿';
@@ -479,9 +529,83 @@ function renderHeaders(): void {
     title.className = 'tab-title';
     const account = accountOf(tab);
     title.textContent = `${tab.suspended ? '⏸ ' : ''}${displayName(tab)}${account && account !== displayName(tab) ? ` · ${account}` : ''}${groupById(tab.group_id) ? ` · ${groupById(tab.group_id)?.name}` : ''}${tab.tag ? ` · ${tab.tag}` : ''}`;
-    title.title = `${displayName(tab)}${account ? ` (${account})` : ''} — ${tab.url}`;
+    title.title = `${displayName(tab)}${account ? ` (${account})` : ''} — ${tab.url} · Doble clic para renombrar`;
     title.setAttribute('aria-label', title.title);
+    // v0.7.0 renombrar contenedor: doble clic en el nombre lo vuelve
+    // editable (Enter/guarda al salir, Esc cancela, vacío = cuenta).
+    // El nombre manual persiste y la detección automática no lo pisa.
+    title.addEventListener('dblclick', () => {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'tab-rename-input';
+      input.value = tab.name?.trim() || displayName(tab);
+      input.maxLength = 120;
+      input.title = 'Nombre del contenedor: Enter guarda, Esc cancela, vacío vuelve a la cuenta';
+      input.setAttribute('aria-label', input.title);
+      title.replaceWith(input);
+      input.focus();
+      input.select();
+      let done = false;
+      const finish = (save: boolean): void => {
+        if (done) return;
+        done = true;
+        const next = input.value.trim();
+        input.replaceWith(title);
+        if (save && next !== (tab.name?.trim() ?? '')) {
+          void tabAction('set_tab_meta',
+            { label: tab.label, name: next, tag: tab.tag ?? '', color: tab.color ?? '' },
+            next ? `Contenedor renombrado: ${next}.` : 'Nombre borrado; se muestra la cuenta.');
+        }
+      };
+      input.addEventListener('click', (event) => event.stopPropagation());
+      input.addEventListener('keydown', (event) => {
+        event.stopPropagation();
+        if (event.key === 'Enter') finish(true);
+        else if (event.key === 'Escape') finish(false);
+      });
+      input.addEventListener('blur', () => finish(true));
+    });
     row1.appendChild(title);
+
+    // v0.7.0: chips de tabs internas + botón + tab junto al nombre,
+    // arriba, antes del zoom −. Header de solo 2 filas: fila 1
+    // número+nombre+chips++tab+ventana+zoom, fila 2 navegación/URL.
+    const chipsTop = document.createElement('span');
+    chipsTop.className = 'inner-chips-top';
+    chipsTop.setAttribute('aria-label', 'Tabs internas, misma sesión');
+    innerList(tab).forEach((inner, idx) => {
+      const chip = document.createElement('span');
+      chip.className = `inner-chip${inner.id === activeInnerId(tab) ? ' active' : ''}`;
+      const pick = headerButton(String(idx + 1), `Tab ${idx + 1}: ${inner.url}`, () =>
+        void tabAction('select_inner_tab', { label: tab.label, id: inner.id },
+          `Contenedor ${posOf(tab)}: tab ${idx + 1}.`));
+      pick.className = 'inner-chip-pick';
+      chip.appendChild(pick);
+      if (inner.id !== 0) {
+        const close = headerButton('✕', `Cerrar tab ${idx + 1} (la sesión se guarda)`, () =>
+          void tabAction('close_inner_tab', { label: tab.label, id: inner.id },
+            `Tab ${idx + 1} cerrada.`));
+        close.className = 'inner-chip-close';
+        chip.appendChild(close);
+      }
+      chipsTop.appendChild(chip);
+    });
+    row1.appendChild(chipsTop);
+    const addInner = headerButton('+ tab', 'Nueva tab en este contenedor (misma sesión)', () =>
+      void tabAction('open_inner_tab', { label: tab.label, url: layout?.default_url ?? null },
+        `Nueva tab en contenedor ${posOf(tab)} (misma sesión).`));
+    addInner.className = 'inner-chip-add tab-add-top';
+    row1.appendChild(addInner);
+    const isSolo = WINDOW_LABEL.startsWith('solo-');
+    const soloBtn = headerButton(
+      isSolo ? '↩' : '🪟',
+      isSolo
+        ? 'Devolver este contenedor a su ventana de origen (misma sesión)'
+        : 'Sacar este contenedor a una ventana independiente (misma sesión)',
+      () => void toggleContainerWindow(tab),
+    );
+    soloBtn.className = 'tab-btn tab-solo-btn';
+    row1.appendChild(soloBtn);
 
     row1.appendChild(
       headerButton('−', 'Alejar (zoom -)', () =>
@@ -618,66 +742,12 @@ function renderHeaders(): void {
       const kids = [...row2.children];
       row2.replaceChildren(...[4,5,6,7,8,9,10,0,1,2,3].map((i) => kids[i]));
     }
-    // Fila 3 (v0.6.19): tabs internas, misma sesión. Chip = tab,
-    // ✕ cierra la extra, + abre otra (link por defecto).
-    innerList(tab).forEach((inner, idx) => {
-      const chip = document.createElement('span');
-      chip.className = `inner-chip${inner.id === activeInnerId(tab) ? ' active' : ''}`;
-      const pick = headerButton(String(idx + 1), `Tab ${idx + 1}: ${inner.url}`, () =>
-        void tabAction('select_inner_tab', { label: tab.label, id: inner.id },
-          `Contenedor ${posOf(tab)}: tab ${idx + 1}.`));
-      pick.className = 'inner-chip-pick';
-      chip.appendChild(pick);
-      if (inner.id !== 0) {
-        const close = headerButton('✕', `Cerrar tab ${idx + 1} (la sesión se guarda)`, () =>
-          void tabAction('close_inner_tab', { label: tab.label, id: inner.id },
-            `Tab ${idx + 1} cerrada.`));
-        close.className = 'inner-chip-close';
-        chip.appendChild(close);
-      }
-      row3.appendChild(chip);
-    });
-    const addInner = headerButton('+ tab', 'Nueva tab en este contenedor (misma sesión)', () =>
-      void tabAction('open_inner_tab', { label: tab.label, url: layout?.default_url ?? null },
-        `Nueva tab en contenedor ${posOf(tab)} (misma sesión).`));
-    addInner.className = 'inner-chip-add';
-    row3.appendChild(addInner);
-    row1.setAttribute('aria-label', 'Contenedor: número, identidad y vista');
+    row1.setAttribute('aria-label', 'Contenedor: número, nombre, tabs internas y vista');
     row2.setAttribute('aria-label', 'Contenedor: navegación, URL y sesión');
-    row3.setAttribute('aria-label', 'Contenedor: tabs internas, misma sesión');
-    header.append(row1, row2, row3);
+    header.append(row1, row2);
 
-    // Barra de scroll individual de esta celda (v0.6.0): franja
-    // derecha reservada en Rust; arrastrar desplaza solo esta página.
-    const cellBar = document.createElement('div');
-    cellBar.className = 'cell-scrollbar';
-    cellBar.title = `Scroll de la pestaña ${tab.slot} (arrastra)`;
-    let lastY: number | null = null;
-    let pendingDelta = 0;
-    let deltaQueued = false;
-    cellBar.addEventListener('pointerdown', (event) => {
-      lastY = event.clientY;
-      cellBar.setPointerCapture(event.pointerId);
-    });
-    cellBar.addEventListener('pointermove', (event) => {
-      if (lastY === null) return;
-      pendingDelta += event.clientY - lastY;
-      lastY = event.clientY;
-      // Suavidad (v0.6.4): un invoke por frame, no por evento.
-      if (!deltaQueued) {
-        deltaQueued = true;
-        requestAnimationFrame(() => {
-          deltaQueued = false;
-          const delta = pendingDelta;
-          pendingDelta = 0;
-          if (delta !== 0) void invoke('scroll_tab', { label: activeLabel(tab), deltaY: delta }).catch(() => undefined);
-        });
-      }
-    });
-    cellBar.addEventListener('pointerup', () => { lastY = null; });
-    frag.appendChild(cellBar);
     frag.appendChild(header);
-    cellCache.set(tab.label, { frame, header, cellBar });
+    cellCache.set(tab.label, { frame, header });
   });
   headersEl.replaceChildren(frag);
   positionHeaders();
@@ -736,14 +806,6 @@ function positionHeaders(): void {
       cell.header.style.width = `${Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0))}px`;
       cell.header.style.height = `${hh - GAP / 2}px`;
     }
-    const barTop = Math.max(rect.y + hh, 0);
-    const barBottom = Math.min(rect.y + rect.h - GAP / 2, height);
-    cell.cellBar.style.display = visible && barBottom > barTop + 12 ? '' : 'none';
-    if (visible) {
-      cell.cellBar.style.left = `${Math.min(rect.x + rect.w - GAP / 2 - CELL_SCROLL_W, width - CELL_SCROLL_W)}px`;
-      cell.cellBar.style.top = `${barTop}px`;
-      cell.cellBar.style.height = `${Math.max(0, barBottom - barTop)}px`;
-    }
   });
 }
 
@@ -758,7 +820,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     scrollY = layout.scroll_y ?? 0;
     positionHeaders();
   }
-  if (layout && presetEl.value !== layout.preset) presetEl.value = layout.preset;
+  if (layout) syncPresetControls(layout.preset);
   // v0.6.21: estado colapsado/expandido persistido por ventana.
   if (!IS_PANEL && !toolkitSyncing && layout
     && typeof layout.toolkit_collapsed === 'boolean'
@@ -779,7 +841,8 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.search_preview_labels ?? []).join(',')}|${(layout.groups ?? []).map((g) => `${g.id}:${g.name}:${g.color}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}`).join(',')}`
     : '';
   const editingUrl = document.activeElement?.classList.contains('tab-url')
-    || document.activeElement?.classList.contains('tab-pos');
+    || document.activeElement?.classList.contains('tab-pos')
+    || document.activeElement?.classList.contains('tab-rename-input');
   if (!editingUrl && (force || sig !== lastLayoutSig)) {
     lastLayoutSig = sig;
     renderHeaders();
@@ -837,13 +900,50 @@ urlInput.addEventListener('keydown', (event) => {
   }
 });
 
-presetEl.addEventListener('change', () => {
+const customSizeEl = document.getElementById('custom-size') as HTMLElement | null;
+const customWEl = document.getElementById('custom-w') as HTMLInputElement | null;
+const customHEl = document.getElementById('custom-h') as HTMLInputElement | null;
+function syncPresetControls(preset: string): void {
+  const custom = parseCustomPreset(preset);
+  if (customSizeEl) customSizeEl.hidden = !(custom || presetEl.value === 'custom');
+  if (custom) {
+    if (presetEl.value !== 'custom') presetEl.value = 'custom';
+    if (customWEl && document.activeElement !== customWEl) customWEl.value = String(custom.w);
+    if (customHEl && document.activeElement !== customHEl) customHEl.value = String(custom.h);
+  } else if (presetEl.value !== preset && presetEl.value !== 'custom') {
+    presetEl.value = preset;
+  }
+}
+function applyPreset(preset: string, label: string): void {
   scrollY = 0;
-  void invoke('set_preset', { windowLabel: WINDOW_LABEL, preset: presetEl.value })
-    .then(() => showMessage(`Tamaño de celda: ${presetEl.selectedOptions[0]?.textContent ?? presetEl.value}.`, false))
+  void invoke('set_preset', { windowLabel: WINDOW_LABEL, preset })
+    .then(() => showMessage(`Tamaño de celda: ${label}.`, false))
     .catch((error: unknown) => showMessage(String(error), true))
-    .finally(() => void refreshLayout());
+    .finally(() => void refreshLayout(true));
+}
+function applyCustomSize(): void {
+  const w = Math.round(Number(customWEl?.value));
+  const h = Math.round(Number(customHEl?.value));
+  if (!(w >= 160 && w <= 3840 && h >= 120 && h <= 2160)) {
+    showMessage('Custom: ancho 160–3840 y alto 120–2160.', true);
+    return;
+  }
+  applyPreset(`custom:${w}x${h}`, `Custom ${w}×${h}`);
+}
+presetEl.addEventListener('change', () => {
+  if (presetEl.value === 'custom') {
+    if (customSizeEl) customSizeEl.hidden = false;
+    applyCustomSize();
+    return;
+  }
+  if (customSizeEl) customSizeEl.hidden = true;
+  applyPreset(presetEl.value, presetEl.selectedOptions[0]?.textContent ?? presetEl.value);
 });
+document.getElementById('custom-apply')?.addEventListener('click', applyCustomSize);
+[customWEl, customHEl].forEach((el) => el?.addEventListener('keydown', (event) => {
+  event.stopPropagation();
+  if (event.key === 'Enter') applyCustomSize();
+}));
 // v0.6.21: scroll por filas local (toolkit pegado en esta ventana).
 function scrollGrid(rows: number): void {
   applyScroll(scrollY + rows * (rowHeight() || gridAreaEl.clientHeight * 0.8));
@@ -956,7 +1056,23 @@ document.getElementById('group-confirm')?.addEventListener('click', async () => 
 });
 if (!IS_PANEL && WINDOW_LABEL !== 'main') {
   const h1 = document.querySelector('.brand h1');
-  if (h1) h1.textContent = `Muse Hub · ${WINDOW_LABEL.replace('grupo-', 'Grupo ')}`;
+  if (h1) h1.textContent = `Muse Hub · ${WINDOW_LABEL.replace('grupo-', 'Grupo ').replace('solo-', 'Contenedor ')}`;
+}
+// v0.7.0: cerrar la ventana independiente devuelve el contenedor a
+// su origen (no queda varado invisible); si no cabe, no se cierra.
+if (!IS_PANEL && WINDOW_LABEL.startsWith('solo-')) {
+  void getCurrentWindow().onCloseRequested(async (event) => {
+    if (returningSolo || !(layout?.tabs?.length)) return;
+    event.preventDefault();
+    returningSolo = true;
+    try {
+      await invoke('return_container_window', { windowLabel: WINDOW_LABEL });
+      await getCurrentWindow().destroy();
+    } catch (error) {
+      returningSolo = false;
+      showMessage(`No se pudo devolver el contenedor: ${String(error)}`, true);
+    }
+  });
 }
 let resizeQueued = false;
 window.addEventListener('resize', () => {
@@ -1966,7 +2082,7 @@ function renderGroupChips(): void {
           ? `Muse Hub · ${layout.window_title}`
           : WINDOW_LABEL === 'main'
             ? 'Muse Hub'
-            : `Muse Hub · ${WINDOW_LABEL.replace('grupo-', 'Grupo ')}`;
+            : `Muse Hub · ${WINDOW_LABEL.replace('grupo-', 'Grupo ').replace('solo-', 'Contenedor ')}`;
     }
     const subtitle = document.querySelector('.subtitle');
     if (subtitle) {

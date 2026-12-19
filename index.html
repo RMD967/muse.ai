@@ -45,8 +45,15 @@
           <option value="16:9">1920×1080</option>
           <option value="9:16">1080×1920</option>
           <option value="1:1">Cuadrado</option>
+          <option value="custom">Custom…</option>
         </select>
       </label>
+      <span id="custom-size" class="custom-size" hidden>
+        <input id="custom-w" type="number" min="160" max="3840" step="10" value="640" aria-label="Ancho custom del contenedor" />
+        ×
+        <input id="custom-h" type="number" min="120" max="2160" step="10" value="360" aria-label="Alto custom del contenedor" />
+        <button id="custom-apply" type="button">Aplicar</button>
+      </span>
 
       <div class="scroll-buttons">
         <button id="scroll-up" title="Subir la cuadrícula" aria-label="Subir la cuadrícula">▲</button>
