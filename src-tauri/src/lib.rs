@@ -627,13 +627,13 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
 /// 25-50 WKWebView de golpe al restaurar o con +20 congela/crashea
 /// AppKit. Cada tanda va al hilo principal con una pausa corta.
 fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) {
-    for (i, chunk) in tabs.chunks(5).enumerate() {
+    for (i, chunk) in tabs.chunks(3).enumerate() {
         let handle = app.clone();
         let label = window_label.to_string();
         let chunk: Vec<TabInfo> = chunk.to_vec();
         std::thread::spawn(move || {
             if i > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(150 * i as u64));
+                std::thread::sleep(std::time::Duration::from_millis(300 * i as u64));
             }
             let h = handle.clone();
             let _ = handle.run_on_main_thread(move || {
@@ -960,7 +960,7 @@ async fn get_layout(app: AppHandle, state: State<'_, Mutex<AppState>>, window_la
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let sync_urls = force_url_sync.unwrap_or(false)
-        || now.saturating_sub(LAST_URL_SYNC.load(Ordering::Relaxed)) >= 15;
+        || now.saturating_sub(LAST_URL_SYNC.load(Ordering::Relaxed)) >= 60;
     if sync_urls {
         LAST_URL_SYNC.store(now, Ordering::Relaxed);
     }
@@ -1245,6 +1245,19 @@ fn parse_eval_string(raw: &str) -> String {
 /// Enviar a todas / seleccionadas (v0.6.6). Solo pestañas muse.ai de
 /// ESTA ventana; `labels` vacío/None = todas. Reporta enviadas y
 /// saltadas con motivo por pestaña.
+static BROADCAST_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BROADCAST_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+async fn broadcast_cancel() -> Result<(), String> {
+    BROADCAST_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// Broadcast gota a gota (v0.6.7, pedido Damian tras crash): UNA
+/// pestaña cada ~1-2 s, nunca eval simultáneos en 25-50 webviews.
+/// Corre en hilo propio, emite progreso y se puede cancelar. Si una
+/// pestaña falla, sigue con las demás.
 #[tauri::command]
 async fn broadcast_message(
     app: AppHandle,
@@ -1254,12 +1267,12 @@ async fn broadcast_message(
     labels: Option<Vec<String>>,
 ) -> Result<BroadcastResult, String> {
     let message = message.trim().to_string();
-    if message.is_empty() {
-        return Err("Escribe el mensaje primero.".into());
+    if message.is_empty() { return Err("Escribe el mensaje primero.".into()); }
+    if message.chars().count() > 4000 { return Err("Mensaje demasiado largo (máx. 4000 caracteres).".into()); }
+    if BROADCAST_RUNNING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return Err("Ya hay un envío en curso; cancélalo o espera a que termine.".into());
     }
-    if message.chars().count() > 4000 {
-        return Err("Mensaje demasiado largo (máx. 4000 caracteres).".into());
-    }
+    BROADCAST_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
     let tabs: Vec<TabInfo> = with_window(&state, &window_label, |win| win.tabs.clone())?;
     let selected: Vec<TabInfo> = match &labels {
         Some(list) if !list.is_empty() => tabs.into_iter().filter(|t| list.contains(&t.label)).collect(),
@@ -1267,100 +1280,86 @@ async fn broadcast_message(
     };
     let total = selected.len();
     if total == 0 {
+        BROADCAST_RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
         return Err("No hay pestañas seleccionadas.".into());
     }
     use std::sync::atomic::{AtomicU64, Ordering};
     static BROADCAST_SEQ: AtomicU64 = AtomicU64::new(1);
-    let broadcast_id = format!(
-        "b{}-{}",
+    let broadcast_id = format!("b{}-{}",
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0),
-        BROADCAST_SEQ.fetch_add(1, Ordering::Relaxed)
-    );
-    let target_slots: Vec<(u64, String)> = selected.iter().map(|t| (t.slot, t.label.clone())).collect();
+        BROADCAST_SEQ.fetch_add(1, Ordering::Relaxed));
     let js = broadcast_js(&message, &broadcast_id);
-    let (tx, rx) = std::sync::mpsc::channel::<(u64, String)>();
-    let skipped = on_main(&app, move |app| {
-        let mut skipped: Vec<String> = Vec::new();
-        for tab in &selected {
-            if tab.suspended {
-                skipped.push(format!("Pestaña {}: suspendida", tab.slot));
-                continue;
-            }
-            let Some(wv) = app.get_webview(&tab.label) else {
-                skipped.push(format!("Pestaña {}: no existe", tab.slot));
-                continue;
-            };
-            match wv.url() {
-                Ok(url) if is_muse_url(&url) => {}
-                Ok(url) => {
-                    skipped.push(format!("Pestaña {}: no es muse.ai ({})", tab.slot, url.host_str().unwrap_or("")));
-                    continue;
-                }
-                Err(_) => {
-                    skipped.push(format!("Pestaña {}: URL desconocida", tab.slot));
-                    continue;
-                }
-            }
-            let sender = tx.clone();
-            let slot = tab.slot;
-            if wv.eval_with_callback(js.clone(), move |raw| {
-                let _ = sender.send((slot, parse_eval_string(&raw)));
-            }).is_err() {
-                skipped.push(format!("Pestaña {}: no se pudo inyectar", tab.slot));
+    let check_js = broadcast_check_js(&broadcast_id);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let mut sent = 0usize;
+        let mut details: Vec<String> = Vec::new();
+        let mut cancelled = false;
+        for (i, tab) in selected.iter().enumerate() {
+            if BROADCAST_CANCEL.load(Ordering::Relaxed) { cancelled = true; break; }
+            let detail = drip_one(&handle, tab, &js, &check_js);
+            if detail.contains(": ok:") { sent += 1; }
+            details.push(detail.clone());
+            let _ = handle.emit_to(&window_label, "broadcast-progress", serde_json::json!({
+                "done": i + 1, "total": total, "sent": sent,
+                "detail": detail, "finished": false, "cancelled": false,
+            }));
+            // Gota a gota: pausa entre pestañas, revisando cancelación.
+            for _ in 0..12 {
+                if BROADCAST_CANCEL.load(Ordering::Relaxed) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
         }
-        skipped
-    })?;
-    let expected = total - skipped.len();
-    let mut details = skipped;
-    let mut sent = 0usize;
-    // Segunda pasada (v0.6.7): esperar a que el JS intente enviar y
-    // verificar estado real por pestaña, no solo "encolado".
-    std::thread::sleep(std::time::Duration::from_millis(1600));
-    let check_js = broadcast_check_js(&broadcast_id);
-    let (tx2, rx2) = std::sync::mpsc::channel::<(u64, String)>();
-    let pending_slots = target_slots;
-    let _ = on_main(&app, move |app| {
-        for (slot, label) in &pending_slots {
-            if let Some(wv) = app.get_webview(label) {
-                let sender = tx2.clone();
-                let slot = *slot;
-                let _ = wv.eval_with_callback(check_js.clone(), move |raw| {
-                    let _ = sender.send((slot, parse_eval_string(&raw)));
-                });
-            }
+        BROADCAST_RUNNING.store(false, Ordering::Relaxed);
+        let _ = handle.emit_to(&window_label, "broadcast-progress", serde_json::json!({
+            "done": details.len(), "total": total, "sent": sent,
+            "detail": if cancelled { "cancelado".to_string() } else { "terminado".to_string() },
+            "details": details, "finished": true, "cancelled": cancelled,
+        }));
+    });
+    Ok(BroadcastResult { total, sent: 0, skipped: total, details: vec!["iniciado".into()] })
+}
+
+fn drip_one(app: &AppHandle, tab: &TabInfo, js: &str, check_js: &str) -> String {
+    if tab.suspended { return format!("Pestaña {}: skip:suspendida", tab.slot); }
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let label = tab.label.clone();
+    let js = js.to_string();
+    let injected = on_main(app, move |app| {
+        let Some(wv) = app.get_webview(&label) else { return "error:no-existe".to_string() };
+        match wv.url() {
+            Ok(url) if is_muse_url(&url) => {}
+            Ok(url) => return format!("skip:no-muse-{}", url.host_str().unwrap_or("")),
+            Err(_) => return "error:url-desconocida".to_string(),
+        }
+        match wv.eval_with_callback(js, move |raw| { let _ = tx.send(parse_eval_string(&raw)); }) {
+            Ok(()) => "injected".to_string(),
+            Err(_) => "error:no-se-pudo-inyectar".to_string(),
         }
     });
-    let mut verified: std::collections::HashMap<u64, String> = std::collections::HashMap::new();
-    let vdeadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while verified.len() < expected {
-        let Some(remaining) = vdeadline.checked_duration_since(std::time::Instant::now()) else { break };
-        match rx2.recv_timeout(remaining) {
-            Ok((slot, result)) => { verified.insert(slot, result); }
-            Err(_) => break,
+    match injected {
+        Ok(s) if s == "injected" => {}
+        Ok(s) => return format!("Pestaña {}: {s}", tab.slot),
+        Err(e) => return format!("Pestaña {}: error:{e}", tab.slot),
+    }
+    let first = rx.recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap_or_else(|_| "error:timeout-inyeccion".to_string());
+    if !first.starts_with("pending") {
+        return format!("Pestaña {}: {first}", tab.slot);
+    }
+    // Esperar a que el JS intente enviar (botón/Enter + verificación).
+    std::thread::sleep(std::time::Duration::from_millis(1400));
+    let (tx2, rx2) = std::sync::mpsc::channel::<String>();
+    let label = tab.label.clone();
+    let check_js = check_js.to_string();
+    let _ = on_main(app, move |app| {
+        if let Some(wv) = app.get_webview(&label) {
+            let _ = wv.eval_with_callback(check_js, move |raw| { let _ = tx2.send(parse_eval_string(&raw)); });
         }
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    let mut received = 0usize;
-    while received < expected {
-        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else { break };
-        match rx.recv_timeout(remaining) {
-            Ok((slot, result)) => {
-                received += 1;
-                let final_result = verified.get(&slot).cloned().unwrap_or(result);
-                if final_result.starts_with("ok:") {
-                    sent += 1;
-                }
-                details.push(format!("Pestaña {slot}: {final_result}"));
-            }
-            Err(_) => break,
-        }
-    }
-    if received < expected {
-        details.push(format!("Sin respuesta de {} pestaña(s) (timeout).", expected - received));
-    }
-    details.sort();
-    Ok(BroadcastResult { total, sent, skipped: total - sent, details })
+    });
+    let result = rx2.recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap_or_else(|_| "error:timeout-verificacion".to_string());
+    format!("Pestaña {}: {result}", tab.slot)
 }
 
 #[derive(Serialize)]
@@ -1860,6 +1859,7 @@ pub fn run() {
             navigate_tab,
             set_tabs_visible,
             broadcast_message,
+            broadcast_cancel,
             check_tabs_status,
             reload_all,
             open_url_all,

@@ -555,7 +555,7 @@ window.addEventListener('resize', () => {
   });
 });
 void refreshLayout();
-window.setInterval(() => void refreshLayout(), 4000);
+window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 15000);
 
 /** Actualizador (v0.4.0): revisa GitHub Releases al arrancar. Si el
  * endpoint/llave todavía son placeholders, falla en silencio. */
@@ -640,6 +640,7 @@ const searchTabEl = document.getElementById('search-tab') as HTMLInputElement;
 const toolsDialog = document.getElementById('tools-dialog') as HTMLElement;
 const listPanelEl = document.getElementById('list-panel') as HTMLElement;
 let sending = false;
+let pendingBroadcastText = '';
 let listMode = false;
 
 function loadJson<T>(key: string, fallback: T): T {
@@ -693,23 +694,46 @@ async function sendBroadcast(labels: string[] | null): Promise<void> {
       message: text,
       labels,
     });
-    const summary = `Broadcast: ${result.sent}/${result.total} recibieron, ${result.skipped} saltadas.`;
-    const fails = result.details.filter((d) => !d.includes(': ok:'));
-    showMessage(fails.length ? `${summary} ${fails.slice(0, 3).join(' | ')}` : summary, result.sent === 0);
-    const history = loadJson<HistoryItem[]>('musehub-history', []);
-    history.unshift({ text, at: Date.now(), result: `${summary} ${result.details.join(' | ')}` });
-    saveJson('musehub-history', history.slice(0, 50));
-    if (result.sent > 0) broadcastTextEl.value = '';
-    renderToolsLists();
+    // Gota a gota: esto solo confirma inicio; progreso y resultado
+    // final llegan por evento broadcast-progress.
+    showMessage(`Enviando gota a gota a ${result.total} pestaña(s), una cada ~2 s…`, false);
+    (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden = false;
+    pendingBroadcastText = text;
   } catch (error) {
     showMessage(String(error), true);
-  } finally {
     sending = false;
     broadcastAllEl.disabled = false;
   }
 }
 
 broadcastAllEl.addEventListener('click', () => void sendBroadcast(null));
+document.getElementById('broadcast-cancel')?.addEventListener('click', () => {
+  void invoke('broadcast_cancel').catch(() => undefined);
+  showMessage('Cancelando envío…', false);
+});
+void listen<{ done: number; total: number; sent: number; detail: string; details?: string[]; finished: boolean; cancelled: boolean }>(
+  'broadcast-progress',
+  (event) => {
+    const p = event.payload;
+    if (!p.finished) {
+      showMessage(`Enviando ${p.done}/${p.total} · ${p.sent} ok · ${p.detail}`, false);
+      return;
+    }
+    sending = false;
+    broadcastAllEl.disabled = false;
+    (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden = true;
+    const summary = p.cancelled
+      ? `Broadcast cancelado: ${p.sent}/${p.total} recibieron antes de cancelar.`
+      : `Broadcast: ${p.sent}/${p.total} recibieron.`;
+    const fails = (p.details ?? []).filter((d) => !d.includes(': ok:'));
+    showMessage(fails.length ? `${summary} ${fails.slice(0, 3).join(' | ')}` : summary, p.sent === 0);
+    const history = loadJson<HistoryItem[]>('musehub-history', []);
+    history.unshift({ text: pendingBroadcastText, at: Date.now(), result: `${summary} ${(p.details ?? []).join(' | ')}` });
+    saveJson('musehub-history', history.slice(0, 50));
+    if (p.sent > 0) broadcastTextEl.value = '';
+    renderToolsLists();
+  },
+);
 broadcastTextEl.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') void sendBroadcast(null);
 });
@@ -994,7 +1018,8 @@ async function refreshStatus(showPanel: boolean): Promise<void> {
   }
 }
 document.getElementById('tools-status')?.addEventListener('click', () => void refreshStatus(true));
-window.setInterval(() => void refreshStatus(false), 60000);
+// v0.6.7 (50 pestañas): sin polling automático de estado (serían 50 eval);
+// el panel de estado es manual desde Herramientas.
 
 async function toolsAction(command: string, args: Record<string, unknown>, confirmText: string | null, done: (n: number) => string): Promise<void> {
   if (confirmText && !window.confirm(confirmText)) return;
