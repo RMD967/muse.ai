@@ -225,3 +225,15 @@ exige el entitlement restringido de Apple
 + provisioning profile + firma Developer ID). Preparación y pasos en
 [PASSKEYS.md](PASSKEYS.md); en Herramientas hay una sonda para verificar el
 estado en vivo. Workaround: "Try another way" o el perfil compartido.
+
+## Control fácil para Muse (v0.6.14)
+
+- **Lista completa** (botón Lista o Cmd/Ctrl+L): todos los bots de la ventana
+  con pfp o iniciales, slot, nombre, cuenta, etiqueta, estado y URL. Búsqueda
+  en vivo por nombre/cuenta/etiqueta/URL, filtro por estado, orden por
+  slot/nombre/estado, scroll nativo con Inicio/Final y flechas ↑/↓ + Enter.
+- **Identidad**: Herramientas → Panel de estado o Lista → Actualizar
+  nombres/pfp detecta cuenta y foto de perfil de cada pestaña y los guarda
+  en el estado local, sin pisar nombres manuales.
+- **API local opcional**: apagada por defecto; ver `CONTROL_API.md`.
+  Solo `127.0.0.1` + token, lectura/escritura con interruptores separados.

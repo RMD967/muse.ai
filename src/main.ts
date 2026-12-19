@@ -26,6 +26,8 @@ interface TabInfo {
   zoom: number;
   url: string;
   name?: string;
+  account?: string;
+  avatar_url?: string;
   tag?: string;
   color?: string;
   muted?: boolean;
@@ -62,6 +64,8 @@ interface TabStatus {
   busy: boolean;
   expired: boolean;
   email: string;
+  account: string;
+  avatar_url: string;
   suspended: boolean;
   muted: boolean;
   detail: string;
@@ -115,6 +119,51 @@ const restoreGridEl = document.getElementById('restore-grid') as HTMLButtonEleme
 function showMessage(text: string, isError: boolean): void {
   messageEl.textContent = text;
   messageEl.classList.toggle('error', isError);
+}
+
+function displayName(tab: TabInfo): string {
+  return tab.name?.trim() || tab.account?.trim() || `Pestaña ${tab.slot}`;
+}
+function accountOf(tab: TabInfo): string {
+  return tab.account?.trim() || (tab.name?.includes('@') ? tab.name.trim() : '');
+}
+function tabSearchText(tab: TabInfo): string {
+  return `${tab.slot} ${tab.label} ${tab.name ?? ''} ${tab.account ?? ''} ${tab.tag ?? ''} ${tab.url}`.toLowerCase();
+}
+function tabMatches(tab: TabInfo): boolean {
+  return !searchQuery || tabSearchText(tab).includes(searchQuery);
+}
+function initials(tab: TabInfo): string {
+  const base = displayName(tab).replace(/@.*$/, '').replace(/[^a-zA-Z0-9 ]/g, ' ').trim();
+  const parts = base.split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] ?? 'M') + (parts[1]?.[0] ?? '')).toUpperCase();
+}
+function avatarEl(tab: TabInfo, className = 'bot-avatar'): HTMLElement {
+  const wrap = document.createElement('span');
+  wrap.className = className;
+  wrap.setAttribute('aria-hidden', 'true');
+  if (tab.color) wrap.style.borderColor = tab.color;
+  const fallback = document.createElement('span');
+  fallback.textContent = initials(tab);
+  wrap.appendChild(fallback);
+  if (tab.avatar_url?.startsWith('https://')) {
+    const img = document.createElement('img');
+    img.src = tab.avatar_url;
+    img.alt = '';
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    img.addEventListener('error', () => img.remove());
+    wrap.appendChild(img);
+  }
+  return wrap;
+}
+function updateSearchCount(): void {
+  const el = document.getElementById('search-count');
+  if (!el) return;
+  const tabs = layout?.tabs ?? [];
+  el.textContent = searchQuery
+    ? `${tabs.filter(tabMatches).length}/${tabs.length}`
+    : `${tabs.length} bots`;
 }
 
 function gridDims(n: number): [number, number] {
@@ -175,6 +224,7 @@ function headerButton(
   button.className = 'tab-btn';
   button.textContent = text;
   button.title = title;
+  button.setAttribute('aria-label', title);
   button.addEventListener('click', onClick);
   return button;
 }
@@ -217,7 +267,7 @@ function renderHeaders(): void {
     // Borde recortado al área visible (v0.6.5): antes el marco se
     // salía por arriba y tapaba la barra de control al hacer scroll.
     const frame = document.createElement('div');
-    const matches = !searchQuery || `${tab.slot} ${tab.name ?? ''} ${tab.tag ?? ''} ${tab.url}`.toLowerCase().includes(searchQuery);
+    const matches = tabMatches(tab);
     frame.className = `tab-frame${isFocused ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
     if (tab.color) frame.style.borderColor = tab.color;
     frag.appendChild(frame);
@@ -229,10 +279,13 @@ function renderHeaders(): void {
     row1.className = 'tab-row';
     const row2 = document.createElement('div');
     row2.className = 'tab-row tab-nav-row';
+    row1.appendChild(avatarEl(tab, 'bot-avatar bot-avatar-small'));
     const title = document.createElement('span');
     title.className = 'tab-title';
-    title.textContent = `${tab.suspended ? '⏸ ' : ''}${tab.name || `Pestaña ${tab.slot}`}${tab.tag ? ` · ${tab.tag}` : ''}`;
-    title.title = tab.url;
+    const account = accountOf(tab);
+    title.textContent = `${tab.suspended ? '⏸ ' : ''}${tab.slot}. ${displayName(tab)}${account && account !== displayName(tab) ? ` · ${account}` : ''}${tab.tag ? ` · ${tab.tag}` : ''}`;
+    title.title = `${displayName(tab)}${account ? ` (${account})` : ''} — ${tab.url}`;
+    title.setAttribute('aria-label', title.title);
     row1.appendChild(title);
 
     row1.appendChild(
@@ -430,7 +483,7 @@ function positionHeaders(): void {
     const rect = { ...base, y: base.y - offset };
     const visible = rect.y + rect.h > 0 && rect.y < height;
     const hh = headerHeightFor(rect.h);
-    const matches = !searchQuery || `${tab.slot} ${tab.name ?? ''} ${tab.tag ?? ''} ${tab.url}`.toLowerCase().includes(searchQuery);
+    const matches = tabMatches(tab);
     cell.frame.className = `tab-frame${i === focusedIdx ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
     cell.frame.style.display = visible ? '' : 'none';
     if (visible) {
@@ -473,13 +526,15 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.tabs.map((t) => `${t.label}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.tag ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}`).join(',')}`
+    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.tabs.map((t) => `${t.label}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}`).join(',')}`
     : '';
   const editingUrl = document.activeElement?.classList.contains('tab-url');
   if (!editingUrl && (force || sig !== lastLayoutSig)) {
     lastLayoutSig = sig;
     renderHeaders();
+    if (listMode) renderListPanel();
   }
+  updateSearchCount();
 }
 
 async function open(count: number): Promise<void> {
@@ -600,7 +655,7 @@ document.getElementById('open-group')?.addEventListener('click', async () => {
     check.value = tab.label;
     check.className = 'group-tab-check';
     const text = document.createElement('span');
-    text.textContent = `Pestaña ${tab.slot} — ${tab.url || ''}`;
+    text.textContent = `${tab.slot}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''} — ${tab.url || ''}`;
     text.title = tab.url || '';
     row.append(check, text);
     groupListEl.appendChild(row);
@@ -695,7 +750,7 @@ void listen<{ url: string }>('external-link', async (event) => {
   for (const tab of layout?.tabs ?? []) {
     const option = document.createElement('option');
     option.value = tab.label;
-    option.textContent = `Pestaña ${tab.slot}`;
+    option.textContent = `${tab.slot}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''}`;
     linkTabSelect.appendChild(option);
   }
   await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
@@ -875,52 +930,156 @@ restoreGridEl.addEventListener('click', () => void restoreGrid());
 searchTabEl.addEventListener('input', () => {
   searchQuery = searchTabEl.value.trim().toLowerCase();
   positionHeaders();
+  updateSearchCount();
+  if (listMode) renderListPanel();
 });
 searchTabEl.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter') return;
-  const tab = (layout?.tabs ?? []).find((t) =>
-    `${t.slot} ${t.name ?? ''} ${t.tag ?? ''} ${t.url}`.toLowerCase().includes(searchQuery));
+  const tab = (layout?.tabs ?? []).find(tabMatches);
   if (tab) void tabAction('set_focus', { label: tab.label }, `Pestaña ${tab.slot} enfocada; Esc o Restaurar cuadrícula para salir.`);
 });
 
-/** Vista lista compacta. */
+/** Lista completa accesible (v0.6.14): todos los bots de la ventana
+ * con pfp/iniciales, nombre, cuenta, estado y URL; búsqueda global,
+ * filtro por estado, orden, scroll nativo y navegación con flechas.
+ * Pensada para que Computer Use/accesibilidad lea 25/50 sin adivinar. */
+const statusByLabel = new Map<string, TabStatus>();
+let listSort = 'slot';
+let listStatusFilter = '';
+
+function statusOf(tab: TabInfo): { key: string; text: string } {
+  const st = statusByLabel.get(tab.label);
+  if (tab.suspended || st?.suspended) return { key: 'suspended', text: '⏸ Suspendido' };
+  if (st?.busy) return { key: 'busy', text: '⏳ Trabajando' };
+  if (st?.expired) return { key: 'expired', text: '⚠️ Sesión por revisar' };
+  if (st) return { key: 'free', text: st.composer ? 'Libre · composer listo' : 'Libre' };
+  return { key: 'unknown', text: 'Estado sin revisar' };
+}
+
 function renderListPanel(): void {
-  listPanelEl.replaceChildren();
-  for (const tab of layout?.tabs ?? []) {
-    const row = document.createElement('div');
-    row.className = 'list-row';
-    if (tab.color) row.style.borderColor = tab.color;
-    const grow = document.createElement('span');
-    grow.className = 'grow';
-    grow.textContent = `${tab.suspended ? '⏸ ' : ''}${tab.name || `Pestaña ${tab.slot}`}${tab.tag ? ` · ${tab.tag}` : ''} — ${tab.url}`;
-    grow.title = tab.url;
-    row.appendChild(grow);
+  const itemsEl = document.getElementById('list-items');
+  const countEl2 = document.getElementById('list-count');
+  const titleEl = document.getElementById('list-title');
+  const emptyListEl = document.getElementById('list-empty');
+  if (!itemsEl || !countEl2 || !titleEl) return;
+  const all = layout?.tabs ?? [];
+  let tabs = all.filter(tabMatches).filter((tab) => {
+    if (!listStatusFilter) return true;
+    return statusOf(tab).key === listStatusFilter;
+  });
+  tabs = [...tabs].sort((a, b) => {
+    if (listSort === 'name') return displayName(a).localeCompare(displayName(b)) || a.slot - b.slot;
+    if (listSort === 'status') return statusOf(a).key.localeCompare(statusOf(b).key) || a.slot - b.slot;
+    return a.slot - b.slot;
+  });
+  titleEl.textContent = `Bots · ${all.length}/50`;
+  countEl2.textContent = searchQuery || listStatusFilter
+    ? `${tabs.length} de ${all.length} bots coinciden.`
+    : `${all.length} bots en esta ventana. Flechas ↑/↓ para moverte, Enter en Enfocar.`;
+  if (emptyListEl) emptyListEl.hidden = tabs.length > 0;
+  const frag = document.createDocumentFragment();
+  for (const tab of tabs) {
+    const status = statusOf(tab);
+    const account = accountOf(tab);
+    const li = document.createElement('li');
+    li.className = 'list-row';
+    li.dataset.label = tab.label;
+    if (tab.color) li.style.borderColor = tab.color;
+    li.appendChild(avatarEl(tab));
+    const main = document.createElement('div');
+    main.className = 'list-main';
+    const name = document.createElement('strong');
+    name.textContent = `${tab.slot}. ${displayName(tab)}`;
+    const meta = document.createElement('span');
+    meta.className = 'list-meta';
+    meta.textContent = [
+      account || 'cuenta sin detectar',
+      tab.tag || '',
+      status.text,
+      tab.muted ? '🔇 silenciado' : '',
+    ].filter(Boolean).join(' · ');
+    const url = document.createElement('span');
+    url.className = 'list-url';
+    url.textContent = tab.url;
+    url.title = tab.url;
+    main.append(name, meta, url);
+    li.appendChild(main);
+    const actions = document.createElement('div');
+    actions.className = 'list-actions';
     const mk = (text: string, title: string, fn: () => void) => {
       const b = document.createElement('button');
+      b.type = 'button';
       b.textContent = text;
       b.title = title;
+      b.setAttribute('aria-label', title);
       b.addEventListener('click', fn);
-      row.appendChild(b);
+      actions.appendChild(b);
+      return b;
     };
-    mk('Enfocar', 'Modo enfoque', () => void tabAction('set_focus', { label: tab.label }, `Pestaña ${tab.slot} enfocada; Esc para salir.`).then(() => toggleList(false)));
-    mk(tab.suspended ? '▶' : '⏸', 'Suspender/reanudar', () => void tabAction('suspend_tab', { label: tab.label, suspend: !tab.suspended }, 'Listo.').then(renderListPanel));
-    mk(tab.muted ? '🔊' : '🔇', 'Silenciar', () => void tabAction('set_tab_muted', { label: tab.label, muted: !tab.muted }, 'Listo.').then(renderListPanel));
-    mk('⧉', 'Duplicar en otra cuenta (perfil nuevo)', () => void tabAction('duplicate_tab', { label: tab.label }, 'Pestaña duplicada con perfil nuevo.').then(renderListPanel));
-    mk('✕', 'Cerrar', () => void tabAction('close_tab', { label: tab.label }, 'Pestaña cerrada.').then(renderListPanel));
-    listPanelEl.appendChild(row);
+    const who = `${displayName(tab)}${account ? ` (${account})` : ''}`;
+    mk('Enfocar', `Enfocar bot ${tab.slot}: ${who}`, () =>
+      void tabAction('set_focus', { label: tab.label }, `Bot ${tab.slot} enfocado; Esc para salir.`).then(() => toggleList(false)));
+    mk(tab.suspended ? 'Reanudar' : 'Suspender', `${tab.suspended ? 'Reanudar' : 'Suspender'} bot ${tab.slot}: ${who}`,
+      () => void tabAction('suspend_tab', { label: tab.label, suspend: !tab.suspended }, 'Listo.').then(renderListPanel));
+    mk(tab.muted ? 'Sonido' : 'Silenciar', `${tab.muted ? 'Quitar silencio a' : 'Silenciar'} bot ${tab.slot}: ${who}`,
+      () => void tabAction('set_tab_muted', { label: tab.label, muted: !tab.muted }, 'Listo.').then(renderListPanel));
+    mk('Duplicar', `Duplicar bot ${tab.slot} con perfil nuevo: ${who}`,
+      () => void tabAction('duplicate_tab', { label: tab.label }, 'Pestaña duplicada con perfil nuevo.').then(renderListPanel));
+    mk('Cerrar', `Cerrar bot ${tab.slot}: ${who}`,
+      () => void tabAction('close_tab', { label: tab.label }, 'Pestaña cerrada.').then(renderListPanel));
+    li.appendChild(actions);
+    frag.appendChild(li);
   }
+  itemsEl.replaceChildren(frag);
+  updateSearchCount();
 }
 async function toggleList(next?: boolean): Promise<void> {
   listMode = next ?? !listMode;
   listPanelEl.hidden = !listMode;
+  document.getElementById('toggle-list')?.setAttribute('aria-expanded', String(listMode));
   if (listMode) {
     await refreshLayout(true, true);
     renderListPanel();
+    listPanelEl.focus();
   }
   await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: !listMode }).catch(() => undefined);
   if (!listMode) await refreshLayout(true);
 }
 document.getElementById('toggle-list')?.addEventListener('click', () => void toggleList());
+document.getElementById('list-close')?.addEventListener('click', () => void toggleList(false));
+document.getElementById('list-sort')?.addEventListener('change', (event) => {
+  listSort = (event.target as HTMLSelectElement).value;
+  renderListPanel();
+});
+document.getElementById('list-status-filter')?.addEventListener('change', (event) => {
+  listStatusFilter = (event.target as HTMLSelectElement).value;
+  renderListPanel();
+});
+document.getElementById('list-top')?.addEventListener('click', () => listPanelEl.scrollTo({ top: 0, behavior: 'smooth' }));
+document.getElementById('list-bottom')?.addEventListener('click', () =>
+  listPanelEl.scrollTo({ top: listPanelEl.scrollHeight, behavior: 'smooth' }));
+document.getElementById('list-refresh-identities')?.addEventListener('click', () => {
+  showMessage('Actualizando nombres, cuentas, pfp y estado…', false);
+  void refreshStatus(false).then(() => {
+    renderListPanel();
+    showMessage('Identidades actualizadas.', false);
+  });
+});
+listPanelEl.addEventListener('keydown', (event) => {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp'].includes(event.key)) return;
+  const buttons = [...listPanelEl.querySelectorAll<HTMLButtonElement>('.list-actions button:first-child')];
+  if (!buttons.length) return;
+  event.preventDefault();
+  const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  const next = event.key === 'Home' ? 0
+    : event.key === 'End' ? buttons.length - 1
+    : event.key === 'PageDown' ? Math.min(buttons.length - 1, (current < 0 ? 0 : current) + 5)
+    : event.key === 'PageUp' ? Math.max(0, (current < 0 ? 0 : current) - 5)
+    : event.key === 'ArrowDown' ? Math.min(buttons.length - 1, current + 1)
+    : Math.max(0, current - 1);
+  buttons[next]?.focus();
+  buttons[next]?.scrollIntoView({ block: 'nearest' });
+});
 
 /** Herramientas. */
 const COLORS: [string, string][] = [
@@ -944,6 +1103,13 @@ function renderToolsTabs(): void {
     check.checked = checked.has(tab.label);
     const label = document.createElement('span');
     label.textContent = `${tab.slot}.`;
+    const identity = document.createElement('span');
+    identity.className = 'tool-identity';
+    identity.append(avatarEl(tab, 'bot-avatar bot-avatar-small'));
+    const identityText = document.createElement('span');
+    identityText.textContent = accountOf(tab) || 'sin cuenta';
+    identityText.title = identityText.textContent;
+    identity.appendChild(identityText);
     const name = document.createElement('input');
     name.type = 'text';
     name.placeholder = 'Nombre/correo';
@@ -966,7 +1132,7 @@ function renderToolsTabs(): void {
       void tabAction('set_tab_meta', { label: tab.label, name: name.value, tag: tag.value, color: color.value },
         `Pestaña ${tab.slot} actualizada.`).then(() => { renderToolsTabs(); renderTagFilter(); });
     });
-    row.append(check, label, name, tag, color, save);
+    row.append(check, label, identity, name, tag, color, save);
     list.appendChild(row);
   }
 }
@@ -1114,6 +1280,72 @@ document.getElementById('probe-passkeys')?.addEventListener('click', () => {
     .then((msg) => { if (box) box.textContent = msg; })
     .catch((e: unknown) => { if (box) box.textContent = String(e); });
 });
+interface ControlApiInfo {
+  enabled: boolean;
+  write_enabled: boolean;
+  running: boolean;
+  base_url: string;
+  token_path: string;
+}
+async function renderControlApi(): Promise<void> {
+  const box = document.getElementById('control-api-panel');
+  if (!box) return;
+  let info: ControlApiInfo;
+  try {
+    info = await invoke<ControlApiInfo>('get_control_api');
+  } catch (e) {
+    box.textContent = `API local no disponible: ${String(e)}`;
+    return;
+  }
+  const status = document.createElement('div');
+  status.textContent = info.enabled
+    ? `Activa en ${info.base_url} · lectura con token · escritura ${info.write_enabled ? 'ACTIVA' : 'apagada'} · token en ${info.token_path}`
+    : 'Apagada. Al activarla escucha solo en 127.0.0.1 y crea un token local.';
+  const row = document.createElement('div');
+  row.className = 'tools-row';
+  const enabled = document.createElement('label');
+  const enabledCheck = document.createElement('input');
+  enabledCheck.type = 'checkbox';
+  enabledCheck.checked = info.enabled;
+  enabledCheck.setAttribute('aria-label', 'Activar API local de control');
+  enabled.append(enabledCheck, document.createTextNode(' Activar API local'));
+  const write = document.createElement('label');
+  const writeCheck = document.createElement('input');
+  writeCheck.type = 'checkbox';
+  writeCheck.checked = info.write_enabled;
+  writeCheck.disabled = !info.enabled;
+  writeCheck.setAttribute('aria-label', 'Permitir escritura por API local');
+  write.append(writeCheck, document.createTextNode(' Permitir escritura'));
+  const apply = async () => {
+    try {
+      await invoke('set_control_api', {
+        enabled: enabledCheck.checked,
+        writeEnabled: enabledCheck.checked && writeCheck.checked,
+      });
+      showMessage(enabledCheck.checked
+        ? `API local activa en ${info.base_url}; escritura ${writeCheck.checked ? 'activa' : 'apagada'}.`
+        : 'API local apagada.', false);
+    } catch (e) {
+      showMessage(String(e), true);
+    }
+    await renderControlApi();
+  };
+  enabledCheck.addEventListener('change', () => void apply());
+  writeCheck.addEventListener('change', () => void apply());
+  const rotate = document.createElement('button');
+  rotate.type = 'button';
+  rotate.textContent = 'Rotar token';
+  rotate.addEventListener('click', () => {
+    void invoke('rotate_control_api_token')
+      .then(() => showMessage('Token de API local rotado; el anterior ya no sirve.', false))
+      .catch((e: unknown) => showMessage(String(e), true))
+      .finally(() => void renderControlApi());
+  });
+  row.append(enabled, write, rotate);
+  const endpoints = document.createElement('div');
+  endpoints.textContent = 'GET /health · GET /v1/windows · GET /v1/tabs?q= · GET /v1/tabs/{slot} · POST focus/navigate/scroll/broadcast (solo escritura)';
+  box.replaceChildren(status, row, endpoints);
+}
 async function openTools(): Promise<void> {
   await refreshLayout(true, true);
   renderToolsTabs();
@@ -1121,6 +1353,7 @@ async function openTools(): Promise<void> {
   renderTemplates();
   renderToolsLists();
   await renderSharedProfiles();
+  await renderControlApi();
   await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
   toolsDialog.hidden = false;
 }
@@ -1182,6 +1415,7 @@ const busyBefore = new Map<string, boolean>();
 async function refreshStatus(showPanel: boolean): Promise<void> {
   try {
     const statuses = await invoke<TabStatus[]>('check_tabs_status', { windowLabel: WINDOW_LABEL });
+    for (const st of statuses) statusByLabel.set(st.label, st);
     for (const st of statuses) {
       if (busyBefore.get(st.label) && !st.busy && !st.suspended) {
         showMessage(`✅ ${st.name || `Pestaña ${st.slot}`} terminó.`, false);
@@ -1200,7 +1434,7 @@ async function refreshStatus(showPanel: boolean): Promise<void> {
       for (const st of statuses) {
         const row = document.createElement('tr');
         const state = st.suspended ? '⏸ suspendida' : st.busy ? '⏳ trabajando' : st.expired ? '⚠️ caducada?' : 'libre';
-        const cells = [String(st.slot), st.name || st.email || st.host || '-', state,
+        const cells = [String(st.slot), st.name || st.account || st.email || st.host || '-', state,
           st.composer ? 'sí' : 'no', st.expired ? 'revisar login' : st.is_muse ? 'muse.ai' : st.host];
         for (const cell of cells) {
           const td = document.createElement('td');
@@ -1249,7 +1483,7 @@ document.getElementById('tools-export')?.addEventListener('click', async () => {
   await refreshLayout(true, true);
   const data = {
     app: 'muse-hub', version: 1, exportedAt: new Date().toISOString(),
-    tabs: (layout?.tabs ?? []).map((t) => ({ slot: t.slot, name: t.name ?? '', tag: t.tag ?? '', color: t.color ?? '', url: t.url, zoom: t.zoom })),
+    tabs: (layout?.tabs ?? []).map((t) => ({ slot: t.slot, name: t.name ?? '', account: t.account ?? '', avatar_url: t.avatar_url ?? '', tag: t.tag ?? '', color: t.color ?? '', url: t.url, zoom: t.zoom })),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
