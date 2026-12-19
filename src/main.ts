@@ -776,7 +776,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.search_preview_labels ?? []).join(',')}|${(layout.groups ?? []).map((g) => `${g.id}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}`).join(',')}`
+    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.search_preview_labels ?? []).join(',')}|${(layout.groups ?? []).map((g) => `${g.id}:${g.name}:${g.color}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}`).join(',')}`
     : '';
   const editingUrl = document.activeElement?.classList.contains('tab-url')
     || document.activeElement?.classList.contains('tab-pos');
@@ -1924,52 +1924,33 @@ async function openPanel(kind: 'tools' | 'groups' | 'list'): Promise<void> {
   }
 }
 
+/** v0.6.22: grupos/Todos en DROPDOWN (antes chips + botones ↗ que
+ * llenaban la barra). Primer dropdown = grupo activo (Todos n /
+ * Grupo n aquí); segundo = abrir la ventana separada de un grupo.
+ * No se reconstruyen las opciones si no cambiaron, para no cerrar
+ * el dropdown mientras Damian lo tiene abierto. */
+let groupSelectSig = '';
 function renderGroupChips(): void {
-  const box = document.getElementById('group-chips');
-  if (!box) return;
   const activeId = layout?.active_group_id ?? '';
   const tabs = layout?.tabs ?? [];
-  const mkChip = (id: string, name: string, color: string, count: number) => {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = `group-chip${activeId === id ? ' active' : ''}`;
-    chip.style.borderColor = color;
-    if (activeId === id) chip.style.background = color;
-    chip.textContent = `${name} ${count}`;
-    chip.title = id
-      ? `Activar toolbar de ${name}: filtra y envía solo a ese grupo (clic otra vez = todos)`
-      : 'Toolbar de todos los bots';
-    chip.setAttribute('aria-pressed', String(activeId === id));
-    chip.setAttribute('aria-label', chip.title);
-    chip.addEventListener('click', () => void setActiveGroup(activeId === id ? '' : id));
-    return chip;
-  };
-  box.replaceChildren(
-    mkChip('', 'Todos', '#a259ff', tabs.length),
-    ...groups().map((g) => mkChip(g.id, g.name, g.color, g.here)),
-  );
-  const winBox = document.getElementById('group-window-buttons');
-  if (winBox) {
-    winBox.replaceChildren(...groups().map((g) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'group-window-btn';
-      b.style.borderColor = g.color;
-      b.textContent = `↗ ${g.name}`;
-      b.title = `Abrir la ventana separada de ${g.name} (sus bots, sesión intacta)`;
-      b.setAttribute('aria-label', b.title);
-      b.addEventListener('click', () => {
-        void invoke<string>('open_bot_group', { groupId: g.id })
-          .then(async (label) => {
-            // Cada grupo: su ventana separada, con su toolkit
-            // pegado expandible/colapsable en esa ventana.
-            showMessage(`Ventana de ${g.name} abierta (${label}); perfiles intactos.`, false);
-          })
-          .catch((e: unknown) => showMessage(String(e), true))
-          .finally(() => void refreshLayout(true));
-      });
-      return b;
-    }));
+  const sel = document.getElementById('group-select') as HTMLSelectElement | null;
+  const winSel = document.getElementById('group-window-select') as HTMLSelectElement | null;
+  const sig = `${activeId}|${tabs.length}|${groups().map((g) => `${g.id}:${g.name}:${g.here}`).join(',')}`;
+  if (sel && winSel && sig !== groupSelectSig) {
+    groupSelectSig = sig;
+    sel.replaceChildren(
+      new Option(`Todos (${tabs.length})`, ''),
+      ...groups().map((g) => new Option(`${g.name} (${g.here})`, g.id)),
+    );
+    sel.value = groups().some((g) => g.id === activeId) ? activeId : '';
+    sel.title = 'Grupo activo: filtra la lista/búsqueda y el envío va solo a ese grupo';
+    winSel.replaceChildren(
+      new Option('↗ Ventana de grupo…', ''),
+      ...groups().map((g) => new Option(`↗ ${g.name}`, g.id)),
+    );
+    winSel.value = '';
+    winSel.title = 'Abrir la ventana separada de un grupo (sus bots, sesión intacta)';
+    winSel.disabled = groups().length === 0;
   }
   const active = activeGroup();
   broadcastAllEl.textContent = active ? `Enviar a ${active.name}` : 'Enviar a todas';
@@ -1996,6 +1977,23 @@ function renderGroupChips(): void {
   }
 }
 
+document.getElementById('group-select')?.addEventListener('change', (event) => {
+  void setActiveGroup((event.target as HTMLSelectElement).value);
+});
+document.getElementById('group-window-select')?.addEventListener('change', (event) => {
+  const select = event.target as HTMLSelectElement;
+  const groupId = select.value;
+  select.value = '';
+  if (!groupId) return;
+  const g = groupById(groupId);
+  void invoke<string>('open_bot_group', { groupId })
+    .then((label) => {
+      showMessage(`Ventana de ${g?.name ?? groupId} abierta (${label}); perfiles intactos.`, false);
+    })
+    .catch((e: unknown) => showMessage(String(e), true))
+    .finally(() => void refreshLayout(true));
+});
+
 async function setActiveGroup(groupId: string): Promise<void> {
   try {
     await invoke('set_active_group', { windowLabel: WINDOW_LABEL, groupId });
@@ -2021,12 +2019,82 @@ function renderGroupsPanel(): void {
   const assign = document.getElementById('group-assign-list');
   if (!list || !assign) return;
   const activeId = layout?.active_group_id ?? '';
-  list.replaceChildren(...groups().map((g) => {
+  const GROUP_COLORS: [string, string][] = [
+    ['#A259FF', 'Morado'], ['#ffd166', 'Amarillo'], ['#2ec4b6', 'Verde'],
+    ['#ef476f', 'Rosa'], ['#4cc9f0', 'Azul'], ['#f78c6b', 'Naranja'],
+  ];
+  list.replaceChildren(...groups().map((g, groupIndex) => {
     const row = document.createElement('div');
     row.className = `bot-group-row${activeId === g.id ? ' active' : ''}`;
     row.style.borderColor = g.color;
-    const name = document.createElement('strong');
-    name.textContent = g.name;
+    // v0.6.22: renombrar/recolorear cualquier grupo (también los de
+    // fábrica); se guarda en state.json y queda al reabrir.
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.className = 'group-name-input';
+    name.value = g.name;
+    name.maxLength = 40;
+    name.setAttribute('aria-label', `Nombre del grupo ${g.name}`);
+    const color = document.createElement('select');
+    color.className = 'group-color-select';
+    color.setAttribute('aria-label', `Color del grupo ${g.name}`);
+    for (const [value, label] of GROUP_COLORS) color.appendChild(new Option(label, value));
+    if (!GROUP_COLORS.some(([value]) => value.toLowerCase() === g.color.toLowerCase())) {
+      color.appendChild(new Option('Actual', g.color));
+    }
+    color.value = GROUP_COLORS.find(([value]) => value.toLowerCase() === g.color.toLowerCase())?.[0] ?? g.color;
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.textContent = 'Guardar';
+    save.title = 'Guardar nombre/color de este grupo (persiste al reabrir)';
+    const doSave = () => {
+      void invoke<string>('update_bot_group', { groupId: g.id, name: name.value, color: color.value })
+        .then(async (savedName) => {
+          showMessage(`Grupo guardado como "${savedName}". Queda así al reabrir.`, false);
+          await refreshLayout(true);
+          renderGroupsPanel();
+        })
+        .catch((e: unknown) => showMessage(String(e), true));
+    };
+    save.addEventListener('click', doSave);
+    name.addEventListener('keydown', (event) => { if (event.key === 'Enter') doSave(); });
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.textContent = '↑';
+    up.disabled = groupIndex === 0;
+    up.title = 'Subir este grupo en el dropdown';
+    up.setAttribute('aria-label', `Subir el grupo ${g.name}`);
+    up.addEventListener('click', () => {
+      void invoke('move_bot_group', { groupId: g.id, direction: -1 })
+        .then(async () => { await refreshLayout(true); renderGroupsPanel(); })
+        .catch((e: unknown) => showMessage(String(e), true));
+    });
+    const down = document.createElement('button');
+    down.type = 'button';
+    down.textContent = '↓';
+    down.disabled = groupIndex === groups().length - 1;
+    down.title = 'Bajar este grupo en el dropdown';
+    down.setAttribute('aria-label', `Bajar el grupo ${g.name}`);
+    down.addEventListener('click', () => {
+      void invoke('move_bot_group', { groupId: g.id, direction: 1 })
+        .then(async () => { await refreshLayout(true); renderGroupsPanel(); })
+        .catch((e: unknown) => showMessage(String(e), true));
+    });
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'danger';
+    del.textContent = 'Borrar';
+    del.title = 'Borrar este grupo para siempre (sus bots quedan sin grupo, sesión intacta)';
+    del.addEventListener('click', () => {
+      if (!window.confirm(`¿Borrar el grupo "${g.name}"? Sus ${g.total} bot(s) quedan sin grupo (no se pierde ninguna sesión) y no reaparece al reabrir.`)) return;
+      void invoke<number>('delete_bot_group', { groupId: g.id })
+        .then(async (unassigned) => {
+          showMessage(`Grupo "${g.name}" borrado; ${unassigned} bot(s) sin grupo.`, false);
+          await refreshLayout(true);
+          renderGroupsPanel();
+        })
+        .catch((e: unknown) => showMessage(String(e), true));
+    });
     const meta = document.createElement('span');
     meta.textContent = `${g.here} aquí · ${g.total} total${g.window_label ? ' · ventana abierta' : ''}${activeId === g.id ? ' · toolbar activa' : ''}`;
     const activate = document.createElement('button');
@@ -2056,7 +2124,7 @@ function renderGroupsPanel(): void {
       if (!labels.length) { showMessage(`${g.name} no tiene bots en esta ventana; abre su ventana o asigna bots.`, true); return; }
       void sendBroadcast(labels, text);
     });
-    row.append(name, meta, activate, openWin, send);
+    row.append(name, color, save, up, down, meta, activate, openWin, send, del);
     return row;
   }));
   assign.replaceChildren(...(layout?.tabs ?? []).map((tab) => {

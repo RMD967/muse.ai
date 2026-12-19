@@ -350,7 +350,9 @@ fn default_shared_profiles() -> Vec<SharedProfile> {
 }
 
 /// Grupo persistente de bots (v0.6.15): Tonakayo, Rona, Radios FBL y
-/// MellowD de fábrica + personalizados. Vive en state.json (no en
+/// MellowD solo como semilla inicial (v0.6.22: Damian puede
+/// renombrarlos, recolorearlos, reordenarlos o borrarlos y eso se
+/// respeta al reabrir; nunca se vuelven a imponer). Vive en state.json (no en
 /// localStorage): sobrevive reinicios y actualizaciones. Cada bot
 /// guarda su group_id; abrir el grupo mueve sus bots a una ventana
 /// con ese nombre conservando profile_index/profile_slot (sesión).
@@ -546,28 +548,15 @@ fn sanitize_state(mut state: AppState) -> AppState {
         win.focused_label = None;
         win.scroll_y = 0.0;
     }
-    // Grupos persistentes (v0.6.15): los 4 de fábrica siempre existen
-    // (conservando nombre/color guardados), personalizados se quedan,
-    // ids duplicados/vacíos fuera. Bots con group_id desconocido se
-    // limpian; sin grupo se auto-asignan por marca inequívoca.
+    // Grupos persistentes (v0.6.15, configurables v0.6.22): se
+    // respeta EXACTAMENTE lo guardado en state.json. Los 4 de
+    // fábrica solo siembran una instalación nueva o un estado viejo
+    // sin el campo `groups` (serde default); si Damian renombra o
+    // borra uno (incluso todos), al reabrir no reaparece. Solo se
+    // limpian ids duplicados/vacíos y nombres/colores inválidos.
     {
         let saved = std::mem::take(&mut state.groups);
         let mut groups: Vec<BotGroup> = Vec::new();
-        for def in default_bot_groups() {
-            let mut g = saved
-                .iter()
-                .find(|p| p.id == def.id)
-                .cloned()
-                .unwrap_or(def);
-            g.name = g.name.trim().chars().take(40).collect();
-            if g.name.is_empty() {
-                g.name = g.id.clone();
-            }
-            if !g.color.starts_with('#') || g.color.len() > 9 {
-                g.color = "#A259FF".into();
-            }
-            groups.push(g);
-        }
         for mut g in saved {
             g.id =
                 g.id.trim()
@@ -601,7 +590,12 @@ fn sanitize_state(mut state: AppState) -> AppState {
                 tab.group_id.clear();
             }
             if tab.group_id.is_empty() {
-                tab.group_id = infer_group_id(tab).to_string();
+                // Solo auto-asignar si ese grupo sigue existiendo:
+                // un grupo borrado por Damian no resucita por inferencia.
+                let inferred = infer_group_id(tab);
+                if valid_groups.contains(inferred) {
+                    tab.group_id = inferred.to_string();
+                }
             }
         }
     }
@@ -3580,6 +3574,112 @@ async fn create_bot_group(
     Ok(id)
 }
 
+/// Renombrar/recolorear un grupo (v0.6.22): el id no cambia, así
+/// bots asignados, ventana del grupo y sesiones quedan intactos.
+/// El título guardado de su ventana sigue el nombre nuevo.
+#[tauri::command]
+async fn update_bot_group(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    group_id: String,
+    name: String,
+    color: String,
+) -> Result<String, String> {
+    let name: String = name.trim().chars().take(40).collect();
+    if name.is_empty() {
+        return Err("Escribe el nombre del grupo.".into());
+    }
+    {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        if guard
+            .groups
+            .iter()
+            .any(|g| g.id != group_id && g.name.eq_ignore_ascii_case(&name))
+        {
+            return Err("Ya existe un grupo con ese nombre.".into());
+        }
+        let group = guard
+            .groups
+            .iter_mut()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Ese grupo no existe.".to_string())?;
+        group.name = name.clone();
+        if color.starts_with('#') && color.len() <= 9 {
+            group.color = color;
+        }
+        for win in guard.windows.iter_mut() {
+            if win.group_id == group_id {
+                win.title = name.clone();
+            }
+        }
+    }
+    persist(&app);
+    Ok(name)
+}
+
+/// Borrar un grupo (v0.6.22), incluidos los de fábrica: sus bots
+/// quedan sin grupo (sesión intacta), ninguna ventana lo deja
+/// activo y su ventana propia sigue abierta pero ya sin grupo.
+/// No reaparece al reabrir: sanitize respeta lo guardado.
+#[tauri::command]
+async fn delete_bot_group(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    group_id: String,
+) -> Result<u32, String> {
+    let unassigned = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let before = guard.groups.len();
+        guard.groups.retain(|g| g.id != group_id);
+        if guard.groups.len() == before {
+            return Err("Ese grupo no existe.".into());
+        }
+        let mut n = 0u32;
+        for win in guard.windows.iter_mut() {
+            if win.group_id == group_id {
+                win.group_id.clear();
+            }
+            if win.active_group_id == group_id {
+                win.active_group_id.clear();
+            }
+            for tab in win.tabs.iter_mut() {
+                if tab.group_id == group_id {
+                    tab.group_id.clear();
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    persist(&app);
+    Ok(unassigned)
+}
+
+/// Reordenar grupos (v0.6.22): direction -1 sube, 1 baja. El orden
+/// guardado es el orden del dropdown y del panel.
+#[tauri::command]
+async fn move_bot_group(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    group_id: String,
+    direction: i32,
+) -> Result<(), String> {
+    {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let idx = guard
+            .groups
+            .iter()
+            .position(|g| g.id == group_id)
+            .ok_or_else(|| "Ese grupo no existe.".to_string())?;
+        let target = idx as i32 + direction.signum();
+        if target >= 0 && (target as usize) < guard.groups.len() {
+            guard.groups.swap(idx, target as usize);
+        }
+    }
+    persist(&app);
+    Ok(())
+}
+
 /// Abrir/enfocar la ventana propia de un grupo (v0.6.15). Si ya
 /// existe, solo la trae al frente. Si no, mueve los bots asignados
 /// desde donde estén conservando su perfil original (sesión intacta)
@@ -4749,6 +4849,9 @@ pub fn run() {
             set_active_group,
             assign_tab_group,
             create_bot_group,
+            update_bot_group,
+            delete_bot_group,
+            move_bot_group,
             open_bot_group,
             open_panel_window,
             set_toolkit_collapsed,
@@ -4852,6 +4955,22 @@ mod tests {
         let clean = sanitize_state(state);
         assert_eq!(clean.windows[0].tabs[0].group_id, "");
         assert_eq!(clean.groups.len(), 4);
+        // v0.6.22: renombrar/borrar grupos de fábrica se respeta;
+        // sanitize no los vuelve a imponer ni re-infiere el borrado.
+        let mut state = AppState::default();
+        state.groups[0].name = "Mi Agencia".into();
+        state.groups.retain(|g| g.id != "mellowd" && g.id != "rona");
+        let mut tab = TabInfo::new(2, "tab-2".into(), "https://muse.ai/".into());
+        tab.account = "musica.mellowd@gmail.com".into();
+        state.windows[0].tabs.push(tab);
+        let clean = sanitize_state(state);
+        let names: Vec<&str> = clean.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, vec!["Mi Agencia", "Radios FBL"]);
+        assert_eq!(clean.windows[0].tabs[0].group_id, "");
+        // Borrar todos también persiste (lista vacía, sin resiembra).
+        let mut state = AppState::default();
+        state.groups.clear();
+        assert!(sanitize_state(state).groups.is_empty());
     }
 
     #[test]

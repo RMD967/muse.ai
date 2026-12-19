@@ -462,7 +462,8 @@ input.tab-pos:focus { border-color: #a259ff; outline: none; }
 
 /* v0.6.18 categorías + flotador + número angosto + toolbar visible */
 .cat-label { flex:0 0 auto; font-size:10px; font-weight:900; letter-spacing:.12em; text-transform:uppercase; color:#c9a4ff; border:1px solid #3a3760; border-radius:999px; padding:3px 7px; background:#191830; }
-.control-bar { border:2px solid #a259ff; border-radius:14px; margin:6px 8px 0; height:calc(var(--control-bar-height) - 6px); box-shadow:0 6px 24px rgba(0,0,0,.45); }
+/* v0.6.22: toolkit SIN borde morado (Damian lo pidió); solo fondo sólido. */
+.control-bar { border:none; border-radius:14px; margin:6px 8px 0; height:calc(var(--control-bar-height) - 6px); box-shadow:0 6px 24px rgba(0,0,0,.45); }
 .grid-area { top:var(--control-bar-height); }
 input.tab-pos { width:26px; min-width:26px; padding:1px 0; font-size:11px; border-radius:5px; -moz-appearance:textfield; appearance:textfield; }
 input.tab-pos::-webkit-outer-spin-button, input.tab-pos::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
@@ -527,3 +528,23 @@ body.toolkit-collapsed .control-bar .message {
 }
 body.toolkit-collapsed .control-bar .status { order: 2; margin-left: auto; }
 .tab-header:not(.compact) .tab-row { display: flex; }
+
+/* v0.6.22: grupos/Todos en dropdown (antes chips que ocupaban toda
+   la barra) + edición de grupos en el panel. */
+select.group-select {
+  flex: 0 1 auto; min-width: 0; max-width: 210px;
+  padding: 9px 8px; border-radius: 10px; border: 1px solid #3a3760;
+  background: #232040; color: #f2f0ff; font-size: 14px; font-weight: 700;
+  cursor: pointer;
+}
+select.group-select:hover { border-color: #57538a; }
+.bot-group-row input.group-name-input {
+  flex: 0 1 180px; min-width: 110px; padding: 8px 10px;
+  border-radius: 8px; border: 1px solid #3a3760; background: #191830;
+  color: #fff; font-size: 15px; font-weight: 800;
+}
+.bot-group-row select.group-color-select {
+  padding: 8px; border-radius: 8px; border: 1px solid #3a3760;
+  background: #232040; color: #fff; font-size: 13px; cursor: pointer;
+}
+.bot-group-row button { padding: 8px 10px; font-size: 13px; }
