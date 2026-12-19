@@ -371,3 +371,14 @@ input.tab-url {
   border: 1px solid #3a3760; background: #191830; color: #d9d4ff;
 }
 input.tab-url:focus { border-color: #a259ff; color: #fff; }
+
+/* v0.6.10: header compacto celdas bajas + listas de modal con scroll visible */
+.tab-header.compact .tab-nav-row { display: none; }
+.tab-header.compact { justify-content: center; }
+.tab-header.compact .tab-title { font-size: 12px; }
+.group-tab-list { max-height: 62vh; min-height: 0; scrollbar-width: thin; scrollbar-color: #A259FF #232040; }
+.group-tab-list::-webkit-scrollbar { width: 10px; }
+.group-tab-list::-webkit-scrollbar-thumb { background: #A259FF; border-radius: 6px; }
+.group-tab-list::-webkit-scrollbar-track { background: #232040; }
+.group-dialog-box, .tools-box { display: flex; flex-direction: column; }
+.tools-box .group-tab-list { max-height: 40vh; }

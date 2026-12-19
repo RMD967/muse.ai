@@ -304,10 +304,11 @@ fn content_height(n: usize, focused: Option<usize>, width: f64, area_height: f64
 /// principal y se juntan ráfagas por ventana.
 fn schedule_relayout(app: &AppHandle, window_label: &str) {
     use std::sync::OnceLock;
-    // label -> dirty: si llega otro scroll/resize mientras uno está en
-    // cola, se marca sucio y se corre OTRA vez al final (v0.6.7). Antes
-    // el coalescido podía perder la última posición y las webviews
-    // quedaban tapando la barra o desalineadas tras soltar el scroll.
+    // v0.6.10: sin sleeps. Antes dormía 16+16ms por ciclo (~30fps con
+    // lag): los headers HTML se movían al instante y las webviews
+    // llegaban tarde = scroll a brincos/desalineado. Ahora corre en el
+    // siguiente turno del hilo principal y coalesce ráfagas; si llega
+    // otro scroll mientras corre, se repite una vez con el último valor.
     static PENDING: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
     let pending = PENDING.get_or_init(|| Mutex::new(HashMap::new()));
     {
@@ -320,17 +321,14 @@ fn schedule_relayout(app: &AppHandle, window_label: &str) {
     }
     let handle = app.clone();
     let label = window_label.to_string();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(16));
-        let h = handle.clone();
-        let l = label.clone();
-        let _ = handle.run_on_main_thread(move || relayout(&h, &l));
-        // Dar tiempo a que el relayout corra antes de revisar dirty.
-        std::thread::sleep(std::time::Duration::from_millis(16));
-        let Ok(mut guard) = pending.lock() else { return };
-        match guard.get(&label) {
-            Some(true) => { guard.insert(label.clone(), false); }
-            _ => { guard.remove(&label); return; }
+    let _ = app.run_on_main_thread(move || {
+        loop {
+            relayout(&handle, &label);
+            let Ok(mut guard) = pending.lock() else { return };
+            match guard.get(&label) {
+                Some(true) => { guard.insert(label.clone(), false); }
+                _ => { guard.remove(&label); return; }
+            }
         }
     });
 }
@@ -429,8 +427,12 @@ fn relayout(app: &AppHandle, window_label: &str) {
         // arriba; si la celda aún no entra por abajo, se oculta (antes
         // el clamp lo pegaba al borde inferior y tapaba otras celdas).
         let header_top = if cell_top < 0.0 { 0.0 } else { cell_top + GAP / 2.0 };
-        // v0.6.7: clamp duro, la webview JAMÁS entra a la barra (150px).
-        let y = (CONTROL_BAR_HEIGHT + header_top + HEADER_HEIGHT).max(CONTROL_BAR_HEIGHT + HEADER_HEIGHT);
+        // v0.6.10: header compacto en celdas bajas (laterales del modo
+        // enfocado ~35px): con 64px fijos los headers se encimaban.
+        // Misma fórmula que headerHeightFor en main.ts.
+        let header_h = if ch >= 110.0 { HEADER_HEIGHT } else { (ch - GAP).max(30.0) };
+        // Clamp duro, la webview JAMÁS entra a la barra (150px).
+        let y = (CONTROL_BAR_HEIGHT + header_top + header_h).max(CONTROL_BAR_HEIGHT + header_h);
         let bottom = (CONTROL_BAR_HEIGHT + cell_bottom - GAP / 2.0)
             .min(height);
         let x = (cx + GAP / 2.0).max(0.0);
@@ -1139,21 +1141,25 @@ async fn set_tabs_visible(app: AppHandle, state: State<'_, Mutex<AppState>>, win
     })?;
     if !visible {
         on_main(&app, move |app| {
-            invalidate_layout_cache(None);
             for label in &labels {
+                invalidate_layout_cache(Some(label));
                 if let Some(wv) = app.get_webview(label) {
                     let _ = wv.hide();
                 }
             }
         })?;
     } else {
-        // v0.6.7: NO show() a todas (las fuera de pantalla reaparecían
-        // en su rect viejo tapando la barra). relayout muestra solo
-        // las visibles, ya recortadas debajo de la barra.
-        invalidate_layout_cache(None);
-    }
-    if visible {
-        schedule_relayout(&app, &window_label);
+        // v0.6.10: relayout SÍNCRONO en hilo principal al cerrar modal.
+        // Antes era diferido con sleep y las celdas quedaban en blanco
+        // (headers sí, webviews ocultas) hasta el siguiente ciclo.
+        // NO show() a todas: relayout muestra solo visibles recortadas.
+        let label = window_label.clone();
+        on_main(&app, move |app| {
+            for l in &labels {
+                invalidate_layout_cache(Some(l));
+            }
+            relayout(&app, &label);
+        })?;
     }
     Ok(())
 }

@@ -102,7 +102,7 @@ function applyScroll(next: number): void {
     scrollQueued = true;
     requestAnimationFrame(() => {
       scrollQueued = false;
-      renderHeaders();
+      positionHeaders();
       void invoke('set_scroll', { windowLabel: WINDOW_LABEL, scrollY }).catch(() => undefined);
     });
   }
@@ -155,6 +155,16 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
   }));
 }
 
+/** v0.6.10: en celdas chicas (enfocado: laterales de ~35px) el header
+ * de 64px se encimaba con el siguiente. Header compacto de una fila
+ * cuando la celda es baja; misma fórmula en lib.rs. */
+function headerHeightFor(cellH: number): number {
+  return cellH >= 110 ? HEADER_HEIGHT : Math.max(30, cellH - GAP);
+}
+
+interface CachedCell { frame: HTMLElement; header: HTMLElement; cellBar: HTMLElement }
+const cellCache = new Map<string, CachedCell>();
+
 function headerButton(
   text: string,
   title: string,
@@ -196,30 +206,10 @@ function renderHeaders(): void {
   // Suavidad (v0.6.4): construir todo fuera del DOM y pegarlo de una
   // vez; con 25-50 pestañas evita cientos de reflows por render.
   const frag = document.createDocumentFragment();
-
-  const width = headersEl.clientWidth;
-  const height = headersEl.clientHeight;
+  cellCache.clear();
   const focusedIdx = tabs.findIndex((t) => t.label === layout?.focused_label);
-  const rects = cellRects(tabs.length, focusedIdx, width, height, layout?.preset ?? 'libre');
-  const contentH = rects.reduce((m, r) => Math.max(m, r.y + r.h), 0);
-  maxScroll = focusedIdx >= 0 ? 0 : Math.max(0, contentH - height);
-  if (scrollY > maxScroll) scrollY = maxScroll;
-  const offset = focusedIdx >= 0 ? 0 : scrollY;
-  // Barra de scroll propia: los webviews nativos tapan el área, así que
-  // el scroll vive en esta franja derecha + botones + rueda en huecos.
-  scrollbarEl.style.display = maxScroll > 0 ? 'block' : 'none';
-  if (maxScroll > 0) {
-    const thumbH = Math.max(40, (height / contentH) * height);
-    thumbEl.style.height = `${thumbH}px`;
-    thumbEl.style.top = `${(scrollY / maxScroll) * (height - thumbH)}px`;
-  }
 
   tabs.forEach((tab, i) => {
-    const base = rects[i];
-    const rect = { ...base, y: base.y - offset };
-    // Encabezado pegado a su celda dentro del scroll: fuera de vista
-    // no se dibuja; al bajar aparece con su celda completa.
-    if (rect.y + rect.h <= 0 || rect.y >= height) return;
     const isFocused = i === focusedIdx;
     // Borde morado de la celda completa (v0.4.0). Va en la capa de
     // control, debajo del webview nativo: el borde queda en el hueco
@@ -230,24 +220,10 @@ function renderHeaders(): void {
     const matches = !searchQuery || `${tab.slot} ${tab.name ?? ''} ${tab.tag ?? ''} ${tab.url}`.toLowerCase().includes(searchQuery);
     frame.className = `tab-frame${isFocused ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
     if (tab.color) frame.style.borderColor = tab.color;
-    const fx = Math.max(rect.x + 1, 0);
-    const fy = Math.max(rect.y + 1, 0);
-    frame.style.left = `${fx}px`;
-    frame.style.top = `${fy}px`;
-    frame.style.width = `${Math.max(0, Math.min(rect.x + rect.w - 1, width) - fx)}px`;
-    frame.style.height = `${Math.max(0, Math.min(rect.y + rect.h - 1, height) - fy)}px`;
     frag.appendChild(frame);
 
-    // Encabezado/toolkit encima de cada pestaña (v0.6.5): pegado solo
-    // si la celda está parcial arriba; si aún no entra por abajo no se
-    // dibuja (antes el clamp lo pegaba abajo y quedaba tapado/encimado).
-    if (rect.y >= height - HEADER_HEIGHT) return;
     const header = document.createElement('div');
     header.className = 'tab-header';
-    header.style.left = `${Math.max(rect.x + GAP / 2, 0)}px`;
-    header.style.top = `${rect.y < 0 ? 0 : rect.y + GAP / 2}px`;
-    header.style.width = `${Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0))}px`;
-    header.style.height = `${HEADER_HEIGHT - GAP / 2}px`;
 
     const row1 = document.createElement('div');
     row1.className = 'tab-row';
@@ -396,11 +372,6 @@ function renderHeaders(): void {
     const cellBar = document.createElement('div');
     cellBar.className = 'cell-scrollbar';
     cellBar.title = `Scroll de la pestaña ${tab.slot} (arrastra)`;
-    const barTop = Math.max(rect.y + HEADER_HEIGHT, 0);
-    const barBottom = Math.min(rect.y + rect.h - GAP / 2, height);
-    cellBar.style.left = `${Math.min(rect.x + rect.w - GAP / 2 - CELL_SCROLL_W, width - CELL_SCROLL_W)}px`;
-    cellBar.style.top = `${barTop}px`;
-    cellBar.style.height = `${Math.max(0, barBottom - barTop)}px`;
     let lastY: number | null = null;
     let pendingDelta = 0;
     let deltaQueued = false;
@@ -425,10 +396,69 @@ function renderHeaders(): void {
     });
     cellBar.addEventListener('pointerup', () => { lastY = null; });
     frag.appendChild(cellBar);
-
     frag.appendChild(header);
+    cellCache.set(tab.label, { frame, header, cellBar });
   });
   headersEl.replaceChildren(frag);
+  positionHeaders();
+}
+
+/** v0.6.10 scroll suave: reposiciona elementos ya construidos sin
+ * reconstruir DOM (antes cada frame de rueda recreaba 25-50 headers
+ * con inputs/botones: brincos y desync con las webviews nativas). */
+function positionHeaders(): void {
+  const tabs = layout?.tabs ?? [];
+  const width = headersEl.clientWidth;
+  const height = headersEl.clientHeight;
+  if (!tabs.length || !width || !height) return;
+  const focusedIdx = tabs.findIndex((t) => t.label === layout?.focused_label);
+  const rects = cellRects(tabs.length, focusedIdx, width, height, layout?.preset ?? 'libre');
+  const contentH = rects.reduce((m, r) => Math.max(m, r.y + r.h), 0);
+  maxScroll = focusedIdx >= 0 ? 0 : Math.max(0, contentH - height);
+  if (scrollY > maxScroll) scrollY = maxScroll;
+  const offset = focusedIdx >= 0 ? 0 : scrollY;
+  scrollbarEl.style.display = maxScroll > 0 ? 'block' : 'none';
+  if (maxScroll > 0) {
+    const thumbH = Math.max(40, (height / contentH) * height);
+    thumbEl.style.height = `${thumbH}px`;
+    thumbEl.style.top = `${(scrollY / maxScroll) * (height - thumbH)}px`;
+  }
+  tabs.forEach((tab, i) => {
+    const cell = cellCache.get(tab.label);
+    if (!cell) return;
+    const base = rects[i];
+    const rect = { ...base, y: base.y - offset };
+    const visible = rect.y + rect.h > 0 && rect.y < height;
+    const hh = headerHeightFor(rect.h);
+    const matches = !searchQuery || `${tab.slot} ${tab.name ?? ''} ${tab.tag ?? ''} ${tab.url}`.toLowerCase().includes(searchQuery);
+    cell.frame.className = `tab-frame${i === focusedIdx ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
+    cell.frame.style.display = visible ? '' : 'none';
+    if (visible) {
+      const fx = Math.max(rect.x + 1, 0);
+      const fy = Math.max(rect.y + 1, 0);
+      cell.frame.style.left = `${fx}px`;
+      cell.frame.style.top = `${fy}px`;
+      cell.frame.style.width = `${Math.max(0, Math.min(rect.x + rect.w - 1, width) - fx)}px`;
+      cell.frame.style.height = `${Math.max(0, Math.min(rect.y + rect.h - 1, height) - fy)}px`;
+    }
+    const showHeader = visible && rect.y < height - hh && rect.y + rect.h > hh * 0.6;
+    cell.header.style.display = showHeader ? '' : 'none';
+    if (showHeader) {
+      cell.header.classList.toggle('compact', hh < HEADER_HEIGHT);
+      cell.header.style.left = `${Math.max(rect.x + GAP / 2, 0)}px`;
+      cell.header.style.top = `${rect.y < 0 ? 0 : rect.y + GAP / 2}px`;
+      cell.header.style.width = `${Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0))}px`;
+      cell.header.style.height = `${hh - GAP / 2}px`;
+    }
+    const barTop = Math.max(rect.y + hh, 0);
+    const barBottom = Math.min(rect.y + rect.h - GAP / 2, height);
+    cell.cellBar.style.display = visible && barBottom > barTop + 12 ? '' : 'none';
+    if (visible) {
+      cell.cellBar.style.left = `${Math.min(rect.x + rect.w - GAP / 2 - CELL_SCROLL_W, width - CELL_SCROLL_W)}px`;
+      cell.cellBar.style.top = `${barTop}px`;
+      cell.cellBar.style.height = `${Math.max(0, barBottom - barTop)}px`;
+    }
+  });
 }
 
 let lastLayoutSig = '';
@@ -555,6 +585,7 @@ document.getElementById('open-group')?.addEventListener('click', async () => {
   await refreshLayout(true, true);
   groupListEl.replaceChildren();
   const tabs = layout?.tabs ?? [];
+  const gc = document.getElementById('group-tab-count'); if (gc) gc.textContent = `${tabs.length} pestaña(s) — desplázate para ver todas`;
   if (tabs.length === 0) {
     const p = document.createElement('p');
     p.className = 'group-empty';
@@ -622,7 +653,7 @@ window.addEventListener('resize', () => {
   resizeQueued = true;
   requestAnimationFrame(() => {
     resizeQueued = false;
-    renderHeaders();
+    positionHeaders();
   });
 });
 void refreshLayout();
@@ -843,7 +874,7 @@ restoreGridEl.addEventListener('click', () => void restoreGrid());
 
 searchTabEl.addEventListener('input', () => {
   searchQuery = searchTabEl.value.trim().toLowerCase();
-  renderHeaders();
+  positionHeaders();
 });
 searchTabEl.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter') return;
@@ -1070,7 +1101,7 @@ document.getElementById('tag-filter')?.addEventListener('change', (event) => {
   const value = (event.target as HTMLSelectElement).value;
   searchTabEl.value = value;
   searchQuery = value.toLowerCase();
-  renderHeaders();
+  positionHeaders();
 });
 
 /** Panel de estado + aviso cuando una Muse termina (ocupada → libre). */
