@@ -74,7 +74,7 @@ const GAP: f64 = 6.0;
 /// Los webviews nativos viven encima del HTML, así que relayout
 /// reserva esta franja y ningún contenedor la tapa. Coincide con
 /// SCROLLBAR_WIDTH en main.ts y #scrollbar en styles.css.
-const SCROLLBAR_WIDTH: f64 = 16.0;
+const SCROLLBAR_WIDTH: f64 = 10.0;
 /// v0.7.1: ancho mínimo de contenedor para que el header de 2 filas
 /// quepa ordenado sin amontonarse ni recortarse; si no caben las
 /// columnas base, menos columnas y scroll por filas. Igual main.ts.
@@ -667,6 +667,34 @@ impl Default for AppState {
     }
 }
 
+/// Geometría AUTORITATIVA de la cuadrícula (v0.8.1): la calcula
+/// Rust con el tamaño real de la ventana y el frontend dibuja los
+/// headers EXACTAMENTE con estos rects. Antes TS y Rust calculaban
+/// por separado y cualquier divergencia de entradas (alto del
+/// toolkit, scroll, resize) desfasaba headers HTML vs webviews
+/// nativos: la fila 2 del header quedaba tapada en casi todos los
+/// contenedores y solo el último se veía bien (capturas Damian
+/// 2026-12-19). Una sola fuente de verdad.
+#[derive(Serialize, Clone)]
+struct CellGeometry {
+    label: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    header_h: f64,
+    focused_side: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct GridGeometry {
+    grid_width: f64,
+    area_height: f64,
+    bar_h: f64,
+    scroll_y: f64,
+    cells: Vec<CellGeometry>,
+}
+
 #[derive(Serialize)]
 struct LayoutInfo {
     tabs: Vec<TabInfo>,
@@ -692,6 +720,8 @@ struct LayoutInfo {
     toolkit_collapsed: bool,
     /// Ajuste v0.7.9: al abrir solo la última ventana (default ON).
     restore_last_window_only: bool,
+    /// v0.8.1: rects exactos por contenedor (ver GridGeometry).
+    geometry: Option<GridGeometry>,
 }
 
 fn state_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -1200,66 +1230,21 @@ fn invalidate_layout_cache(label: Option<&str>) {
     }
 }
 
-fn relayout(app: &AppHandle, window_label: &str) {
-    let Some(window) = app.get_window(window_label) else {
-        return;
-    };
-    let win: WindowState = {
-        let state = app.state::<Mutex<AppState>>();
-        let Ok(guard) = state.lock() else { return };
-        match guard.windows.iter().find(|w| w.label == window_label) {
-            Some(w) => w.clone(),
-            None => return,
-        }
-    };
-    if win.tabs.is_empty() {
-        return;
-    }
-    // v0.7.1: cuadrícula filtrada por el grupo elegido. Los
-    // contenedores fuera del grupo se ocultan (todas sus tabs
-    // internas); al volver a Todos reaparecen con su sesión.
-    let visible = visible_tabs(&win);
-    if visible.len() != win.tabs.len() {
-        for tab in win
-            .tabs
-            .iter()
-            .filter(|t| !visible.iter().any(|v| v.label == t.label))
-        {
-            for (_, inner_label, _) in tab.all_inners() {
-                let was_visible = layout_cache()
-                    .lock()
-                    .map(|c| c.get(&inner_label).map(|v| v.4).unwrap_or(true))
-                    .unwrap_or(true);
-                if was_visible {
-                    if let Some(wv) = app.get_webview(&inner_label) {
-                        let _ = wv.hide();
-                    }
-                    if let Ok(mut cache) = layout_cache().lock() {
-                        cache.insert(inner_label, (0, 0, 0, 0, false));
-                    }
-                }
-            }
-        }
-    }
-    if visible.is_empty() {
-        return;
-    }
-    let (Ok(inner), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
-        return;
-    };
-    let width = inner.width as f64 / scale;
-    let height = inner.height as f64 / scale;
-    // Toolkit pegado (v0.6.21): la cuadrícula vive debajo de la
-    // franja expandida (116) o colapsada (40) de ESTA ventana.
+/// Geometría completa de una ventana (v0.8.1): ÚNICA fuente de
+/// verdad. La usan relayout (webviews nativos) y get_layout
+/// (headers HTML en el frontend), así que header y webview de cada
+/// contenedor salen del MISMO rect, con el mismo scroll encajado,
+/// el mismo alto de toolkit y el mismo ancho útil. Antes cada lado
+/// calculaba por su cuenta y el desfase tapaba la fila 2 del header
+/// en casi todos los contenedores (solo el último se veía bien).
+fn compute_geometry(win: &WindowState, width: f64, height: f64) -> Option<GridGeometry> {
     let bar_h = control_bar_height(win.toolkit_collapsed);
-    // Frames inválidos fuera (fix PR #2): nada de NaN/cero a AppKit.
     if !width.is_finite() || !height.is_finite() || width < 50.0 || height < bar_h + 50.0 {
-        return;
+        return None;
     }
     let area_height = (height - bar_h).max(0.0);
-    // v0.7.1: la cuadrícula vive a la izquierda de la scrollbar
-    // principal; ningún webview nativo entra a esa franja derecha.
     let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
+    let visible = visible_tabs(win);
     let focused = win
         .focused_label
         .as_ref()
@@ -1272,9 +1257,8 @@ fn relayout(app: &AppHandle, window_label: &str) {
         &win.preset,
         win.columns,
     );
-    // v0.7.5: scroll DISCRETO por fila completa, igual que main.ts:
-    // max encajado a fila (techo) y offset siempre múltiplo de fila,
-    // para que ningún header quede tapado por su webview ni a medias.
+    // Scroll DISCRETO por fila completa (v0.7.5), encajado aquí una
+    // sola vez para headers y webviews.
     let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
     let raw_max = (content_height(
         visible.len(),
@@ -1295,10 +1279,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
     } else {
         ((win.scroll_y.clamp(0.0, max_scroll) / row_h).round() * row_h).min(max_scroll)
     };
-
-    // Búsqueda temporal (v0.6.16): coincidencias al frente sin tocar
-    // position; con enfoque manda el enfoque. Al limpiar la búsqueda
-    // el preview queda vacío y todo vuelve a su lugar original.
+    // Búsqueda temporal: coincidencias al frente sin tocar position.
     let ordered: Vec<&TabInfo> = if focused.is_some() || win.search_preview_labels.is_empty() {
         visible.clone()
     } else {
@@ -1315,115 +1296,216 @@ fn relayout(app: &AppHandle, window_label: &str) {
         );
         out
     };
-    for (tab, (cx, cy, cw, ch)) in ordered.into_iter().zip(rects) {
-        // Tabs internas (v0.6.19): solo la activa se posiciona/muestra;
-        // las demás quedan ocultas (siguen vivas, misma sesión).
+    let cells = ordered
+        .into_iter()
+        .zip(rects)
+        .map(|(tab, (x, y, w, h))| {
+            let focused_side =
+                focused.is_some() && win.focused_label.as_deref() != Some(tab.label.as_str());
+            CellGeometry {
+                label: tab.label.clone(),
+                x,
+                y,
+                w,
+                h,
+                header_h: if focused_side {
+                    (h - GAP).max(30.0)
+                } else {
+                    HEADER_HEIGHT
+                },
+                focused_side,
+            }
+        })
+        .collect();
+    Some(GridGeometry {
+        grid_width,
+        area_height,
+        bar_h,
+        scroll_y: scroll,
+        cells,
+    })
+}
+
+/// Rect EXACTO del webview nativo de una celda (v0.8.1, función
+/// pura testeada): mismo x/ancho que su header HTML (inset GAP/2),
+/// borde superior JUSTO debajo del header completo de 2 filas,
+/// nunca tapa el header, ni la scrollbar derecha, ni se sale por
+/// abajo. None = celda fuera del área visible (ocultar).
+/// Coordenadas de ventana: y incluye el toolkit (bar_h).
+fn webview_rect(
+    cell: &CellGeometry,
+    geom: &GridGeometry,
+    window_height: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    let cell_top = cell.y - geom.scroll_y;
+    let cell_bottom = cell_top + cell.h;
+    if cell_bottom <= 0.0 || cell_top >= geom.area_height {
+        return None;
+    }
+    // Header pegado arriba solo si la celda entra parcial por
+    // arriba (con scroll por fila completa casi nunca pasa); el
+    // frontend dibuja el header con la MISMA regla.
+    let header_top = if cell_top < 0.0 {
+        0.0
+    } else {
+        cell_top + GAP / 2.0
+    };
+    let y = (geom.bar_h + header_top + cell.header_h - GAP / 2.0)
+        .max(geom.bar_h + cell.header_h - GAP / 2.0);
+    let bottom = (geom.bar_h + cell_bottom - GAP / 2.0).min(window_height);
+    let x = (cell.x + GAP / 2.0).max(0.0);
+    let right = (cell.x + cell.w - GAP / 2.0).min(geom.grid_width);
+    let w = right - x;
+    let h = bottom - y;
+    if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 8.0 || h < 8.0 {
+        return None;
+    }
+    Some((x, y, w, h))
+}
+
+fn relayout(app: &AppHandle, window_label: &str) {
+    let Some(window) = app.get_window(window_label) else {
+        return;
+    };
+    let win: WindowState = {
+        let state = app.state::<Mutex<AppState>>();
+        let Ok(guard) = state.lock() else { return };
+        match guard.windows.iter().find(|w| w.label == window_label) {
+            Some(w) => w.clone(),
+            None => return,
+        }
+    };
+    if win.tabs.is_empty() {
+        return;
+    }
+    // Cuadrícula filtrada por grupo: fuera del grupo se oculta
+    // (todas sus tabs internas); al volver a Todos reaparece.
+    let visible = visible_tabs(&win);
+    if visible.len() != win.tabs.len() {
+        for tab in win
+            .tabs
+            .iter()
+            .filter(|t| !visible.iter().any(|v| v.label == t.label))
+        {
+            for (_, inner_label, _) in tab.all_inners() {
+                if let Some(wv) = app.get_webview(&inner_label) {
+                    let _ = wv.hide();
+                }
+                if let Ok(mut cache) = layout_cache().lock() {
+                    cache.insert(inner_label, (0, 0, 0, 0, false));
+                }
+            }
+        }
+    }
+    if visible.is_empty() {
+        return;
+    }
+    let (Ok(inner), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
+        return;
+    };
+    let width = inner.width as f64 / scale;
+    let height = inner.height as f64 / scale;
+    let Some(geom) = compute_geometry(&win, width, height) else {
+        return;
+    };
+    for cell in &geom.cells {
+        let Some(tab) = win.tabs.iter().find(|t| t.label == cell.label) else {
+            continue;
+        };
+        // Tabs internas: solo la activa se posiciona/muestra.
         let active = tab.active_label();
         for (_, inner_label, _) in tab.all_inners() {
             if inner_label != active {
-                let was_visible = layout_cache()
-                    .lock()
-                    .map(|c| c.get(&inner_label).map(|v| v.4).unwrap_or(true))
-                    .unwrap_or(true);
-                if was_visible {
-                    if let Some(wv) = app.get_webview(&inner_label) {
-                        let _ = wv.hide();
-                    }
-                    if let Ok(mut cache) = layout_cache().lock() {
-                        cache.insert(inner_label, (0, 0, 0, 0, false));
-                    }
+                if let Some(wv) = app.get_webview(&inner_label) {
+                    let _ = wv.hide();
+                }
+                if let Ok(mut cache) = layout_cache().lock() {
+                    cache.insert(inner_label, (0, 0, 0, 0, false));
                 }
             }
         }
         let Some(webview) = app.get_webview(&active) else {
             continue;
         };
-        let cell_top = cy - scroll;
-        let cell_bottom = cell_top + ch;
-        if cell_bottom <= 0.0 || cell_top >= area_height {
-            // Solo ocultar si antes estaba visible (v0.6.4).
-            let was_visible = layout_cache()
-                .lock()
-                .map(|c| c.get(&active).map(|v| v.4).unwrap_or(true))
-                .unwrap_or(true);
-            if was_visible {
+        match webview_rect(cell, &geom, height) {
+            None => {
                 let _ = webview.hide();
                 if let Ok(mut cache) = layout_cache().lock() {
                     cache.insert(active.clone(), (0, 0, 0, 0, false));
                 }
             }
-            continue;
-        }
-        // Recorte a los bordes (v0.6.5): el webview NUNCA tapa la barra
-        // superior ni se sale por derecha/abajo, y su encabezado (HTML,
-        // debajo del webview nativo) siempre queda en la franja libre
-        // encima de él. Encabezado pegado solo si la celda está parcial
-        // arriba; si la celda aún no entra por abajo, se oculta (antes
-        // el clamp lo pegaba al borde inferior y tapaba otras celdas).
-        let header_top = if cell_top < 0.0 {
-            0.0
-        } else {
-            cell_top + GAP / 2.0
-        };
-        // v0.6.20: mismo diseño completo (2 filas) en TODOS los
-        // contenedores; compacto solo en la pila lateral del modo
-        // enfocado. Misma fórmula que headerHeightFor en main.ts.
-        let focused_side =
-            focused.is_some() && win.focused_label.as_deref() != Some(tab.label.as_str());
-        let header_h = if focused_side {
-            (ch - GAP).max(30.0)
-        } else {
-            HEADER_HEIGHT
-        };
-        // Clamp duro: el webview cubre TODO el contenido de su
-        // contenedor debajo del header, centrado con el mismo inset
-        // GAP/2 por lado que el header/frame, y nunca se sale: ni
-        // tapa el header, ni entra a la scrollbar principal de la
-        // derecha, ni se pasa por abajo. Header HTML: top
-        // header_top, alto header_h-GAP; el webview empieza justo
-        // debajo, sin franja muerta entre header y página.
-        let y = (bar_h + header_top + header_h - GAP / 2.0).max(bar_h + header_h - GAP / 2.0);
-        let bottom = (bar_h + cell_bottom - GAP / 2.0).min(height);
-        let x = (cx + GAP / 2.0).max(0.0);
-        let right = (cx + cw - GAP / 2.0).min(grid_width);
-        let w = right - x;
-        let h = bottom - y;
-        if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 8.0 || h < 8.0 {
-            let was_visible = layout_cache()
-                .lock()
-                .map(|c| c.get(&active).map(|v| v.4).unwrap_or(true))
-                .unwrap_or(true);
-            if was_visible {
-                let _ = webview.hide();
+            Some((x, y, w, h)) => {
+                // v0.8.1 SIN salto por caché y bounds ATÓMICOS:
+                // antes, si el rect deseado coincidía con la caché
+                // se saltaba la llamada, pero la caché guardaba lo
+                // DESEADO, no lo real: si AppKit movió el webview
+                // (resize/fullscreen/cambio de pantalla/show-hide)
+                // o una llamada falló en silencio, el desfase
+                // quedaba PERMANENTE y solo el contenedor recién
+                // creado se veía bien. Y set_position+set_size en
+                // dos despachos async que leen los bounds actuales
+                // podían mezclar posición de un relayout con tamaño
+                // de otro. Ahora: show + set_bounds de una sola vez,
+                // siempre, para las celdas visibles (son pocas).
+                let _ = webview.show();
+                let _ = webview.set_bounds(tauri::Rect {
+                    position: LogicalPosition::new(x, y).into(),
+                    size: LogicalSize::new(w, h).into(),
+                });
                 if let Ok(mut cache) = layout_cache().lock() {
-                    cache.insert(active.clone(), (0, 0, 0, 0, false));
+                    cache.insert(
+                        active.clone(),
+                        (
+                            (x * 2.0).round() as i64,
+                            (y * 2.0).round() as i64,
+                            (w * 2.0).round() as i64,
+                            (h * 2.0).round() as i64,
+                            true,
+                        ),
+                    );
                 }
             }
-            continue;
-        }
-        // Saltar pestañas cuyo rect no cambió (v0.6.4): en un scroll
-        // solo se mueven las visibles; el resto no toca AppKit.
-        let key = (
-            (x * 2.0).round() as i64,
-            (y * 2.0).round() as i64,
-            (w * 2.0).round() as i64,
-            (h * 2.0).round() as i64,
-            true,
-        );
-        let unchanged = layout_cache()
-            .lock()
-            .map(|c| c.get(&active) == Some(&key))
-            .unwrap_or(false);
-        if unchanged {
-            continue;
-        }
-        let _ = webview.show();
-        let _ = webview.set_position(LogicalPosition::new(x, y));
-        let _ = webview.set_size(LogicalSize::new(w, h));
-        if let Ok(mut cache) = layout_cache().lock() {
-            cache.insert(active.clone(), key);
         }
     }
+}
+
+/// v0.8.1: el frontend pide re-aplicar bounds en cada sondeo de
+/// layout (5 s) y al abrir/cerrar el dropdown de tabs internas.
+/// Auto-sanación: cualquier desfase que AppKit introduzca se
+/// corrige solo en segundos, sin tocar sesiones.
+#[tauri::command]
+async fn relayout_window(app: AppHandle, window_label: String) -> Result<(), String> {
+    schedule_relayout(&app, &window_label);
+    Ok(())
+}
+
+/// v0.8.1: ocultar/mostrar SOLO el webview de un contenedor (para
+/// que el dropdown de tabs internas, HTML, no quede tapado por el
+/// webview nativo de su propio contenedor).
+#[tauri::command]
+async fn set_container_webview_visible(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+    visible: bool,
+) -> Result<(), String> {
+    let active = with_window(&state, &window_label, |win| {
+        win.tabs
+            .iter()
+            .find(|t| t.label == label)
+            .map(|t| t.active_label())
+    })?;
+    if visible {
+        schedule_relayout(&app, &window_label);
+    } else if let Some(active) = active {
+        let _ = on_main(&app, move |app| {
+            if let Some(wv) = app.get_webview(&active) {
+                let _ = wv.hide();
+            }
+        });
+    }
+    Ok(())
 }
 
 fn with_window<R>(
@@ -2713,8 +2795,31 @@ async fn get_layout(
             search_preview_labels: win.search_preview_labels.clone(),
             toolkit_collapsed: win.toolkit_collapsed,
             restore_last_window_only,
+            geometry: None,
         }
     };
+    // v0.8.1: geometría autoritativa con el tamaño real de la
+    // ventana; el frontend dibuja headers con estos rects exactos.
+    let mut layout = layout;
+    if let Some(window) = app.get_window(&window_label) {
+        if let (Ok(inner), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
+            let win_snapshot = {
+                let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+                guard
+                    .windows
+                    .iter()
+                    .find(|w| w.label == window_label)
+                    .cloned()
+            };
+            if let Some(win_snapshot) = win_snapshot {
+                layout.geometry = compute_geometry(
+                    &win_snapshot,
+                    inner.width as f64 / scale,
+                    inner.height as f64 / scale,
+                );
+            }
+        }
+    }
     // v0.7.7: cada navegación real entra al historial (dedupe por URL).
     for (url, name) in &navigated {
         record_history_app(&app, url, name, "Navegación", &window_label);
@@ -7006,6 +7111,8 @@ pub fn run() {
             set_preset,
             set_columns,
             set_scroll,
+            relayout_window,
+            set_container_webview_visible,
             scroll_grid_by,
             open_external,
             navigate_tab,
@@ -7321,6 +7428,99 @@ mod tests {
                     && a.1 < b.1 + b.3 - 0.01
                     && b.1 < a.1 + a.3 - 0.01;
                 assert!(!overlap);
+            }
+        }
+    }
+
+    #[test]
+    fn geometry_every_webview_exactly_under_its_header() {
+        // v0.8.1 (bug Damian 2026-12-19): TODOS los contenedores
+        // idénticos al bueno, en cualquier fila. Simula N
+        // contenedores x columnas 2-6 x presets x toolkit
+        // expandido/colapsado x scroll por filas y afirma que cada
+        // webview queda EXACTAMENTE bajo su header de 2 filas:
+        // mismo x/ancho (inset GAP/2), borde superior = fondo del
+        // header, sin tapar header ni scrollbar ni salirse abajo.
+        for n in [1usize, 4, 12, 17, 25, 50] {
+            for columns in [0u8, 2, 3, 4, 5, 6] {
+                for preset in ["libre", "16:9", "9:16", "1:1", "custom:640x360"] {
+                    for collapsed in [false, true] {
+                        for (width, height) in [
+                            (1512.0, 982.0),
+                            (1400.0, 900.0),
+                            (1024.0, 768.0),
+                            (1920.0, 1080.0),
+                        ] {
+                            let mut win = WindowState::new("main", 1);
+                            win.preset = preset.to_string();
+                            win.columns = columns;
+                            win.toolkit_collapsed = collapsed;
+                            win.tabs = (1..=n as u64)
+                                .map(|slot| {
+                                    TabInfo::new(
+                                        slot,
+                                        format!("tab-{slot}"),
+                                        "https://muse.ai/".into(),
+                                    )
+                                })
+                                .collect();
+                            // Scroll: arriba, 1 fila, 3 filas, fondo.
+                            let base = compute_geometry(&win, width, height).unwrap();
+                            let row_h = base.cells.first().map(|c| c.h).unwrap_or(0.0);
+                            for scroll in [0.0, row_h, row_h * 3.0, row_h * 99.0] {
+                                win.scroll_y = scroll;
+                                let geom = compute_geometry(&win, width, height).unwrap();
+                                assert_eq!(geom.cells.len(), n);
+                                // Scroll siempre múltiplo de fila.
+                                if row_h > 0.0 {
+                                    let k = geom.scroll_y / row_h;
+                                    assert!((k - k.round()).abs() < 0.001, "scroll no encajado");
+                                }
+                                for cell in &geom.cells {
+                                    let Some((x, y, w, h)) = webview_rect(cell, &geom, height)
+                                    else {
+                                        continue;
+                                    };
+                                    let cell_top = cell.y - geom.scroll_y;
+                                    // Mismo x/ancho que el header HTML.
+                                    assert!((x - (cell.x + GAP / 2.0).max(0.0)).abs() < 0.01);
+                                    assert!(x + w <= geom.grid_width + 0.01, "tapa scrollbar");
+                                    // Borde superior = fondo del header
+                                    // completo (2 filas), nunca encima.
+                                    if cell_top >= 0.0 {
+                                        let header_bottom =
+                                            geom.bar_h + cell_top + GAP / 2.0 + cell.header_h
+                                                - GAP / 2.0;
+                                        assert!(
+                                            (y - header_bottom).abs() < 0.01,
+                                            "n={n} cols={columns} preset={preset} \
+                                             collapsed={collapsed} scroll={scroll}: \
+                                             webview y={y} header_bottom={header_bottom}"
+                                        );
+                                    }
+                                    assert!(y >= geom.bar_h + cell.header_h - GAP / 2.0 - 0.01);
+                                    assert!(y + h <= height + 0.01, "se sale por abajo");
+                                    assert!(w >= 8.0 && h >= 8.0);
+                                }
+                                // Webviews visibles disjuntos entre sí.
+                                let rects: Vec<_> = geom
+                                    .cells
+                                    .iter()
+                                    .filter_map(|c| webview_rect(c, &geom, height))
+                                    .collect();
+                                for (i, a) in rects.iter().enumerate() {
+                                    for b in rects.iter().skip(i + 1) {
+                                        let overlap = a.0 < b.0 + b.2 - 0.01
+                                            && b.0 < a.0 + a.2 - 0.01
+                                            && a.1 < b.1 + b.3 - 0.01
+                                            && b.1 < a.1 + a.3 - 0.01;
+                                        assert!(!overlap, "webviews solapados");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

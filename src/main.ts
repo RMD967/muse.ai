@@ -33,7 +33,7 @@ const GAP = 6; // debe coincidir con GAP en lib.rs
 // franja en la matemática (TS y Rust), el contenedor de la derecha
 // la tapa y la barra "desaparece" (bug v0.7.0). Coincide con
 // SCROLLBAR_WIDTH en lib.rs y con #scrollbar en styles.css.
-const SCROLLBAR_WIDTH = 16;
+const SCROLLBAR_WIDTH = 10; // v0.8.1 delgada; = lib.rs y styles.css
 // v0.7.1: ancho mínimo de contenedor para que el header de 2 filas
 // quepa ordenado sin amontonarse ni recortarse a la derecha. Si no
 // caben las columnas base, se usan menos columnas y se hace scroll
@@ -126,6 +126,14 @@ interface BotGroupInfo {
   window_label: string;
 }
 
+interface CellGeometry {
+  label: string; x: number; y: number; w: number; h: number;
+  header_h: number; focused_side: boolean;
+}
+interface GridGeometry {
+  grid_width: number; area_height: number; bar_h: number;
+  scroll_y: number; cells: CellGeometry[];
+}
 interface LayoutInfo {
   tabs: TabInfo[];
   focused_label: string | null;
@@ -145,6 +153,7 @@ interface LayoutInfo {
   search_preview_labels?: string[];
   toolkit_collapsed?: boolean;
   restore_last_window_only?: boolean;
+  geometry?: GridGeometry | null;
 }
 
 const urlInput = document.getElementById('url') as HTMLInputElement;
@@ -173,6 +182,9 @@ let lastLocalScrollAt = 0;
  * la toolbar de cada contenedor nunca quede cortada arriba; antes la
  * fila parcial de arriba se veía tapada y solo la de abajo se veía bien. */
 function rowHeight(): number {
+  // v0.8.1: alto de fila de la geometría autoritativa de Rust.
+  const gh = layout?.geometry?.cells[0]?.h;
+  if (gh) return gh;
   const tabs = visibleTabs();
   const width = gridWidth();
   const height = headersEl.clientHeight || gridAreaEl.clientHeight;
@@ -503,6 +515,164 @@ async function toggleContainerWindow(tab: TabInfo): Promise<void> {
   await refreshLayout(true);
 }
 
+/** v0.8.1 punto de estado: contenedores con live corriendo
+ * (perfil Live cuyo container_label coincide). Se refresca en el
+ * sondeo de layout; verde activo, gris suspendido, rojo en vivo. */
+const liveRunningLabels = new Set<string>();
+async function refreshLiveRunning(): Promise<void> {
+  try {
+    const [profiles, status] = await Promise.all([
+      invoke<{ profiles: { id: string; container_label: string }[] }>('live_get_profiles'),
+      invoke<{ profiles: { profile_id: string; running: boolean }[] }>('live_status'),
+    ]);
+    const runningIds = new Set(status.profiles.filter((x) => x.running).map((x) => x.profile_id));
+    const next = new Set(
+      profiles.profiles.filter((x) => runningIds.has(x.id) && x.container_label)
+        .map((x) => x.container_label),
+    );
+    const changed = next.size !== liveRunningLabels.size
+      || [...next].some((l) => !liveRunningLabels.has(l));
+    if (changed) {
+      liveRunningLabels.clear();
+      next.forEach((l) => liveRunningLabels.add(l));
+      renderHeaders();
+    }
+  } catch { /* Live es opcional; el punto queda verde/gris */ }
+}
+
+/** Grupo independiente desde un contenedor (v0.7.3, ahora desde
+ * el menú del contenedor v0.8.1). */
+async function createGroupFromTab(tab: TabInfo): Promise<void> {
+  try {
+    const label = await invoke<string>('open_group_with_tabs', {
+      sourceWindowLabel: WINDOW_LABEL, labels: [tab.label],
+      url: layout?.default_url ?? 'https://muse.ai/', count: 0,
+    });
+    showMessage(`Grupo independiente abierto (${label}) con ${displayName(tab)}; misma sesión.`, false);
+  } catch (error) { showMessage(String(error), true); }
+  await refreshLayout(true);
+}
+
+/** v0.8.1 dropdown de tabs internas: un solo menú a la vez. Al
+ * abrirlo se oculta SOLO el webview de ese contenedor (el menú es
+ * HTML y el webview nativo lo taparía); al cerrarlo, relayout lo
+ * devuelve exactamente bajo su header. */
+let tabsMenuEl: HTMLElement | null = null;
+let tabsMenuLabel = '';
+async function closeTabsMenu(): Promise<void> {
+  if (!tabsMenuEl) return;
+  tabsMenuEl.remove();
+  tabsMenuEl = null;
+  const label = tabsMenuLabel;
+  tabsMenuLabel = '';
+  if (label) {
+    await invoke('set_container_webview_visible', {
+      windowLabel: WINDOW_LABEL, label, visible: true,
+    }).catch(() => undefined);
+  }
+}
+async function toggleTabsMenu(tab: TabInfo, anchorBtn: HTMLElement): Promise<void> {
+  if (tabsMenuEl && tabsMenuLabel === tab.label) {
+    await closeTabsMenu();
+    return;
+  }
+  await closeTabsMenu();
+  const menu = document.createElement('div');
+  menu.className = 'tabs-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', `Tabs internas de ${displayName(tab)}`);
+  const head = document.createElement('div');
+  head.className = 'tabs-menu-head';
+  head.textContent = `Tabs de ${displayName(tab)} · misma sesión`;
+  menu.appendChild(head);
+  innerList(tab).forEach((inner, idx) => {
+    const row = document.createElement('div');
+    row.className = `tabs-menu-row${inner.id === activeInnerId(tab) ? ' active' : ''}`;
+    const pick = document.createElement('button');
+    pick.type = 'button';
+    pick.className = 'tabs-menu-pick';
+    pick.setAttribute('role', 'menuitem');
+    const shortUrl = inner.url.replace(/^https?:\/\//, '').slice(0, 42);
+    pick.textContent = `${inner.id === activeInnerId(tab) ? '● ' : '○ '}${idx + 1}. ${shortUrl}`;
+    pick.title = inner.url;
+    pick.addEventListener('click', () => {
+      void closeTabsMenu().then(() => tabAction(
+        'select_inner_tab', { label: tab.label, id: inner.id },
+        `Contenedor ${posOf(tab)}: tab ${idx + 1}.`));
+    });
+    row.appendChild(pick);
+    if (inner.id !== 0) {
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'tabs-menu-close';
+      close.textContent = '✕';
+      close.title = `Cerrar tab ${idx + 1} (la sesión se guarda)`;
+      close.setAttribute('aria-label', close.title);
+      close.addEventListener('click', () => {
+        void closeTabsMenu().then(() => tabAction(
+          'close_inner_tab', { label: tab.label, id: inner.id },
+          `Tab ${idx + 1} cerrada.`));
+      });
+      row.appendChild(close);
+    }
+    menu.appendChild(row);
+  });
+  const actionsHead = document.createElement('div');
+  actionsHead.className = 'tabs-menu-head';
+  actionsHead.textContent = 'Contenedor';
+  menu.appendChild(actionsHead);
+  const isSolo = WINDOW_LABEL.startsWith('solo-');
+  const noteCount = tab.notes?.length ?? 0;
+  const actions: [string, string, () => void][] = [
+    [isSolo ? '↩ Devolver a su ventana de origen' : '🪟 Ventana independiente',
+      'Misma sesión, muévela a otra pantalla',
+      () => void toggleContainerWindow(tab)],
+    ['👥 Grupo independiente', 'Ventana nueva con este contenedor, misma sesión',
+      () => void createGroupFromTab(tab)],
+    [`📝 Notas${noteCount ? ` (${noteCount})` : ''}`,
+      'Log con fecha/hora de lo que hiciste en este contenedor',
+      () => void openNotesDialog(tab)],
+  ];
+  actions.forEach(([text, title, run]) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tabs-menu-pick';
+    btn.textContent = text;
+    btn.title = title;
+    btn.addEventListener('click', () => { void closeTabsMenu().then(run); });
+    menu.appendChild(btn);
+  });
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'tabs-menu-add';
+  add.textContent = '+ Nueva tab';
+  add.title = 'Nueva tab en este contenedor (misma sesión)';
+  add.addEventListener('click', () => {
+    void closeTabsMenu().then(() => tabAction(
+      'open_inner_tab', { label: tab.label, url: layout?.default_url ?? null },
+      `Nueva tab en contenedor ${posOf(tab)} (misma sesión).`));
+  });
+  menu.appendChild(add);
+  document.body.appendChild(menu);
+  tabsMenuEl = menu;
+  tabsMenuLabel = tab.label;
+  const r = anchorBtn.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - 284))}px`;
+  menu.style.top = `${r.bottom + 4}px`;
+  await invoke('set_container_webview_visible', {
+    windowLabel: WINDOW_LABEL, label: tab.label, visible: false,
+  }).catch(() => undefined);
+}
+document.addEventListener('click', (event) => {
+  if (tabsMenuEl && !(event.target as HTMLElement).closest('.tabs-menu, .tabs-menu-btn')) {
+    void closeTabsMenu();
+  }
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && tabsMenuEl) void closeTabsMenu();
+});
+window.addEventListener('resize', () => { if (tabsMenuEl) void closeTabsMenu(); });
+
 /** Dibuja los encabezados alineados con las celdas que Rust posiciona. */
 function renderHeaders(): void {
   const allTabs = layout?.tabs ?? [];
@@ -594,7 +764,10 @@ function renderHeaders(): void {
     const title = document.createElement('span');
     title.className = 'tab-title';
     const account = accountOf(tab);
-    title.textContent = `${tab.suspended ? '⏸ ' : ''}${displayName(tab)}${account && account !== displayName(tab) ? ` · ${account}` : ''}${groupById(tab.group_id) ? ` · ${groupById(tab.group_id)?.name}` : ''}${tab.tag ? ` · ${tab.tag}` : ''}`;
+    // v0.8.1 nombre COMPLETO y legible: solo el nombre del bot en
+    // el título (antes nombre+cuenta+grupo+tag se truncaba a
+    // "Pes…"); cuenta/grupo/tag viven en el tooltip y en Lista.
+    title.textContent = displayName(tab);
     title.title = `${displayName(tab)}${account ? ` (${account})` : ''} — ${tab.url} · Doble clic para renombrar`;
     title.setAttribute('aria-label', title.title);
     // v0.7.0 renombrar contenedor: doble clic en el nombre lo vuelve
@@ -631,76 +804,31 @@ function renderHeaders(): void {
       });
       input.addEventListener('blur', () => finish(true));
     });
+    const statusDot = document.createElement('span');
+    const isLive = liveRunningLabels.has(tab.label);
+    statusDot.className = `status-dot${isLive ? ' live' : tab.suspended ? ' suspended' : ' active'}`;
+    statusDot.title = isLive ? 'En vivo ahora' : tab.suspended ? 'Suspendido' : 'Activo';
+    statusDot.setAttribute('aria-label', statusDot.title);
+    row1.appendChild(statusDot);
     row1.appendChild(title);
 
-    // v0.7.0: chips de tabs internas + botón + tab junto al nombre,
-    // arriba, antes del zoom −. Header de solo 2 filas: fila 1
-    // número+nombre+chips++tab+ventana+zoom, fila 2 navegación/URL.
-    const chipsTop = document.createElement('span');
-    chipsTop.className = 'inner-chips-top';
-    chipsTop.setAttribute('aria-label', 'Tabs internas, misma sesión');
-    innerList(tab).forEach((inner, idx) => {
-      const chip = document.createElement('span');
-      chip.className = `inner-chip${inner.id === activeInnerId(tab) ? ' active' : ''}`;
-      const pick = headerButton(String(idx + 1), `Tab ${idx + 1}: ${inner.url}`, () =>
-        void tabAction('select_inner_tab', { label: tab.label, id: inner.id },
-          `Contenedor ${posOf(tab)}: tab ${idx + 1}.`));
-      pick.className = 'inner-chip-pick';
-      chip.appendChild(pick);
-      if (inner.id !== 0) {
-        const close = headerButton('✕', `Cerrar tab ${idx + 1} (la sesión se guarda)`, () =>
-          void tabAction('close_inner_tab', { label: tab.label, id: inner.id },
-            `Tab ${idx + 1} cerrada.`));
-        close.className = 'inner-chip-close';
-        chip.appendChild(close);
-      }
-      chipsTop.appendChild(chip);
-    });
-    row1.appendChild(chipsTop);
-    const addInner = headerButton('+ tab', 'Nueva tab en este contenedor (misma sesión)', () =>
-      void tabAction('open_inner_tab', { label: tab.label, url: layout?.default_url ?? null },
-        `Nueva tab en contenedor ${posOf(tab)} (misma sesión).`));
-    addInner.className = 'inner-chip-add tab-add-top';
-    row1.appendChild(addInner);
-    const isSolo = WINDOW_LABEL.startsWith('solo-');
-    const soloBtn = headerButton(
-      isSolo ? '↩' : '🪟',
-      isSolo
-        ? 'Devolver este contenedor a su ventana de origen (misma sesión)'
-        : 'Sacar este contenedor a una ventana independiente (misma sesión)',
-      () => void toggleContainerWindow(tab),
+    // v0.8.1: tabs internas en MENÚ DROPDOWN compacto (Damian:
+    // los chips 1 2 3 + tab ocupaban el header y empujaban el
+    // nombre). Un solo botón "Tabs n ▾"; el menú lista las tabs
+    // (activa marcada), ✕ cierra y "+ Nueva tab" al final. Misma
+    // sesión compartida, persistencia y límite de siempre.
+    const innerCount = innerList(tab).length;
+    const tabsBtn = headerButton(
+      `Tabs ${innerCount} ▾`,
+      `Tabs internas de este contenedor (${innerCount}, misma sesión): cambiar, cerrar o abrir nueva`,
+      () => void toggleTabsMenu(tab, tabsBtn),
     );
-    soloBtn.className = 'tab-btn tab-solo-btn';
-    row1.appendChild(soloBtn);
-    // v0.7.3: crear grupo independiente desde este contenedor:
-    // ventana de grupo nueva con este contenedor (misma sesión).
-    const groupBtn = headerButton('👥', 'Crear grupo independiente con este contenedor (ventana nueva, misma sesión)', () => {
-      void (async () => {
-        try {
-          const label = await invoke<string>('open_group_with_tabs', {
-            sourceWindowLabel: WINDOW_LABEL, labels: [tab.label],
-            url: layout?.default_url ?? 'https://muse.ai/', count: 0,
-          });
-          showMessage(`Grupo independiente abierto (${label}) con ${displayName(tab)}; misma sesión.`, false);
-        } catch (error) { showMessage(String(error), true); }
-        await refreshLayout(true);
-      })();
-    });
-    groupBtn.className = 'tab-btn tab-group-btn';
-    row1.appendChild(groupBtn);
-    // Notas log por contenedor (v0.7.9): 📝 con conteo si hay.
-    const noteCount = tab.notes?.length ?? 0;
-    const lastNote = noteCount ? tab.notes![noteCount - 1] : undefined;
-    const notesBtn = headerButton(
-      noteCount ? `📝${noteCount}` : '📝',
-      lastNote
-        ? `Notas (${noteCount}) · última ${formatNoteWhen(lastNote.created_at)}: ${lastNote.text}`
-        : 'Notas de este contenedor (log con fecha/hora, persistente)',
-      () => void openNotesDialog(tab),
-    );
-    notesBtn.className = `tab-btn tab-notes-btn${noteCount ? ' has-notes' : ''}`;
-    row1.appendChild(notesBtn);
-
+    tabsBtn.className = 'tab-btn tabs-menu-btn';
+    tabsBtn.setAttribute('aria-haspopup', 'menu');
+    row1.appendChild(tabsBtn);
+    // v0.8.1: 🪟 ventana independiente, 👥 grupo y 📝 notas viven
+    // en el menú Tabs ▾ (acciones del contenedor): el header queda
+    // limpio y el nombre completo cabe en columnas angostas.
     row1.appendChild(
       headerButton('−', 'Alejar (zoom -)', () =>
         void tabAction(
@@ -824,23 +952,16 @@ function renderHeaders(): void {
           .then(() => showMessage(`Pestaña ${tab.slot} abierta en el navegador externo.`, false))
           .catch((error: unknown) => showMessage(String(error), true)));
     }));
-    row2.appendChild(headerButton('ℹ', `Sesión/cookies de la pestaña ${tab.slot}`, () => {
-      void invoke<TabSessionInfo>('tab_session_info', { windowLabel: WINDOW_LABEL, label: tab.label })
-        .then((info) => showMessage(
-          `Pestaña ${info.slot}${info.name ? ` (${info.name})` : ''}: perfil persistente ventana ${info.profile_window} · slot ${info.profile_slot} — cookies propias y separadas, se conservan al cerrar. Ahora en ${info.host || info.url}${info.suspended ? ' · suspendida' : ''}.`,
-          false))
-        .catch((error: unknown) => showMessage(String(error), true));
-    }));
     // Fila 2 ordenada por categoría: navegación/URL primero, sesión
     // al final. Orden fijo y explícito (v0.7.1: nada "fuera de su
     // lugar" aunque cambie el número de botones).
     {
       const kids = [...row2.children];
-      const order = [4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 3].filter((i) => i < kids.length);
+      const order = [4, 5, 6, 7, 8, 9, 0, 1, 2, 3].filter((i) => i < kids.length); // v0.8.1 sin ℹ (vive en Lista/Herramientas)
       row2.replaceChildren(...order.map((i) => kids[i]));
     }
     row1.setAttribute('aria-label', 'Contenedor: número, nombre, tabs internas y vista');
-    row2.setAttribute('aria-label', 'Contenedor: navegación, URL y sesión');
+    row2.setAttribute('aria-label', 'Contenedor: navegación y URL');
     header.append(row1, row2);
 
     frag.appendChild(header);
@@ -855,13 +976,26 @@ function renderHeaders(): void {
  * con inputs/botones: brincos y desync con las webviews nativas). */
 function positionHeaders(): void {
   const tabs = visibleTabs();
-  // v0.7.1: la cuadrícula nunca entra a la franja de la scrollbar
-  // principal de la derecha.
-  const width = gridWidth();
-  const height = headersEl.clientHeight;
+  // v0.8.1 GEOMETRÍA AUTORITATIVA: los headers se dibujan con los
+  // rects EXACTOS que Rust usa para los webviews nativos (misma
+  // fuente de verdad). Antes TS recalculaba por su cuenta y
+  // cualquier divergencia (toolkit, scroll, resize) desfasaba
+  // header vs webview y la fila 2 quedaba tapada en casi todos.
+  // Fallback local solo si Rust aún no mandó geometría.
+  const geom = layout?.geometry;
+  const geomByLabel = geom && geom.cells.length === tabs.length
+    ? new Map(geom.cells.map((c) => [c.label, c]))
+    : null;
+  const width = geomByLabel ? geom!.grid_width : gridWidth();
+  const height = geomByLabel ? geom!.area_height : headersEl.clientHeight;
   if (!tabs.length || !width || !height) return;
   const focusedIdx = tabs.findIndex((t) => t.label === layout?.focused_label);
-  const rects = cellRects(tabs.length, focusedIdx, width, height, layout?.preset ?? 'libre');
+  const rects = geomByLabel
+    ? tabs.map((t) => {
+        const c = geomByLabel.get(t.label)!;
+        return { x: c.x, y: c.y, w: c.w, h: c.h };
+      })
+    : cellRects(tabs.length, focusedIdx, width, height, layout?.preset ?? 'libre');
   const contentH = rects.reduce((m, r) => Math.max(m, r.y + r.h), 0);
   // v0.7.5: maxScroll encajado a fila completa (techo): al fondo la
   // última fila se ve entera alineada arriba, nunca cortada.
@@ -893,7 +1027,7 @@ function positionHeaders(): void {
     : height;
   thumbEl.style.height = `${thumbH}px`;
   thumbEl.style.top = `${maxScroll > 0 ? (scrollY / maxScroll) * (height - thumbH) : 0}px`;
-  const preview = focusedIdx >= 0 ? [] : previewLabels();
+  const preview = geomByLabel || focusedIdx >= 0 ? [] : previewLabels();
   const orderIdx = new Map<string, number>();
   if (preview.length) {
     [...preview, ...tabs.filter((t) => !preview.includes(t.label)).map((t) => t.label)]
@@ -905,7 +1039,8 @@ function positionHeaders(): void {
     const base = rects[orderIdx.get(tab.label) ?? i];
     const rect = { ...base, y: base.y - offset };
     const visible = rect.y + rect.h > 0 && rect.y < height;
-    const hh = headerHeightFor(rect.h, focusedIdx >= 0 && i !== focusedIdx);
+    const hh = geomByLabel?.get(tab.label)?.header_h
+      ?? headerHeightFor(rect.h, focusedIdx >= 0 && i !== focusedIdx);
     const matches = tabMatches(tab);
     cell.frame.className = `tab-frame${i === focusedIdx ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
     cell.frame.style.display = visible ? '' : 'none';
@@ -923,6 +1058,10 @@ function positionHeaders(): void {
     cell.header.style.display = showHeader ? '' : 'none';
     if (showHeader) {
       cell.header.classList.toggle('compact', hh < HEADER_HEIGHT);
+      // v0.8.1 celda angosta (5-6 columnas): se esconden handle y
+      // % de zoom para que el nombre siga completo y legible.
+      cell.header.classList.toggle('narrow', rect.w <= 320);
+      cell.header.classList.toggle('narrow2', rect.w < 220);
       // Header centrado en su celda, mismo inset que el webview
       // (GAP/2 por lado): nada se sale ni tapa al vecino. Si la
       // fila va parcial arriba, el header se pega arriba completo
@@ -946,6 +1085,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     scrollY = layout.scroll_y ?? 0;
     positionHeaders();
   }
+  if (!IS_PANEL) void refreshLiveRunning();
   if (layout) { syncPresetControls(layout.preset); syncColumns(layout.columns ?? 0); syncRestoreLast(layout.restore_last_window_only ?? true); }
   if (layout) syncGlobalZoom(layout.tabs);
   // v0.6.21: estado colapsado/expandido persistido por ventana.
@@ -1276,13 +1416,28 @@ window.addEventListener('resize', () => {
   requestAnimationFrame(() => {
     resizeQueued = false;
     positionHeaders();
+    // v0.8.1: geometría fresca de Rust + bounds reaplicados tras
+    // resize/fullscreen/cambio de pantalla (antes el desfase
+    // quedaba permanente).
+    void refreshLayout();
+    void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
   });
 });
 void refreshLayout();
 // v0.6.21: sin flotador que espejar, sondeo tranquilo cada 4s
 // (antes 2s para el espejo del flotador, que además trababa).
 window.setInterval(() => {
-  if (!document.hidden) { void refreshLayout(); void pollCommandQueue(); }
+  if (!document.hidden) {
+    void refreshLayout(); void pollCommandQueue();
+    // v0.8.1 auto-sanación de bounds cada sondeo, salvo con un
+    // diálogo/dropdown abierto (los webviews nativos taparían el
+    // HTML del diálogo si reaparecen).
+    const dialogOpen = document.querySelector('.link-dialog:not([hidden])')
+      || document.querySelector('.tabs-menu:not([hidden])');
+    if (!IS_PANEL && !dialogOpen) {
+      void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
+    }
+  }
 }, 4000);
 
 /** Actualizador (v0.4.0): revisa GitHub Releases al arrancar. Si el
