@@ -20,7 +20,7 @@
 //!   ventana restaura todo al reabrir; cerrar una pestaña con ✕ o
 //!   "Cerrar todas" sí la quita del guardado.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -252,6 +252,27 @@ fn schedule_relayout(app: &AppHandle, window_label: &str) {
     });
 }
 
+/// Suavidad (v0.6.4): último rect/visibilidad aplicado a cada webview.
+/// relayout corre en cada scroll/resize; sin esto mandaba
+/// set_position+set_size+show a TODAS las pestañas (25-50 llamadas a
+/// AppKit) aunque nada hubiera cambiado para la mayoría.
+fn layout_cache() -> &'static Mutex<HashMap<String, (i64, i64, i64, i64, bool)>> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<Mutex<HashMap<String, (i64, i64, i64, i64, bool)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn invalidate_layout_cache(label: Option<&str>) {
+    if let Ok(mut cache) = layout_cache().lock() {
+        match label {
+            Some(l) => {
+                cache.remove(l);
+            }
+            None => cache.clear(),
+        }
+    }
+}
+
 fn relayout(app: &AppHandle, window_label: &str) {
     let Some(window) = app.get_window(window_label) else { return };
     let win: WindowState = {
@@ -286,10 +307,19 @@ fn relayout(app: &AppHandle, window_label: &str) {
         let cell_top = cy - scroll;
         let cell_bottom = cell_top + ch;
         if cell_bottom <= 0.0 || cell_top >= area_height {
-            let _ = webview.hide();
+            // Solo ocultar si antes estaba visible (v0.6.4).
+            let was_visible = layout_cache()
+                .lock()
+                .map(|c| c.get(&tab.label).map(|v| v.4).unwrap_or(true))
+                .unwrap_or(true);
+            if was_visible {
+                let _ = webview.hide();
+                if let Ok(mut cache) = layout_cache().lock() {
+                    cache.insert(tab.label.clone(), (0, 0, 0, 0, false));
+                }
+            }
             continue;
         }
-        let _ = webview.show();
         let x = cx + GAP / 2.0;
         // Encabezado fijo: si la celda está parcial arriba, el webview
         // empieza debajo del encabezado pegado al borde (HEADER_HEIGHT).
@@ -305,8 +335,28 @@ fn relayout(app: &AppHandle, window_label: &str) {
         if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 1.0 || h < 1.0 {
             continue;
         }
+        // Saltar pestañas cuyo rect no cambió (v0.6.4): en un scroll
+        // solo se mueven las visibles; el resto no toca AppKit.
+        let key = (
+            (x * 2.0).round() as i64,
+            (y * 2.0).round() as i64,
+            (w * 2.0).round() as i64,
+            (h * 2.0).round() as i64,
+            true,
+        );
+        let unchanged = layout_cache()
+            .lock()
+            .map(|c| c.get(&tab.label) == Some(&key))
+            .unwrap_or(false);
+        if unchanged {
+            continue;
+        }
+        let _ = webview.show();
         let _ = webview.set_position(LogicalPosition::new(x, y));
         let _ = webview.set_size(LogicalSize::new(w, h));
+        if let Ok(mut cache) = layout_cache().lock() {
+            cache.insert(tab.label.clone(), key);
+        }
     }
 }
 
@@ -322,9 +372,12 @@ fn with_window<R>(state: &State<'_, Mutex<AppState>>, label: &str, f: impl FnOnc
 
 fn persist(app: &AppHandle) {
     let state = app.state::<Mutex<AppState>>();
-    if let Ok(guard) = state.lock() {
-        save_state(app, &guard);
-    }
+    // Fix v0.6.4 (E0597): el temporal de `state.lock()` en un `if let`
+    // vivía hasta el fin de la función y `state` se soltaba antes.
+    match state.lock() {
+        Ok(guard) => save_state(app, &guard),
+        Err(_) => {}
+    };
 }
 
 /// Crea los webviews de pestañas ya registradas en el estado.
@@ -408,6 +461,8 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
             LogicalSize::new(100.0, 100.0),
         );
         if result.is_ok() {
+            // Webview nuevo: su rect real es 100x100, no el cacheado.
+            invalidate_layout_cache(Some(&tab.label));
             opened += 1;
             if (tab.zoom - 1.0).abs() > f64::EPSILON {
                 if let Some(wv) = app.get_webview(&tab.label) {
@@ -535,6 +590,7 @@ async fn close_tab(app: AppHandle, state: State<'_, Mutex<AppState>>, window_lab
             win.focused_label = None;
         }
     })?;
+    invalidate_layout_cache(Some(&label));
     if let Some(webview) = app.get_webview(&label) {
         webview.close().map_err(|e| format!("No se pudo cerrar la pestaña: {e}"))?;
     }
@@ -581,6 +637,7 @@ async fn close_all(app: AppHandle, state: State<'_, Mutex<AppState>>, window_lab
         win.focused_label = None;
         std::mem::take(&mut win.tabs)
     })?;
+    invalidate_layout_cache(None);
     let mut closed = 0;
     for tab in tabs {
         if let Some(webview) = app.get_webview(&tab.label) {
@@ -665,11 +722,15 @@ async fn set_preset(app: AppHandle, state: State<'_, Mutex<AppState>>, window_la
 
 #[tauri::command]
 async fn set_scroll(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, scroll_y: f64) -> Result<f64, String> {
-    let applied = with_window(&state, &window_label, |win| {
-        win.scroll_y = scroll_y.max(0.0);
-        win.scroll_y
+    let (applied, changed) = with_window(&state, &window_label, |win| {
+        let next = scroll_y.max(0.0);
+        let changed = (win.scroll_y - next).abs() > 0.5;
+        win.scroll_y = next;
+        (win.scroll_y, changed)
     })?;
-    schedule_relayout(&app, &window_label);
+    if changed {
+        schedule_relayout(&app, &window_label);
+    }
     Ok(applied)
 }
 
@@ -701,6 +762,7 @@ async fn set_tabs_visible(app: AppHandle, state: State<'_, Mutex<AppState>>, win
     let labels: Vec<String> = with_window(&state, &window_label, |win| {
         win.tabs.iter().map(|t| t.label.clone()).collect()
     })?;
+    invalidate_layout_cache(None);
     for label in labels {
         if let Some(wv) = app.get_webview(&label) {
             if visible { let _ = wv.show(); } else { let _ = wv.hide(); }

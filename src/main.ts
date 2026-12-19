@@ -54,12 +54,14 @@ let scrollY = 0;
 let maxScroll = 0;
 let scrollQueued = false;
 function applyScroll(next: number): void {
+  // Suavidad (v0.6.4): la rueda dispara decenas de eventos por segundo;
+  // se junta todo en un solo render + un solo invoke por frame.
   scrollY = Math.min(Math.max(0, next), maxScroll);
-  renderHeaders();
   if (!scrollQueued) {
     scrollQueued = true;
     requestAnimationFrame(() => {
       scrollQueued = false;
+      renderHeaders();
       void invoke('set_scroll', { windowLabel: WINDOW_LABEL, scrollY }).catch(() => undefined);
     });
   }
@@ -143,8 +145,13 @@ function renderHeaders(): void {
   const tabs = layout?.tabs ?? [];
   countEl.textContent = String(tabs.length);
   emptyEl.style.display = tabs.length === 0 ? 'block' : 'none';
-  headersEl.replaceChildren();
-  if (tabs.length === 0) return;
+  if (tabs.length === 0) {
+    headersEl.replaceChildren();
+    return;
+  }
+  // Suavidad (v0.6.4): construir todo fuera del DOM y pegarlo de una
+  // vez; con 25-50 pestañas evita cientos de reflows por render.
+  const frag = document.createDocumentFragment();
 
   const width = headersEl.clientWidth;
   const height = headersEl.clientHeight;
@@ -179,7 +186,7 @@ function renderHeaders(): void {
     frame.style.top = `${rect.y + 1}px`;
     frame.style.width = `${rect.w - 2}px`;
     frame.style.height = `${rect.h - 2}px`;
-    headersEl.appendChild(frame);
+    frag.appendChild(frame);
 
     const header = document.createElement('div');
     header.className = 'tab-header';
@@ -272,31 +279,53 @@ function renderHeaders(): void {
     cellBar.style.top = `${barTop}px`;
     cellBar.style.height = `${Math.max(0, barBottom - barTop)}px`;
     let lastY: number | null = null;
+    let pendingDelta = 0;
+    let deltaQueued = false;
     cellBar.addEventListener('pointerdown', (event) => {
       lastY = event.clientY;
       cellBar.setPointerCapture(event.pointerId);
     });
     cellBar.addEventListener('pointermove', (event) => {
       if (lastY === null) return;
-      const delta = event.clientY - lastY;
+      pendingDelta += event.clientY - lastY;
       lastY = event.clientY;
-      if (delta !== 0) void invoke('scroll_tab', { label: tab.label, deltaY: delta }).catch(() => undefined);
+      // Suavidad (v0.6.4): un invoke por frame, no por evento.
+      if (!deltaQueued) {
+        deltaQueued = true;
+        requestAnimationFrame(() => {
+          deltaQueued = false;
+          const delta = pendingDelta;
+          pendingDelta = 0;
+          if (delta !== 0) void invoke('scroll_tab', { label: tab.label, deltaY: delta }).catch(() => undefined);
+        });
+      }
     });
     cellBar.addEventListener('pointerup', () => { lastY = null; });
-    headersEl.appendChild(cellBar);
+    frag.appendChild(cellBar);
 
-    headersEl.appendChild(header);
+    frag.appendChild(header);
   });
+  headersEl.replaceChildren(frag);
 }
 
-async function refreshLayout(): Promise<void> {
+let lastLayoutSig = '';
+async function refreshLayout(force = false): Promise<void> {
   try {
     layout = await invoke<LayoutInfo>('get_layout', { windowLabel: WINDOW_LABEL });
   } catch {
     // La barra sigue usable aunque falle la consulta.
   }
   if (layout && presetEl.value !== layout.preset) presetEl.value = layout.preset;
-  renderHeaders();
+  // Suavidad (v0.6.4): si nada cambió, no reconstruir los encabezados.
+  // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
+  // quieto: con muchas pestañas eso se sentía como trabones periódicos.
+  const sig = layout
+    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.tabs.map((t) => `${t.label}:${t.zoom}`).join(',')}`
+    : '';
+  if (force || sig !== lastLayoutSig) {
+    lastLayoutSig = sig;
+    renderHeaders();
+  }
 }
 
 async function open(count: number): Promise<void> {
@@ -389,9 +418,17 @@ if (WINDOW_LABEL !== 'main') {
   const h1 = document.querySelector('.brand h1');
   if (h1) h1.textContent = `Muse Hub · ${WINDOW_LABEL.replace('grupo-', 'Grupo ')}`;
 }
-window.addEventListener('resize', renderHeaders);
+let resizeQueued = false;
+window.addEventListener('resize', () => {
+  if (resizeQueued) return;
+  resizeQueued = true;
+  requestAnimationFrame(() => {
+    resizeQueued = false;
+    renderHeaders();
+  });
+});
 void refreshLayout();
-window.setInterval(() => void refreshLayout(), 1500);
+window.setInterval(() => void refreshLayout(), 4000);
 
 /** Actualizador (v0.4.0): revisa GitHub Releases al arrancar. Si el
  * endpoint/llave todavía son placeholders, falla en silencio. */
