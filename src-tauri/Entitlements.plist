@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Muse Hub v0.7.1: entitlements ACTIVOS de dispositivo para
+     WKWebView getUserMedia con Hardened Runtime. Sin
+     com.apple.security.device.audio-input / .camera, macOS niega
+     micrófono/cámara aunque Info.plist declare el uso.
+     OJO: NO incluye com.apple.developer.web-browser.public-key-credential
+     (passkeys): ese es restringido, vive en
+     Entitlements.passkeys.plist.example sin activar (ver PASSKEYS.md).
+     Cuando Apple lo apruebe, se agrega AQUÍ y se firma Developer ID. -->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.device.camera</key>
+    <true/>
+</dict>
+</plist>

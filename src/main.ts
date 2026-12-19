@@ -28,6 +28,22 @@ if (IS_PANEL) document.body.classList.add('panel-window', `panel-${PANEL_KIND}`)
 
 const HEADER_HEIGHT = 58; // v0.7.0: header de SOLO 2 filas en todos los contenedores, coincide con lib.rs
 const GAP = 6; // debe coincidir con GAP en lib.rs
+// v0.7.1: scrollbar PRINCIPAL de toda la app, pegada a la derecha.
+// Los webviews nativos viven ENCIMA del HTML: sin reservar esta
+// franja en la matemática (TS y Rust), el contenedor de la derecha
+// la tapa y la barra "desaparece" (bug v0.7.0). Coincide con
+// SCROLLBAR_WIDTH en lib.rs y con #scrollbar en styles.css.
+const SCROLLBAR_WIDTH = 16;
+// v0.7.1: ancho mínimo de contenedor para que el header de 2 filas
+// quepa ordenado sin amontonarse ni recortarse a la derecha. Si no
+// caben las columnas base, se usan menos columnas y se hace scroll
+// por filas. Coincide con MIN_CELL_WIDTH en lib.rs.
+const MIN_CELL_WIDTH = 320;
+/** Ancho útil de la cuadrícula: todo menos la scrollbar principal. */
+function gridWidth(): number {
+  const w = headersEl.clientWidth || gridAreaEl.clientWidth;
+  return Math.max(0, w - SCROLLBAR_WIDTH);
+}
 
 interface TabInfo {
   slot: number;
@@ -148,8 +164,8 @@ let snapTimer: number | undefined;
  * la toolbar de cada contenedor nunca quede cortada arriba; antes la
  * fila parcial de arriba se veía tapada y solo la de abajo se veía bien. */
 function rowHeight(): number {
-  const tabs = layout?.tabs ?? [];
-  const width = headersEl.clientWidth || gridAreaEl.clientWidth;
+  const tabs = visibleTabs();
+  const width = gridWidth();
   const height = headersEl.clientHeight || gridAreaEl.clientHeight;
   if (!tabs.length || !width || !height) return 0;
   const rects = cellRects(tabs.length, -1, width, height, layout?.preset ?? 'libre');
@@ -220,6 +236,13 @@ function activeGroup(): BotGroupInfo | undefined {
 function tabInActiveGroup(tab: TabInfo): boolean {
   const active = layout?.active_group_id ?? '';
   return !active || tab.group_id === active;
+}
+/** v0.7.1: el grupo elegido FILTRA la cuadrícula: solo se dibujan
+ * los contenedores de ese grupo (Todos = todos). Rust hace lo
+ * mismo con los webviews nativos (oculta los demás, sesión
+ * intacta). El botón/dropdown ↗ Ventana de grupo se queda. */
+function visibleTabs(): TabInfo[] {
+  return (layout?.tabs ?? []).filter(tabInActiveGroup);
 }
 /** Búsqueda temporal (v0.6.16): coincidencias primero (la primera
  * al primer recuadro), resto en su orden. Sin búsqueda = original,
@@ -352,11 +375,16 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
   // exacto ancho/alto; la cuadrícula se reajusta al aplicar.
   const custom = parseCustomPreset(preset);
   const [baseCols] = gridDims(n);
-  const cols = custom
+  const wantedCols = custom
     ? Math.min(n, Math.max(1, Math.round(width / custom.w)))
     : preset === '16:9'
       ? Math.max(1, Math.ceil(baseCols / 2))
       : baseCols;
+  // v0.7.1: nunca celdas más angostas que MIN_CELL_WIDTH (salvo
+  // Custom explícito): header ordenado, nada amontonado/recortado.
+  const cols = custom
+    ? wantedCols
+    : Math.min(wantedCols, Math.max(1, Math.floor(width / MIN_CELL_WIDTH)));
   const rows = Math.ceil(n / cols);
   const cellW = width / cols;
   // v0.7.0 sin espacio muerto ni sobreposición: el alto nunca deja
@@ -370,12 +398,15 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
     : height / rows;
   const cellH = Math.max(160, presetH, height / rows);
   const lastRow = n - (rows - 1) * cols;
+  // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
+  // NO se estira (antes esos contenedores salían más anchos que los
+  // demás); queda del mismo tamaño y CENTRADA en el área.
   return Array.from({ length: n }, (_, i) => {
     const row = Math.floor(i / cols);
     const col = i % cols;
     const inRow = row === rows - 1 ? lastRow : cols;
-    const w = width / inRow;
-    return { x: col * w, y: row * cellH, w, h: cellH };
+    const offsetX = (width - inRow * cellW) / 2;
+    return { x: offsetX + col * cellW, y: row * cellH, w: cellW, h: cellH };
   });
 }
 
@@ -449,11 +480,21 @@ async function toggleContainerWindow(tab: TabInfo): Promise<void> {
 
 /** Dibuja los encabezados alineados con las celdas que Rust posiciona. */
 function renderHeaders(): void {
-  const tabs = layout?.tabs ?? [];
-  countEl.textContent = String(tabs.length);
-  restoreGridEl.hidden = !layout?.focused_label;
+  const allTabs = layout?.tabs ?? [];
+  // v0.7.1: cuadrícula filtrada por el grupo elegido.
+  const tabs = visibleTabs();
+  countEl.textContent = String(allTabs.length);
+  restoreGridEl.hidden = !layout?.focused_label
+    || !tabs.some((t) => t.label === layout?.focused_label);
   emptyEl.style.display = tabs.length === 0 ? 'block' : 'none';
   if (tabs.length === 0) {
+    if (allTabs.length > 0) {
+      const active = activeGroup();
+      emptyEl.innerHTML = '';
+      const span = document.createElement('span');
+      span.textContent = `Sin bots de ${active?.name ?? 'ese grupo'} en esta ventana. Elige Todos para ver los ${allTabs.length}, o abre su ventana con ↗ Ventana de grupo.`;
+      emptyEl.appendChild(span);
+    }
     headersEl.replaceChildren();
     return;
   }
@@ -500,9 +541,9 @@ function renderHeaders(): void {
     posInput.type = 'number';
     posInput.className = 'tab-pos';
     posInput.min = '1';
-    posInput.max = String(tabs.length);
+    posInput.max = String(allTabs.length);
     posInput.value = String(posOf(tab));
-    posInput.title = `Número de pestaña: escribe otro lugar (1-${tabs.length}) y Enter para moverla`;
+    posInput.title = `Número de pestaña: escribe otro lugar (1-${allTabs.length}) y Enter para moverla`;
     posInput.setAttribute('aria-label', posInput.title);
     posInput.addEventListener('click', (event) => event.stopPropagation());
     posInput.addEventListener('focus', () => posInput.select());
@@ -737,10 +778,13 @@ function renderHeaders(): void {
           false))
         .catch((error: unknown) => showMessage(String(error), true));
     }));
-    // Fila 2 ordenada por categoría: navegación/URL primero, sesión al final.
-    if (row2.children.length === 11) {
+    // Fila 2 ordenada por categoría: navegación/URL primero, sesión
+    // al final. Orden fijo y explícito (v0.7.1: nada "fuera de su
+    // lugar" aunque cambie el número de botones).
+    {
       const kids = [...row2.children];
-      row2.replaceChildren(...[4,5,6,7,8,9,10,0,1,2,3].map((i) => kids[i]));
+      const order = [4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 3].filter((i) => i < kids.length);
+      row2.replaceChildren(...order.map((i) => kids[i]));
     }
     row1.setAttribute('aria-label', 'Contenedor: número, nombre, tabs internas y vista');
     row2.setAttribute('aria-label', 'Contenedor: navegación, URL y sesión');
@@ -757,8 +801,10 @@ function renderHeaders(): void {
  * reconstruir DOM (antes cada frame de rueda recreaba 25-50 headers
  * con inputs/botones: brincos y desync con las webviews nativas). */
 function positionHeaders(): void {
-  const tabs = layout?.tabs ?? [];
-  const width = headersEl.clientWidth;
+  const tabs = visibleTabs();
+  // v0.7.1: la cuadrícula nunca entra a la franja de la scrollbar
+  // principal de la derecha.
+  const width = gridWidth();
   const height = headersEl.clientHeight;
   if (!tabs.length || !width || !height) return;
   const focusedIdx = tabs.findIndex((t) => t.label === layout?.focused_label);
@@ -767,12 +813,14 @@ function positionHeaders(): void {
   maxScroll = focusedIdx >= 0 ? 0 : Math.max(0, contentH - height);
   if (scrollY > maxScroll) scrollY = maxScroll;
   const offset = focusedIdx >= 0 ? 0 : scrollY;
-  scrollbarEl.style.display = maxScroll > 0 ? 'block' : 'none';
-  if (maxScroll > 0) {
-    const thumbH = Math.max(40, (height / contentH) * height);
-    thumbEl.style.height = `${thumbH}px`;
-    thumbEl.style.top = `${(scrollY / maxScroll) * (height - thumbH)}px`;
-  }
+  // v0.7.1: scrollbar principal SIEMPRE visible a toda la derecha
+  // (pidió Damian); sin scroll el thumb llena todo el alto.
+  scrollbarEl.style.display = 'block';
+  const thumbH = maxScroll > 0
+    ? Math.max(40, (height / contentH) * height)
+    : height;
+  thumbEl.style.height = `${thumbH}px`;
+  thumbEl.style.top = `${maxScroll > 0 ? (scrollY / maxScroll) * (height - thumbH) : 0}px`;
   const preview = focusedIdx >= 0 ? [] : previewLabels();
   const orderIdx = new Map<string, number>();
   if (preview.length) {
@@ -790,21 +838,27 @@ function positionHeaders(): void {
     cell.frame.className = `tab-frame${i === focusedIdx ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
     cell.frame.style.display = visible ? '' : 'none';
     if (visible) {
-      const fx = Math.max(rect.x + 1, 0);
-      const fy = Math.max(rect.y + 1, 0);
+      // Marco a toda la celda: el borde de grupo de 4px se ve
+      // completo alrededor del header/webview (inset GAP/2).
+      const fx = Math.max(rect.x, 0);
+      const fy = Math.max(rect.y, 0);
       cell.frame.style.left = `${fx}px`;
       cell.frame.style.top = `${fy}px`;
-      cell.frame.style.width = `${Math.max(0, Math.min(rect.x + rect.w - 1, width) - fx)}px`;
-      cell.frame.style.height = `${Math.max(0, Math.min(rect.y + rect.h - 1, height) - fy)}px`;
+      cell.frame.style.width = `${Math.max(0, Math.min(rect.x + rect.w, width) - fx)}px`;
+      cell.frame.style.height = `${Math.max(0, Math.min(rect.y + rect.h, height) - fy)}px`;
     }
     const showHeader = visible && rect.y < height - hh && rect.y + rect.h > hh * 0.6;
     cell.header.style.display = showHeader ? '' : 'none';
     if (showHeader) {
       cell.header.classList.toggle('compact', hh < HEADER_HEIGHT);
+      // Header centrado en su celda, mismo inset que el webview
+      // (GAP/2 por lado): nada se sale ni tapa al vecino. Si la
+      // fila va parcial arriba, el header se pega arriba completo
+      // (igual que Rust pega el webview debajo de él).
       cell.header.style.left = `${Math.max(rect.x + GAP / 2, 0)}px`;
       cell.header.style.top = `${rect.y < 0 ? 0 : rect.y + GAP / 2}px`;
-      cell.header.style.width = `${Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0))}px`;
-      cell.header.style.height = `${hh - GAP / 2}px`;
+      cell.header.style.width = `${Math.max(0, Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0)))}px`;
+      cell.header.style.height = `${hh - GAP}px`;
     }
   });
 }
@@ -2059,7 +2113,7 @@ function renderGroupChips(): void {
       ...groups().map((g) => new Option(`${g.name} (${g.here})`, g.id)),
     );
     sel.value = groups().some((g) => g.id === activeId) ? activeId : '';
-    sel.title = 'Grupo activo: filtra la lista/búsqueda y el envío va solo a ese grupo';
+    sel.title = 'Grupo activo: la cuadrícula muestra SOLO ese grupo (Todos = todos) y el envío va solo a ese grupo';
     winSel.replaceChildren(
       new Option('↗ Ventana de grupo…', ''),
       ...groups().map((g) => new Option(`↗ ${g.name}`, g.id)),
@@ -2114,12 +2168,13 @@ async function setActiveGroup(groupId: string): Promise<void> {
   try {
     await invoke('set_active_group', { windowLabel: WINDOW_LABEL, groupId });
     listGroupFilter = null;
+    scrollY = 0;
     await refreshLayout(true);
     const active = activeGroup();
     showMessage(
       active
-        ? `Toolbar de ${active.name} activa: lista y envío solo para ese grupo.`
-        : 'Toolbar de todos los bots.',
+        ? `Cuadrícula solo de ${active.name}: ${visibleTabs().length} contenedor(es). ↗ Ventana de grupo sigue disponible.`
+        : 'Cuadrícula con todos los bots.',
       false,
     );
     if (listMode) renderListPanel();

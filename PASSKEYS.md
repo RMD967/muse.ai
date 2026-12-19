@@ -18,6 +18,10 @@ vive en los procesos de WebKit/AuthenticationServices.
 
 ## Qué quedó preparado en v0.6.12
 
+- `src-tauri/Entitlements.plist` (v0.7.1, ACTIVO): solo micrófono/cámara
+  (`com.apple.security.device.audio-input` / `.camera`) para WKWebView.
+  No trae el entitlement de passkeys; cuando Apple lo apruebe se agrega
+  a este mismo archivo.
 - `src-tauri/Info.plist`: declara los esquemas `http`/`https` y tipos
   HTML, requisito de Apple para pedir el entitlement. No convierte a
   Muse Hub en navegador predeterminado.

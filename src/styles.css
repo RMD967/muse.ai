@@ -576,3 +576,57 @@ input.tab-rename-input {
 .custom-size[hidden] { display: none; }
 .custom-size input { width: 72px; min-width: 0; flex: 0 0 auto; padding: 8px; font-size: 13px; }
 .custom-size button { padding: 8px 10px; font-size: 13px; }
+
+
+/* v0.7.1: scrollbar PRINCIPAL de toda la app a la derecha, siempre
+   visible y a todo el alto del área de cuadrícula. La matemática
+   (main.ts/lib.rs) reserva estos 16px: ningún contenedor/webview
+   nativo la tapa. Distinta de la barra gruesa por contenedor que
+   se quitó en v0.7.0. */
+#scrollbar {
+  display: block;
+  width: 16px;
+  background: #232040;
+  border-left: 1px solid #3a3760;
+  z-index: 30;
+}
+#scroll-thumb { left: 2px; right: 2px; background: #a259ff; }
+body.panel-window .grid-area > #scrollbar { display: none !important; }
+
+/* v0.7.1 contenedor ordenado: header de 2 filas con controles
+   compactos de tamaño fijo; solo título y URL absorben ancho con
+   ellipsis. Nada se amontona, nada se recorta a la derecha, todo
+   en su lugar en TODOS los contenedores por igual. */
+.tab-header { padding: 3px 6px; gap: 2px; }
+.tab-row { gap: 4px; height: 24px; }
+.tab-row button.tab-btn {
+  padding: 2px 5px; font-size: 11.5px; line-height: 1.25;
+  min-width: 22px; text-align: center; border-radius: 6px;
+}
+.tab-row .drag-handle { font-size: 11px; padding: 0; }
+.tab-row input.tab-pos { width: 24px; min-width: 24px; }
+.tab-row .tab-title { font-size: 12.5px; }
+.tab-row .tab-zoom { min-width: 34px; font-size: 11px; }
+button.tab-add-top { padding: 2px 6px; font-size: 11px; }
+.inner-chips-top { max-width: 30%; }
+.tab-nav-row input.tab-url {
+  min-width: 28px; padding: 2px 6px; font-size: 11.5px; height: 22px;
+}
+
+
+/* v0.7.1: borde de GRUPO del contenedor 4px, bien notorio, en el
+   color del grupo (inline desde main.ts; morado si no tiene grupo).
+   El marco va a toda la celda y el header/webview llevan inset
+   GAP/2, así el borde se ve completo sin tapar contenido. */
+.tab-frame { border-width: 4px; border-radius: 12px; }
+.tab-frame.focused { border-width: 4px; box-shadow: 0 0 14px rgba(162, 89, 255, 0.65); }
+.tab-frame.match { border-width: 4px; }
+
+/* v0.7.1 Herramientas sin espacio muerto arriba: el aviso
+   (.panel-message) heredaba flex-basis 220px de la barra horizontal
+   y en columna eso era un hueco de 220px bajo el título. */
+.tools-box { justify-content: flex-start; }
+.tools-box > h2 { margin: 0; }
+.panel-message { flex: 0 0 auto; }
+.panel-message:empty { display: none; }
+body.panel-window .link-dialog-box { padding-top: 14px; }

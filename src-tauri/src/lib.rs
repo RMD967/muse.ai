@@ -68,6 +68,15 @@ fn control_bar_height(collapsed: bool) -> f64 {
 const HEADER_HEIGHT: f64 = 58.0;
 const MAX_TABS: usize = 50;
 const GAP: f64 = 6.0;
+/// v0.7.1: scrollbar PRINCIPAL de toda la app pegada a la derecha.
+/// Los webviews nativos viven encima del HTML, así que relayout
+/// reserva esta franja y ningún contenedor la tapa. Coincide con
+/// SCROLLBAR_WIDTH en main.ts y #scrollbar en styles.css.
+const SCROLLBAR_WIDTH: f64 = 16.0;
+/// v0.7.1: ancho mínimo de contenedor para que el header de 2 filas
+/// quepa ordenado sin amontonarse ni recortarse; si no caben las
+/// columnas base, menos columnas y scroll por filas. Igual main.ts.
+const MIN_CELL_WIDTH: f64 = 320.0;
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 2.0;
 
@@ -280,6 +289,18 @@ fn move_tab_in_vec(tabs: &mut Vec<TabInfo>, label: &str, to_position: u64) -> Op
 
 /// Orden de despliegue con búsqueda temporal: coincidencias primero
 /// (en su orden original), luego el resto. Sin preview = original.
+/// v0.7.1: el grupo elegido filtra la cuadrícula. "" (Todos) =
+/// todos; con grupo, solo sus contenedores se posicionan/muestran
+/// y los demás webviews se ocultan (sesión intacta). Igual que
+/// visibleTabs() en main.ts.
+fn visible_tabs(win: &WindowState) -> Vec<&TabInfo> {
+    win.tabs
+        .iter()
+        .filter(|t| win.active_group_id.is_empty() || t.group_id == win.active_group_id)
+        .collect()
+}
+
+#[allow(dead_code)] // usado por tests; relayout filtra por grupo primero
 fn preview_order<'a>(tabs: &'a [TabInfo], preview: &[String]) -> Vec<&'a TabInfo> {
     if preview.is_empty() {
         return tabs.iter().collect();
@@ -759,12 +780,19 @@ fn cell_rects(
     // alto: columnas según el ancho pedido, aspecto exacto.
     let custom = parse_custom_preset(preset);
     let (base_cols, _) = grid_dims(n);
-    let cols = if let Some((cw, _)) = custom {
+    let wanted_cols = if let Some((cw, _)) = custom {
         ((width / cw).round() as usize).clamp(1, n)
     } else if preset == "16:9" {
         base_cols.div_ceil(2).max(1)
     } else {
         base_cols
+    };
+    // v0.7.1: nunca celdas más angostas que MIN_CELL_WIDTH (salvo
+    // Custom explícito); igual que main.ts.
+    let cols = if custom.is_some() {
+        wanted_cols
+    } else {
+        wanted_cols.min(((width / MIN_CELL_WIDTH).floor() as usize).max(1))
     };
     let rows = n.div_ceil(cols);
     let cell_w = width / cols as f64;
@@ -784,13 +812,20 @@ fn cell_rects(
     };
     let cell_h = preset_h.max(area_height / rows as f64).max(160.0);
     let last_row = n - (rows - 1) * cols;
+    // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
+    // NO se estira; mismo tamaño que las demás y CENTRADA.
     (0..n)
         .map(|i| {
             let row = i / cols;
             let col = i % cols;
             let in_row = if row == rows - 1 { last_row } else { cols };
-            let w = width / in_row as f64;
-            (col as f64 * w, row as f64 * cell_h, w, cell_h)
+            let offset_x = (width - in_row as f64 * cell_w) / 2.0;
+            (
+                offset_x + col as f64 * cell_w,
+                row as f64 * cell_h,
+                cell_w,
+                cell_h,
+            )
         })
         .collect()
 }
@@ -905,6 +940,35 @@ fn relayout(app: &AppHandle, window_label: &str) {
     if win.tabs.is_empty() {
         return;
     }
+    // v0.7.1: cuadrícula filtrada por el grupo elegido. Los
+    // contenedores fuera del grupo se ocultan (todas sus tabs
+    // internas); al volver a Todos reaparecen con su sesión.
+    let visible = visible_tabs(&win);
+    if visible.len() != win.tabs.len() {
+        for tab in win
+            .tabs
+            .iter()
+            .filter(|t| !visible.iter().any(|v| v.label == t.label))
+        {
+            for (_, inner_label, _) in tab.all_inners() {
+                let was_visible = layout_cache()
+                    .lock()
+                    .map(|c| c.get(&inner_label).map(|v| v.4).unwrap_or(true))
+                    .unwrap_or(true);
+                if was_visible {
+                    if let Some(wv) = app.get_webview(&inner_label) {
+                        let _ = wv.hide();
+                    }
+                    if let Ok(mut cache) = layout_cache().lock() {
+                        cache.insert(inner_label, (0, 0, 0, 0, false));
+                    }
+                }
+            }
+        }
+    }
+    if visible.is_empty() {
+        return;
+    }
     let (Ok(inner), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
         return;
     };
@@ -918,12 +982,15 @@ fn relayout(app: &AppHandle, window_label: &str) {
         return;
     }
     let area_height = (height - bar_h).max(0.0);
+    // v0.7.1: la cuadrícula vive a la izquierda de la scrollbar
+    // principal; ningún webview nativo entra a esa franja derecha.
+    let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
     let focused = win
         .focused_label
         .as_ref()
-        .and_then(|label| win.tabs.iter().position(|t| &t.label == label));
-    let rects = cell_rects(win.tabs.len(), focused, width, area_height, &win.preset);
-    let max_scroll = (content_height(win.tabs.len(), focused, width, area_height, &win.preset)
+        .and_then(|label| visible.iter().position(|t| &t.label == label));
+    let rects = cell_rects(visible.len(), focused, grid_width, area_height, &win.preset);
+    let max_scroll = (content_height(visible.len(), focused, grid_width, area_height, &win.preset)
         - area_height)
         .max(0.0);
     let scroll = if focused.is_some() {
@@ -935,10 +1002,21 @@ fn relayout(app: &AppHandle, window_label: &str) {
     // Búsqueda temporal (v0.6.16): coincidencias al frente sin tocar
     // position; con enfoque manda el enfoque. Al limpiar la búsqueda
     // el preview queda vacío y todo vuelve a su lugar original.
-    let ordered: Vec<&TabInfo> = if focused.is_some() {
-        win.tabs.iter().collect()
+    let ordered: Vec<&TabInfo> = if focused.is_some() || win.search_preview_labels.is_empty() {
+        visible.clone()
     } else {
-        preview_order(&win.tabs, &win.search_preview_labels)
+        let mut out: Vec<&TabInfo> = win
+            .search_preview_labels
+            .iter()
+            .filter_map(|label| visible.iter().find(|t| &t.label == label).copied())
+            .collect();
+        out.extend(
+            visible
+                .iter()
+                .filter(|t| !win.search_preview_labels.contains(&t.label))
+                .copied(),
+        );
+        out
     };
     for (tab, (cx, cy, cw, ch)) in ordered.into_iter().zip(rects) {
         // Tabs internas (v0.6.19): solo la activa se posiciona/muestra;
@@ -1000,12 +1078,17 @@ fn relayout(app: &AppHandle, window_label: &str) {
         } else {
             HEADER_HEIGHT
         };
-        // Clamp duro: la webview nunca tapa el header de su contenedor.
-        let y = (bar_h + header_top + header_h).max(bar_h + header_h);
+        // Clamp duro: el webview cubre TODO el contenido de su
+        // contenedor debajo del header, centrado con el mismo inset
+        // GAP/2 por lado que el header/frame, y nunca se sale: ni
+        // tapa el header, ni entra a la scrollbar principal de la
+        // derecha, ni se pasa por abajo. Header HTML: top
+        // header_top, alto header_h-GAP; el webview empieza justo
+        // debajo, sin franja muerta entre header y página.
+        let y = (bar_h + header_top + header_h - GAP / 2.0).max(bar_h + header_h - GAP / 2.0);
         let bottom = (bar_h + cell_bottom - GAP / 2.0).min(height);
         let x = (cx + GAP / 2.0).max(0.0);
-        // v0.7.0: sin franja de scroll a la derecha; ancho completo.
-        let right = (cx + cw - GAP / 2.0).min(width);
+        let right = (cx + cw - GAP / 2.0).min(grid_width);
         let w = right - x;
         let h = bottom - y;
         if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 8.0 || h < 8.0 {
@@ -2219,12 +2302,14 @@ async fn scroll_grid_by(
             .unwrap_or(false)
     };
     let area_height = (inner.height as f64 / scale - control_bar_height(collapsed)).max(0.0);
+    // v0.7.1: mismo ancho útil que relayout (sin scrollbar principal).
+    let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
     let applied = with_window(&state, &window_label, |win| {
-        let rects = cell_rects(win.tabs.len(), None, width, area_height, &win.preset);
+        let n = visible_tabs(win).len();
+        let rects = cell_rects(n, None, grid_width, area_height, &win.preset);
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
-        let max_scroll = (content_height(win.tabs.len(), None, width, area_height, &win.preset)
-            - area_height)
-            .max(0.0);
+        let max_scroll =
+            (content_height(n, None, grid_width, area_height, &win.preset) - area_height).max(0.0);
         if row_h > 0.0 {
             win.scroll_y = (win.scroll_y + rows * row_h).clamp(0.0, max_scroll);
             // Encaje por fila, salvo el fondo exacto.
@@ -3521,9 +3606,10 @@ async fn open_tabs_with_urls(
     Ok(opened)
 }
 
-/// Clic en chip de grupo = toolbar de ese grupo (v0.6.15): queda
-/// activo (persistente por ventana), filtra lista/búsqueda y el
-/// broadcast de la barra va solo a sus bots. "" = todos.
+/// Grupo elegido (v0.6.15, filtro de cuadrícula v0.7.1): queda
+/// activo (persistente por ventana), la cuadrícula muestra SOLO
+/// ese grupo, filtra lista/búsqueda y el broadcast va solo a sus
+/// bots. "" = Todos. El dropdown ↗ Ventana de grupo se queda.
 #[tauri::command]
 async fn set_active_group(
     app: AppHandle,
@@ -3542,9 +3628,11 @@ async fn set_active_group(
             .find(|w| w.label == window_label)
             .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
         win.active_group_id = group_id;
+        win.scroll_y = 0.0;
         win.active_group_id.clone()
     };
     persist(&app);
+    schedule_relayout(&app, &window_label);
     Ok(applied)
 }
 
@@ -3578,6 +3666,9 @@ async fn assign_tab_group(
         n
     };
     persist(&app);
+    // v0.7.1: si la cuadrícula está filtrada por grupo, reasignar
+    // puede sacar/meter contenedores del filtro al instante.
+    schedule_relayout(&app, &window_label);
     Ok(changed)
 }
 
@@ -3714,6 +3805,15 @@ async fn delete_bot_group(
         n
     };
     persist(&app);
+    // v0.7.1: borrar el grupo activo limpia el filtro en todas las
+    // ventanas; reposicionar para que reaparezcan los contenedores.
+    let labels: Vec<String> = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.windows.iter().map(|w| w.label.clone()).collect()
+    };
+    for label in labels {
+        schedule_relayout(&app, &label);
+    }
     Ok(unassigned)
 }
 
@@ -5248,12 +5348,20 @@ mod tests {
 
     #[test]
     fn grid_fills_area_without_dead_space() {
-        // v0.7.0: 21 en 1000x900 libre llena exacto; última fila
-        // (1 celda) a todo el ancho; preset bajo se estira al área.
-        let rects = cell_rects(21, None, 1000.0, 900.0, "libre");
+        // v0.7.1: 21 en 1900x900 libre = 5 cols; TODOS iguales sin
+        // excepción (la última fila de 1 NO se estira: mismo ancho
+        // que las demás y centrada), sin hueco abajo.
+        let rects = cell_rects(21, None, 1900.0, 900.0, "libre");
         let bottom = rects.iter().map(|r| r.1 + r.3).fold(0.0, f64::max);
         assert!((bottom - 900.0).abs() < 0.01);
-        assert!((rects[20].2 - 1000.0).abs() < 0.01);
+        assert!(rects.iter().all(|r| (r.2 - rects[0].2).abs() < 0.01));
+        assert!(rects.iter().all(|r| (r.3 - rects[0].3).abs() < 0.01));
+        assert!((rects[20].0 - (1900.0 - rects[20].2) / 2.0).abs() < 0.01);
+        // Ancho mínimo: 50 en 1900 no baja de MIN_CELL_WIDTH por
+        // celda (menos columnas, más filas con scroll).
+        let many = cell_rects(50, None, 1900.0, 900.0, "libre");
+        assert!(many[0].2 >= MIN_CELL_WIDTH);
+        assert!(many.iter().all(|r| (r.2 - many[0].2).abs() < 0.01));
         // Preset 1920x1080: cada contenedor ocupa 2x2 celdas base.
         // 21 -> base 5x5, super 3 cols de 600px en 1800 de ancho.
         let wide = cell_rects(21, None, 1800.0, 900.0, "16:9");

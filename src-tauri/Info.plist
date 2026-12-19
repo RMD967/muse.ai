@@ -22,6 +22,15 @@
             <string>Viewer</string>
         </dict>
     </array>
+    <!-- v0.7.1 micrófono/cámara en WKWebView: sin estas claves macOS
+         niega getUserMedia (dictado, llamadas) sin preguntar. Con
+         ellas, macOS muestra su prompt TCC la primera vez y Damian
+         decide en Ajustes > Privacidad. El delegate de wry concede
+         el permiso web; el gate real es TCC + entitlements. -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Muse Hub usa el micrófono solo cuando una página abierta en un contenedor lo solicita, por ejemplo dictado por voz o una llamada.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Muse Hub usa la cámara solo cuando una página abierta en un contenedor lo solicita, por ejemplo una videollamada.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
