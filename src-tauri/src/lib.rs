@@ -1,4 +1,4 @@
-//! Muse Hub v0.6.0: cuadrícula de pestañas por ventana, cada pestaña
+//! Muse Hub v0.6.1: cuadrícula de pestañas por ventana, cada pestaña
 //! con cookies propias; grupos = ventanas nuevas independientes;
 //! estado persistido en disco para restaurar al reabrir la app.
 //!
@@ -20,13 +20,14 @@
 //!   ventana restaura todo al reabrir; cerrar una pestaña con ✕ o
 //!   "Cerrar todas" sí la quita del guardado.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::webview::WebviewBuilder;
+use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 const CONTROL_BAR_HEIGHT: f64 = 104.0;
@@ -224,6 +225,33 @@ fn content_height(n: usize, focused: Option<usize>, width: f64, area_height: f64
         .fold(0.0, f64::max)
 }
 
+/// Relayout diferido y coalescido (fix crashes macOS de Cursor, PR #2):
+/// aplicar bounds de webviews hijos sincrónicamente dentro del callback
+/// de resize/rueda tumba AppKit. Se espera al siguiente turno del hilo
+/// principal y se juntan ráfagas por ventana.
+fn schedule_relayout(app: &AppHandle, window_label: &str) {
+    use std::sync::OnceLock;
+    static PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let pending = PENDING.get_or_init(|| Mutex::new(HashSet::new()));
+    {
+        let Ok(mut guard) = pending.lock() else { return };
+        if !guard.insert(window_label.to_string()) {
+            return; // ya hay uno en cola: coalescer
+        }
+    }
+    let handle = app.clone();
+    let label = window_label.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        if let Ok(mut guard) = pending.lock() {
+            guard.remove(&label);
+        }
+        let h = handle.clone();
+        let l = label.clone();
+        let _ = handle.run_on_main_thread(move || relayout(&h, &l));
+    });
+}
+
 fn relayout(app: &AppHandle, window_label: &str) {
     let Some(window) = app.get_window(window_label) else { return };
     let win: WindowState = {
@@ -240,6 +268,10 @@ fn relayout(app: &AppHandle, window_label: &str) {
     let (Ok(inner), Ok(scale)) = (window.inner_size(), window.scale_factor()) else { return };
     let width = inner.width as f64 / scale;
     let height = inner.height as f64 / scale;
+    // Frames inválidos fuera (fix PR #2): nada de NaN/cero a AppKit.
+    if !width.is_finite() || !height.is_finite() || width < 50.0 || height < CONTROL_BAR_HEIGHT + 50.0 {
+        return;
+    }
     let area_height = (height - CONTROL_BAR_HEIGHT).max(0.0);
     let focused = win
         .focused_label
@@ -269,6 +301,9 @@ fn relayout(app: &AppHandle, window_label: &str) {
         if y < CONTROL_BAR_HEIGHT + HEADER_HEIGHT {
             h = (h - (CONTROL_BAR_HEIGHT + HEADER_HEIGHT - y)).max(1.0);
             y = CONTROL_BAR_HEIGHT + HEADER_HEIGHT;
+        }
+        if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 1.0 || h < 1.0 {
+            continue;
         }
         let _ = webview.set_position(LogicalPosition::new(x, y));
         let _ = webview.set_size(LogicalSize::new(w, h));
@@ -301,9 +336,25 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
             continue;
         }
         let Ok(url) = normalize_url(&tab.url) else { continue };
+        let app_for_link = app.clone();
+        let win_for_link = window_label.to_string();
         let result = window.add_child(
             WebviewBuilder::new(&tab.label, WebviewUrl::External(url))
-                .profile_identifier(profile_id(window_index, tab.slot)),
+                .profile_identifier(profile_id(window_index, tab.slot))
+                // Popups / window.open (v0.6.1): no abrir ventana nativa;
+                // preguntar en la barra de control dónde abrir el link
+                // (navegador predeterminado / pestaña existente / nueva).
+                // La navegación interna normal no pasa por aquí.
+                .on_new_window(move |url, _features| {
+                    if url.scheme() == "http" || url.scheme() == "https" {
+                        let _ = app_for_link.emit_to(
+                            &win_for_link,
+                            "external-link",
+                            serde_json::json!({ "url": url.to_string() }),
+                        );
+                    }
+                    NewWindowResponse::Deny
+                }),
             LogicalPosition::new(0.0, CONTROL_BAR_HEIGHT + HEADER_HEIGHT),
             LogicalSize::new(100.0, 100.0),
         );
@@ -326,7 +377,7 @@ fn watch_resize(app: &AppHandle, window_label: &str) {
         let label = window_label.to_string();
         window.on_window_event(move |event| {
             if let WindowEvent::Resized(_) = event {
-                relayout(&handle, &label);
+                schedule_relayout(&handle, &label);
             }
         });
     }
@@ -569,8 +620,47 @@ async fn set_scroll(app: AppHandle, state: State<'_, Mutex<AppState>>, window_la
         win.scroll_y = scroll_y.max(0.0);
         win.scroll_y
     })?;
-    relayout(&app, &window_label);
+    schedule_relayout(&app, &window_label);
     Ok(applied)
+}
+
+/// Abrir link en el navegador predeterminado de la Mac (v0.6.1).
+#[tauri::command]
+async fn open_external(url: String) -> Result<(), String> {
+    let url = normalize_url(&url)?;
+    std::process::Command::new("open")
+        .arg(url.as_str())
+        .spawn()
+        .map_err(|e| format!("No se pudo abrir el navegador: {e}"))?;
+    Ok(())
+}
+
+/// Navegar una pestaña existente a otra URL (selector de links, v0.6.1).
+#[tauri::command]
+async fn navigate_tab(app: AppHandle, label: String, url: String) -> Result<(), String> {
+    let url = normalize_url(&url)?;
+    app.get_webview(&label)
+        .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
+        .navigate(url)
+        .map_err(|e| format!("No se pudo navegar la pestaña: {e}"))
+}
+
+/// Ocultar/mostrar pestañas para que el diálogo de links se vea
+/// (los webviews nativos tapan el HTML de la cuadrícula).
+#[tauri::command]
+async fn set_tabs_visible(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, visible: bool) -> Result<(), String> {
+    let labels: Vec<String> = with_window(&state, &window_label, |win| {
+        win.tabs.iter().map(|t| t.label.clone()).collect()
+    })?;
+    for label in labels {
+        if let Some(wv) = app.get_webview(&label) {
+            if visible { let _ = wv.show(); } else { let _ = wv.hide(); }
+        }
+    }
+    if visible {
+        schedule_relayout(&app, &window_label);
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -609,6 +699,9 @@ pub fn run() {
             set_focus,
             set_preset,
             set_scroll,
+            open_external,
+            navigate_tab,
+            set_tabs_visible,
             get_layout
         ])
         .run(tauri::generate_context!())
