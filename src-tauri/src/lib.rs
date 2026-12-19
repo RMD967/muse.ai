@@ -1,4 +1,4 @@
-//! Muse Hub v0.6.11: cuadrícula de pestañas por ventana, cada pestaña
+//! Muse Hub v0.6.12: cuadrícula de pestañas por ventana, cada pestaña
 //! con cookies propias; grupos = ventanas nuevas independientes;
 //! estado persistido en disco para restaurar al reabrir la app.
 //!
@@ -23,6 +23,13 @@
 //!   state.json; las cookies del perfil compartido persisten tras
 //!   reiniciar igual que las de cada pestaña (profile_identifier
 //!   estable con namespace propio, sin tocar los perfiles por slot).
+//! - Passkeys (v0.6.12): WKWebView solo autoriza WebAuthn para sitios
+//!   arbitrarios con el entitlement restringido de Apple
+//!   com.apple.developer.web-browser.public-key-credential (aprobación
+//!   + provisioning profile + firma Developer ID; ver PASSKEYS.md).
+//!   Sin eso no hay código que lo habilite; se dejó la preparación
+//!   (Info.plist http/https, plantilla de entitlements sin activar)
+//!   y una sonda en Herramientas para verificar el estado en vivo.
 //! - Persistencia (v0.6.0): state.json en app_data_dir guarda ventanas,
 //!   pestañas (slot, URL actual, zoom) y preset. Cerrar la app o una
 //!   ventana restaura todo al reabrir; cerrar una pestaña con ✕ o
@@ -1548,6 +1555,78 @@ async fn clear_shared_profile(app: AppHandle, id: String) -> Result<String, Stri
     })?
 }
 
+/// Sonda de passkeys (v0.6.12): pregunta a una pestaña si WKWebView
+/// reporta autenticador de plataforma (Touch ID/iCloud Keychain).
+/// Sin el entitlement restringido de Apple devuelve "no-disponible"
+/// (ver PASSKEYS.md); con él, "disponible". Solo lectura, no crea
+/// ni usa ninguna credencial.
+#[tauri::command]
+async fn probe_passkeys(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+) -> Result<String, String> {
+    let label = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let win = guard
+            .windows
+            .iter()
+            .find(|w| w.label == window_label)
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+        win.tabs
+            .iter()
+            .find(|t| !t.suspended)
+            .map(|t| t.label.clone())
+            .ok_or_else(|| "Abre una pestaña primero para probar passkeys.".to_string())?
+    };
+    const PROBE_JS: &str = r#"
+(() => {
+  window.__museHubPasskeyProbe = 'pending';
+  try {
+    if (!window.PublicKeyCredential) {
+      window.__museHubPasskeyProbe = 'sin-PublicKeyCredential';
+    } else if (!PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable) {
+      window.__museHubPasskeyProbe = 'sin-isUVPAA';
+    } else {
+      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+        .then(v => { window.__museHubPasskeyProbe = v ? 'disponible' : 'no-disponible'; })
+        .catch(e => { window.__museHubPasskeyProbe = 'error:' + (e && e.name ? e.name : 'desconocido'); });
+    }
+  } catch (e) {
+    window.__museHubPasskeyProbe = 'error:' + (e && e.name ? e.name : 'desconocido');
+  }
+  return 'ok';
+})()
+"#;
+    let label2 = label.clone();
+    on_main(&app, move |app| {
+        app.get_webview(&label2)
+            .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
+            .eval(PROBE_JS)
+            .map_err(|e| format!("No se pudo sondear la pestaña: {e}"))
+    })??;
+    // eval no espera promesas: dar tiempo y leer el resultado.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let _ = on_main(&app, move |app| {
+        if let Some(wv) = app.get_webview(&label) {
+            let _ = wv.eval_with_callback(
+                "String(window.__museHubPasskeyProbe || 'sin-resultado')",
+                move |raw| { let _ = tx.send(parse_eval_string(&raw)); },
+            );
+        }
+    });
+    let result = rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap_or_else(|_| "sin-resultado".to_string());
+    Ok(match result.as_str() {
+        "disponible" => "Passkeys disponibles en WKWebView: el autenticador de plataforma responde.".to_string(),
+        "no-disponible" => "Passkeys NO disponibles todavía: WKWebView no reporta autenticador de plataforma (falta el entitlement de Apple, ver PASSKEYS.md). Usa 'Try another way' (SMS/authenticator) o el perfil compartido.".to_string(),
+        "sin-PublicKeyCredential" => "Este WKWebView no expone PublicKeyCredential: passkeys no disponibles (ver PASSKEYS.md).".to_string(),
+        other => format!("Sonda de passkeys: {other} (ver PASSKEYS.md)."),
+    })
+}
+
 /// Silenciar pestaña (v0.6.6): WKWebView no expone mute nativo a Tauri;
 /// se silencian los <audio>/<video> actuales y los que aparezcan
 /// (MutationObserver). Mejor esfuerzo, documentado.
@@ -2395,6 +2474,7 @@ pub fn run() {
             set_shared_profile_enabled,
             open_shared_login,
             clear_shared_profile,
+            probe_passkeys,
             set_tabs_visible,
             broadcast_message,
             broadcast_cancel,

@@ -143,6 +143,12 @@
         <h3>Perfiles compartidos (OAuth)</h3>
         <p class="tools-small">Una sola sesión persistente por servicio para los popups de conexión de todas las pestañas. Cada Muse conserva su propia sesión; solo se comparte el servicio activado. Ojo: si activas Google, todas las Muse conectan la misma cuenta de Google.</p>
         <div id="shared-profiles" class="tools-small"></div>
+        <h3>Passkeys</h3>
+        <p class="tools-small">WKWebView solo permite passkeys de sitios como Google/GitHub con un entitlement especial que Apple aprueba por app (ver PASSKEYS.md). Mientras tanto usa "Try another way" (SMS/authenticator) o inicia sesión una vez en el perfil compartido.</p>
+        <div class="tools-row">
+          <button id="probe-passkeys">Probar passkeys en una pestaña</button>
+        </div>
+        <div id="passkey-probe-result" class="tools-small"></div>
         <label>Plantilla
           <span class="tools-row">
             <select id="template-select"></select>

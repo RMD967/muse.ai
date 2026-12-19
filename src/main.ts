@@ -1107,6 +1107,13 @@ async function renderSharedProfiles(): Promise<void> {
     return row;
   }));
 }
+document.getElementById('probe-passkeys')?.addEventListener('click', () => {
+  const box = document.getElementById('passkey-probe-result');
+  if (box) box.textContent = 'Probando…';
+  void invoke<string>('probe_passkeys', { windowLabel: WINDOW_LABEL })
+    .then((msg) => { if (box) box.textContent = msg; })
+    .catch((e: unknown) => { if (box) box.textContent = String(e); });
+});
 async function openTools(): Promise<void> {
   await refreshLayout(true, true);
   renderToolsTabs();

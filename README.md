@@ -216,3 +216,12 @@ perfil propio de la pestaña (cada Muse conserva su sesión) y el
 login/authorize del servicio corre en el perfil compartido, que persiste
 tras reiniciar la app. **Iniciar sesión** abre ese perfil para loguearse una
 vez; **Borrar sesión** limpia solo ese perfil compartido.
+
+## Passkeys (v0.6.12)
+
+Todavía no funcionan dentro de Muse Hub para sitios arbitrarios: WKWebView
+exige el entitlement restringido de Apple
+`com.apple.developer.web-browser.public-key-credential` (aprobación de Apple
++ provisioning profile + firma Developer ID). Preparación y pasos en
+[PASSKEYS.md](PASSKEYS.md); en Herramientas hay una sonda para verificar el
+estado en vivo. Workaround: "Try another way" o el perfil compartido.

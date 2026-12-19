@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- PLANTILLA, NO ACTIVA. No referenciar en tauri.conf.json todavía.
+     com.apple.developer.web-browser.public-key-credential es un
+     entitlement RESTRINGIDO: Apple lo aprueba por cuenta/App ID
+     (formulario macOS Browsers Passkeys, ver PASSKEYS.md) y debe
+     venir en un provisioning profile embebido, con firma Developer ID.
+     Reclamarlo sin ese perfil hace que macOS (AMFI) mate la app al
+     abrir. Cuando Apple lo apruebe: renombrar a Entitlements.plist,
+     agregar "entitlements": "./Entitlements.plist" en
+     bundle.macOS de tauri.conf.json y firmar con Developer ID. -->
+<plist version="1.0">
+<dict>
+    <key>com.apple.developer.web-browser.public-key-credential</key>
+    <true/>
+</dict>
+</plist>
