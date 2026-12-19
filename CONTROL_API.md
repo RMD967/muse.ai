@@ -2,6 +2,10 @@
 
 Opcional y **apagada por defecto**. Se activa en **Herramientas → API local de control**.
 
+> ¿Muse desde el sandbox, sin Terminal? Esta API escucha en el `127.0.0.1`
+> de la Mac y el sandbox no llega ahí. Para eso está el **puente por cola
+> aprobada** (v0.7.2): ver [`PUENTE.md`](PUENTE.md).
+
 ## Seguridad
 
 - Escucha solo en `127.0.0.1:47615`, nunca en la red local ni internet.

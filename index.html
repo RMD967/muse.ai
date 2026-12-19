@@ -55,6 +55,16 @@
         <button id="custom-apply" type="button">Aplicar</button>
       </span>
 
+      <!-- Zoom general (v0.7.2): −/+ mueve TODOS los contenedores de
+           esta ventana un paso (cada uno conserva su diferencia);
+           clic en el % los deja todos en 100%. -->
+      <div class="global-zoom" role="group" aria-label="Zoom general de todos los contenedores">
+        <span>Zoom</span>
+        <button id="zoom-all-out" type="button" title="Alejar todos los contenedores de esta ventana (−10%)" aria-label="Alejar todos">−</button>
+        <button id="zoom-all-reset" type="button" title="Zoom de todos los contenedores; clic para dejarlos todos en 100%">100%</button>
+        <button id="zoom-all-in" type="button" title="Acercar todos los contenedores de esta ventana (+10%)" aria-label="Acercar todos">+</button>
+      </div>
+
       <div class="scroll-buttons">
         <button id="scroll-up" title="Subir la cuadrícula" aria-label="Subir la cuadrícula">▲</button>
         <button id="scroll-down" title="Bajar la cuadrícula" aria-label="Bajar la cuadrícula">▼</button>
@@ -241,6 +251,9 @@
         <h3>API local de control (opcional)</h3>
         <p class="tools-small">Apagada por defecto. Solo escucha en 127.0.0.1 con token guardado en tu Mac; no expone cookies ni contraseñas. La escritura (enfocar, navegar, scroll, broadcast) requiere el segundo interruptor. Ver CONTROL_API.md.</p>
         <div id="control-api-panel" class="tools-small"></div>
+        <h3>Puente Muse → Hub sin Terminal (cola aprobada)</h3>
+        <p class="tools-small">Muse deja comandos JSON en la carpeta de la cola; <strong>nada se ejecuta solo</strong>: aquí ves cada comando completo y solo corre si das <strong>Aprobar</strong>. Expiran a los 15 minutos. Ver PUENTE.md.</p>
+        <div id="command-queue-panel" class="tools-small"></div>
         <h3>Passkeys</h3>
         <p class="tools-small">WKWebView solo permite passkeys de sitios como Google/GitHub con un entitlement especial que Apple aprueba por app (ver PASSKEYS.md). Mientras tanto usa "Try another way" (SMS/authenticator) o inicia sesión una vez en el perfil compartido.</p>
         <div class="tools-row">

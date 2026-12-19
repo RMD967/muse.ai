@@ -442,6 +442,11 @@ struct AppState {
     control_api_enabled: bool,
     #[serde(default)]
     control_api_write_enabled: bool,
+    /// Puente Muse→Hub sin Terminal (v0.7.2): cola local de comandos
+    /// en ~/Documents/MuseHubQueue, APAGADA por defecto. Nada se
+    /// ejecuta sin aprobación explícita de Damian en Herramientas.
+    #[serde(default)]
+    command_queue_enabled: bool,
     /// Link por defecto al abrir pestañas (v0.6.15): muse.ai,
     /// cambiable en Herramientas y persistente en state.json.
     #[serde(default = "default_link")]
@@ -461,6 +466,7 @@ impl Default for AppState {
             groups: default_bot_groups(),
             control_api_enabled: false,
             control_api_write_enabled: false,
+            command_queue_enabled: false,
             default_url: default_link(),
         }
     }
@@ -2076,6 +2082,49 @@ async fn set_tab_zoom(
     });
     persist(&app);
     Ok(zoom)
+}
+
+/// Zoom general (v0.7.2): nuevo zoom de un contenedor al moverlos
+/// todos. Con `absolute` todos quedan en ese valor (reset a 100%);
+/// sin él, cada uno se mueve `delta` conservando su diferencia.
+/// Redondeo a décimas para que 0.1+0.1 no deje 90.0000001%.
+fn zoomed(current: f64, delta: f64, absolute: Option<f64>) -> f64 {
+    let next = absolute.unwrap_or(current + delta);
+    ((next * 10.0).round() / 10.0).clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
+#[tauri::command]
+async fn set_all_tabs_zoom(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    delta: f64,
+    zoom: Option<f64>,
+) -> Result<usize, String> {
+    // Todos los contenedores de ESTA ventana (aunque el filtro de
+    // grupo oculte algunos: su sesión/zoom guardado también se mueve,
+    // y al reaparecer ya va con el zoom nuevo). Suspendidos sin
+    // webview: solo se guarda y se aplica al despertar (spawn).
+    let targets: Vec<(String, f64)> = with_window(&state, &window_label, |win| {
+        let mut out = Vec::new();
+        for tab in win.tabs.iter_mut() {
+            tab.zoom = zoomed(tab.zoom, delta, zoom);
+            for (_, inner_label, _) in tab.all_inners() {
+                out.push((inner_label, tab.zoom));
+            }
+        }
+        out
+    })?;
+    let count = with_window(&state, &window_label, |win| win.tabs.len()).unwrap_or(0);
+    on_main(&app, move |app| {
+        for (label, z) in &targets {
+            if let Some(wv) = app.get_webview(label) {
+                let _ = wv.set_zoom(*z);
+            }
+        }
+    })?;
+    persist(&app);
+    Ok(count)
 }
 
 #[tauri::command]
@@ -4504,6 +4553,574 @@ mod broadcast_tests {
     }
 }
 
+/// Puente seguro Muse→Hub SIN Terminal (v0.7.2, ver PUENTE.md).
+///
+/// Muse (sandbox) no puede curl al 127.0.0.1 de la Mac ni usar su
+/// Terminal, pero sí puede escribir/leer archivos de la Mac con las
+/// herramientas de dispositivo. Flujo: Muse deja un JSON en
+/// ~/Documents/MuseHubQueue/inbox/<id>.json → el Hub lo lista en
+/// Herramientas → SOLO se ejecuta si Damian da clic en Aprobar →
+/// el resultado queda en results/<id>.json para que Muse lo lea.
+///
+/// Seguridad: apagado por defecto (toggle en Herramientas), nada se
+/// auto-ejecuta, allowlist cerrada de acciones (sin shell, sin eval,
+/// sin borrar/cerrar pestañas, sin tocar sesiones), expira a los
+/// 15 min, máx. 16 KiB, id = nombre de archivo (idempotente: un id
+/// con resultado nunca se re-ejecuta), symlinks rechazados, URLs
+/// solo https, broadcast con el mensaje COMPLETO visible al aprobar.
+const QUEUE_MAX_BYTES: u64 = 16 * 1024;
+const QUEUE_TTL_SECS: u64 = 15 * 60;
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueCommand {
+    id: String,
+    action: String,
+    #[serde(default = "default_queue_window")]
+    window: String,
+    /// Quién/para qué, se muestra a Damian al aprobar (máx. 200).
+    #[serde(default)]
+    reason: String,
+    created_at: u64,
+    #[serde(default)]
+    slot: Option<u64>,
+    #[serde(default)]
+    slots: Vec<u64>,
+    #[serde(default)]
+    group_id: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    delay_secs: Option<f64>,
+    #[serde(default)]
+    delta: Option<f64>,
+    #[serde(default)]
+    zoom: Option<f64>,
+    #[serde(default)]
+    delta_y: Option<f64>,
+    #[serde(default)]
+    scroll_y: Option<f64>,
+    #[serde(default)]
+    focused: Option<bool>,
+}
+
+fn default_queue_window() -> String {
+    "main".into()
+}
+
+fn queue_id_valid(id: &str) -> bool {
+    (8..=64).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn queue_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Valida un comando de la cola (puro, testeable). `file_id` es el
+/// nombre del archivo sin .json y debe coincidir con el id interno.
+fn parse_queue_command(file_id: &str, bytes: &[u8], now: u64) -> Result<QueueCommand, String> {
+    if bytes.len() as u64 > QUEUE_MAX_BYTES {
+        return Err("Comando demasiado grande (máx. 16 KiB).".into());
+    }
+    if !queue_id_valid(file_id) {
+        return Err("Id de comando inválido.".into());
+    }
+    let cmd: QueueCommand =
+        serde_json::from_slice(bytes).map_err(|e| format!("JSON inválido: {e}"))?;
+    if cmd.id != file_id {
+        return Err("El id no coincide con el nombre del archivo.".into());
+    }
+    if cmd.created_at > now + 60 {
+        return Err("created_at está en el futuro.".into());
+    }
+    if now.saturating_sub(cmd.created_at) > QUEUE_TTL_SECS {
+        return Err("Comando expirado (más de 15 minutos).".into());
+    }
+    if cmd.reason.chars().count() > 200 {
+        return Err("reason demasiado largo (máx. 200).".into());
+    }
+    if cmd.window.is_empty()
+        || cmd.window.len() > 64
+        || !cmd
+            .window
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Ventana inválida.".into());
+    }
+    let slot_ok = |s: u64| (1..=50).contains(&s);
+    match cmd.action.as_str() {
+        "status" => {}
+        "focus" | "navigate" | "scroll_tab" => {
+            if !cmd.slot.map(slot_ok).unwrap_or(false) {
+                return Err("Falta slot válido (1–50).".into());
+            }
+            if cmd.action == "navigate" {
+                let url = normalize_url(&cmd.url)?;
+                if url.scheme() != "https" {
+                    return Err("La cola solo acepta URLs https.".into());
+                }
+            }
+            if cmd.action == "scroll_tab"
+                && !cmd
+                    .delta_y
+                    .map(|d| d.is_finite() && d.abs() <= 10_000.0)
+                    .unwrap_or(false)
+            {
+                return Err("Falta delta_y válido (±10000).".into());
+            }
+        }
+        "scroll_grid" => {
+            if !cmd
+                .scroll_y
+                .map(|y| y.is_finite() && (0.0..=1_000_000.0).contains(&y))
+                .unwrap_or(false)
+            {
+                return Err("Falta scroll_y válido.".into());
+            }
+        }
+        "zoom_all" => {
+            let ok = cmd
+                .zoom
+                .map(|z| z.is_finite() && (MIN_ZOOM..=MAX_ZOOM).contains(&z))
+                .unwrap_or(false)
+                || cmd
+                    .delta
+                    .map(|d| d.is_finite() && d != 0.0 && d.abs() <= 0.5)
+                    .unwrap_or(false);
+            if !ok {
+                return Err("zoom_all pide zoom (0.5–2) o delta (±0.5).".into());
+            }
+        }
+        "broadcast" => {
+            let msg = cmd.message.trim();
+            if msg.is_empty() || msg.chars().count() > 4000 {
+                return Err("Mensaje vacío o demasiado largo (máx. 4000).".into());
+            }
+            if cmd.slots.iter().any(|s| !slot_ok(*s)) || cmd.slots.len() > 50 {
+                return Err("slots inválidos.".into());
+            }
+            if let Some(d) = cmd.delay_secs {
+                if !d.is_finite() || !(1.0..=60.0).contains(&d) {
+                    return Err("delay_secs debe ir de 1 a 60.".into());
+                }
+            }
+        }
+        other => return Err(format!("Acción no permitida en la cola: {other}")),
+    }
+    Ok(cmd)
+}
+
+/// Resumen legible que Damian ve ANTES de aprobar (texto plano).
+fn queue_summary(cmd: &QueueCommand) -> String {
+    let reason = if cmd.reason.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", cmd.reason.trim())
+    };
+    let body = match cmd.action.as_str() {
+        "status" => format!("Ver estado de la ventana {}", cmd.window),
+        "focus" => format!(
+            "{} contenedor slot {} en {}",
+            if cmd.focused.unwrap_or(true) {
+                "Enfocar"
+            } else {
+                "Desenfocar"
+            },
+            cmd.slot.unwrap_or(0),
+            cmd.window
+        ),
+        "navigate" => format!(
+            "Navegar slot {} de {} a {}",
+            cmd.slot.unwrap_or(0),
+            cmd.window,
+            cmd.url
+        ),
+        "scroll_tab" => format!(
+            "Scroll slot {} de {} ({:+.0}px)",
+            cmd.slot.unwrap_or(0),
+            cmd.window,
+            cmd.delta_y.unwrap_or(0.0)
+        ),
+        "scroll_grid" => format!(
+            "Scroll cuadrícula {} a {:.0}px",
+            cmd.window,
+            cmd.scroll_y.unwrap_or(0.0)
+        ),
+        "zoom_all" => match cmd.zoom {
+            Some(z) => format!(
+                "Zoom TODOS los contenedores de {} a {:.0}%",
+                cmd.window,
+                z * 100.0
+            ),
+            None => format!(
+                "Zoom {:+.0}% a TODOS los contenedores de {}",
+                cmd.delta.unwrap_or(0.0) * 100.0,
+                cmd.window
+            ),
+        },
+        "broadcast" => {
+            let target = if !cmd.slots.is_empty() {
+                format!("slots {:?}", cmd.slots)
+            } else if !cmd.group_id.is_empty() {
+                format!("grupo {}", cmd.group_id)
+            } else {
+                format!("TODAS las pestañas de {}", cmd.window)
+            };
+            format!(
+                "Broadcast a {target} cada {:.0}s: «{}»",
+                cmd.delay_secs.unwrap_or(5.0),
+                cmd.message.trim()
+            )
+        }
+        other => other.to_string(),
+    };
+    format!("{body}{reason}")
+}
+
+fn queue_dirs(
+    app: &AppHandle,
+) -> Option<(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)> {
+    let home = app.path().home_dir().ok()?;
+    let base = home.join("Documents").join("MuseHubQueue");
+    let inbox = base.join("inbox");
+    let results = base.join("results");
+    let done = base.join("done");
+    for dir in [&inbox, &results, &done] {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    Some((inbox, results, done))
+}
+
+#[derive(Clone, Serialize)]
+struct QueueItemInfo {
+    id: String,
+    action: String,
+    summary: String,
+    created_at: u64,
+    expires_in_secs: u64,
+    /// Error de validación si el archivo no sirve (se puede rechazar).
+    error: String,
+}
+
+#[derive(Clone, Serialize)]
+struct QueueInfo {
+    enabled: bool,
+    inbox_path: String,
+    results_path: String,
+    pending: Vec<QueueItemInfo>,
+}
+
+fn queue_enabled(app: &AppHandle) -> bool {
+    let state = app.state::<Mutex<AppState>>();
+    let locked = state.lock();
+    match &locked {
+        Ok(guard) => guard.command_queue_enabled,
+        Err(_) => false,
+    }
+}
+
+/// Lee inbox/ sin ejecutar nada. Los expirados/inválidos se listan
+/// con su error para que Damian los rechace (limpieza explícita).
+fn queue_pending(app: &AppHandle) -> Vec<QueueItemInfo> {
+    let Some((inbox, results, _done)) = queue_dirs(app) else {
+        return Vec::new();
+    };
+    let now = queue_now();
+    let mut items = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&inbox) else {
+        return items;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(String::from) else {
+            continue;
+        };
+        // Idempotencia: si ya hay resultado, no vuelve a pendiente.
+        if results.join(format!("{id}.json")).exists() {
+            continue;
+        }
+        let is_symlink = std::fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true);
+        let parsed = if is_symlink {
+            Err("Symlink rechazado.".to_string())
+        } else {
+            match std::fs::read(&path) {
+                Ok(bytes) => parse_queue_command(&id, &bytes, now),
+                Err(e) => Err(format!("No se pudo leer: {e}")),
+            }
+        };
+        match parsed {
+            Ok(cmd) => items.push(QueueItemInfo {
+                id: cmd.id.clone(),
+                action: cmd.action.clone(),
+                summary: queue_summary(&cmd),
+                created_at: cmd.created_at,
+                expires_in_secs: QUEUE_TTL_SECS.saturating_sub(now.saturating_sub(cmd.created_at)),
+                error: String::new(),
+            }),
+            Err(error) => items.push(QueueItemInfo {
+                id,
+                action: String::new(),
+                summary: String::new(),
+                created_at: 0,
+                expires_in_secs: 0,
+                error,
+            }),
+        }
+    }
+    items.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+    items.truncate(50);
+    items
+}
+
+fn queue_info(app: &AppHandle) -> QueueInfo {
+    let (inbox_path, results_path) = queue_dirs(app)
+        .map(|(i, r, _)| (i.display().to_string(), r.display().to_string()))
+        .unwrap_or_default();
+    QueueInfo {
+        enabled: queue_enabled(app),
+        inbox_path,
+        results_path,
+        pending: queue_pending(app),
+    }
+}
+
+#[tauri::command]
+async fn get_command_queue(app: AppHandle) -> Result<QueueInfo, String> {
+    Ok(queue_info(&app))
+}
+
+#[tauri::command]
+async fn set_command_queue(app: AppHandle, enabled: bool) -> Result<QueueInfo, String> {
+    {
+        let state = app.state::<Mutex<AppState>>();
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.command_queue_enabled = enabled;
+    }
+    persist(&app);
+    Ok(queue_info(&app))
+}
+
+/// Escribe results/<id>.json atómico y mueve inbox→done. Se llama
+/// ANTES de ejecutar el cuerpo? No: primero se mueve a done (claim
+/// idempotente) y al final se escribe el resultado; si la app muere
+/// a mitad, done sin resultado = "desconocido, no reenviar el id".
+fn queue_claim(app: &AppHandle, id: &str) -> Result<QueueCommand, String> {
+    if !queue_id_valid(id) {
+        return Err("Id inválido.".into());
+    }
+    let (inbox, results, done) = queue_dirs(app).ok_or("Sin carpeta de cola.")?;
+    if results.join(format!("{id}.json")).exists() {
+        return Err("Ese comando ya tiene resultado; no se re-ejecuta.".into());
+    }
+    let src = inbox.join(format!("{id}.json"));
+    let meta = std::fs::symlink_metadata(&src)
+        .map_err(|_| "Ese comando ya no está en la cola.".to_string())?;
+    if meta.file_type().is_symlink() || meta.len() > QUEUE_MAX_BYTES {
+        return Err("Archivo de cola rechazado (symlink o tamaño).".into());
+    }
+    let bytes = std::fs::read(&src).map_err(|e| format!("No se pudo leer: {e}"))?;
+    let cmd = parse_queue_command(id, &bytes, queue_now())?;
+    std::fs::rename(&src, done.join(format!("{id}.json")))
+        .map_err(|e| format!("No se pudo reclamar el comando: {e}"))?;
+    Ok(cmd)
+}
+
+fn queue_write_result(app: &AppHandle, id: &str, status: &str, detail: serde_json::Value) {
+    let Some((_inbox, results, _done)) = queue_dirs(app) else {
+        return;
+    };
+    let body = serde_json::json!({
+        "id": id,
+        "status": status,
+        "finished_at": queue_now(),
+        "detail": detail,
+    });
+    let tmp = results.join(format!(".{id}.tmp"));
+    if std::fs::write(&tmp, format!("{body}\n")).is_ok() {
+        let _ = std::fs::rename(&tmp, results.join(format!("{id}.json")));
+    }
+}
+
+fn queue_slot_label(app: &AppHandle, window: &str, slot: u64) -> Result<String, String> {
+    let windows = api_snapshot(app)?;
+    let win = windows
+        .iter()
+        .find(|w| w.label == window)
+        .ok_or_else(|| format!("Ventana {window} no existe."))?;
+    win.tabs
+        .iter()
+        .find(|t| t.slot == slot)
+        .map(|t| t.label.clone())
+        .ok_or_else(|| format!("Slot {slot} no existe en {window}."))
+}
+
+#[tauri::command]
+async fn approve_queue_command(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    id: String,
+) -> Result<String, String> {
+    if !queue_enabled(&app) {
+        return Err("La cola está apagada; actívala en Herramientas.".into());
+    }
+    let cmd = queue_claim(&app, &id)?;
+    let summary = queue_summary(&cmd);
+    let result: Result<serde_json::Value, String> = async {
+        match cmd.action.as_str() {
+            "status" => {
+                let windows = api_snapshot(&app)?;
+                Ok(serde_json::json!({
+                    "windows": windows.iter().map(|w| serde_json::json!({
+                        "label": w.label, "title": w.title,
+                        "active_group_id": w.active_group_id,
+                        "tabs": w.tabs.iter().map(|t| api_tab_json(
+                            &w.label, t,
+                            w.focused_label.as_deref() == Some(t.label.as_str()),
+                        )).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>()
+                }))
+            }
+            "focus" => {
+                let label = if cmd.focused.unwrap_or(true) {
+                    Some(queue_slot_label(&app, &cmd.window, cmd.slot.unwrap_or(0))?)
+                } else {
+                    None
+                };
+                let focused = set_focus(app.clone(), state, cmd.window.clone(), label).await?;
+                Ok(serde_json::json!({ "focused_label": focused }))
+            }
+            "navigate" => {
+                let label = queue_slot_label(&app, &cmd.window, cmd.slot.unwrap_or(0))?;
+                let url = navigate_tab(
+                    app.clone(),
+                    state,
+                    cmd.window.clone(),
+                    label,
+                    cmd.url.clone(),
+                )
+                .await?;
+                Ok(serde_json::json!({ "url": url }))
+            }
+            "scroll_tab" => {
+                let label = queue_slot_label(&app, &cmd.window, cmd.slot.unwrap_or(0))?;
+                scroll_tab(app.clone(), label, cmd.delta_y.unwrap_or(0.0)).await?;
+                Ok(serde_json::json!({ "ok": true }))
+            }
+            "scroll_grid" => {
+                let applied = set_scroll(
+                    app.clone(),
+                    state,
+                    cmd.window.clone(),
+                    cmd.scroll_y.unwrap_or(0.0),
+                )
+                .await?;
+                Ok(serde_json::json!({ "scroll_y": applied }))
+            }
+            "zoom_all" => {
+                let n = set_all_tabs_zoom(
+                    app.clone(),
+                    state,
+                    cmd.window.clone(),
+                    cmd.delta.unwrap_or(0.0),
+                    cmd.zoom,
+                )
+                .await?;
+                Ok(serde_json::json!({ "containers": n }))
+            }
+            "broadcast" => {
+                let labels = if !cmd.slots.is_empty() || !cmd.group_id.is_empty() {
+                    let windows = api_snapshot(&app)?;
+                    let win = windows
+                        .iter()
+                        .find(|w| w.label == cmd.window)
+                        .ok_or_else(|| format!("Ventana {} no existe.", cmd.window))?;
+                    let picked: Vec<String> = win
+                        .tabs
+                        .iter()
+                        .filter(|t| {
+                            (!cmd.slots.is_empty() && cmd.slots.contains(&t.slot))
+                                || (!cmd.group_id.is_empty() && t.group_id == cmd.group_id)
+                        })
+                        .map(|t| t.label.clone())
+                        .collect();
+                    if picked.is_empty() {
+                        return Err("Ningún contenedor coincide con slots/grupo.".into());
+                    }
+                    Some(picked)
+                } else {
+                    None
+                };
+                let started = start_broadcast(
+                    &app,
+                    cmd.window.clone(),
+                    cmd.message.clone(),
+                    labels,
+                    Some(cmd.delay_secs.unwrap_or(5.0)),
+                )?;
+                Ok(serde_json::json!({
+                    "started": true, "total": started.total,
+                    "note": "Broadcast gota a gota iniciado; progreso en la barra del Hub."
+                }))
+            }
+            other => Err(format!("Acción no permitida: {other}")),
+        }
+    }
+    .await;
+    match result {
+        Ok(detail) => {
+            queue_write_result(&app, &id, "approved_executed", detail);
+            Ok(format!("Ejecutado: {summary}"))
+        }
+        Err(e) => {
+            queue_write_result(
+                &app,
+                &id,
+                "approved_failed",
+                serde_json::json!({ "error": e }),
+            );
+            Err(format!("Aprobado pero falló: {e}"))
+        }
+    }
+}
+
+#[tauri::command]
+async fn reject_queue_command(app: AppHandle, id: String) -> Result<String, String> {
+    if !queue_id_valid(&id) {
+        return Err("Id inválido.".into());
+    }
+    let (inbox, results, done) = queue_dirs(&app).ok_or("Sin carpeta de cola.")?;
+    if results.join(format!("{id}.json")).exists() {
+        return Err("Ese comando ya tiene resultado.".into());
+    }
+    let src = inbox.join(format!("{id}.json"));
+    if !src.exists() {
+        return Err("Ese comando ya no está en la cola.".into());
+    }
+    std::fs::rename(&src, done.join(format!("{id}.json")))
+        .map_err(|e| format!("No se pudo rechazar: {e}"))?;
+    queue_write_result(
+        &app,
+        &id,
+        "rejected",
+        serde_json::json!({ "error": "Rechazado por Damian en Herramientas." }),
+    );
+    Ok(format!("Rechazado {id}."))
+}
+
 /// API local de control (v0.6.14, opcional y APAGADA por defecto).
 ///
 /// Seguridad:
@@ -5208,6 +5825,10 @@ pub fn run() {
             }
             // API local opcional (v0.6.14): solo si Damian la activó.
             let _ = sync_control_api(app.handle());
+            // Puente Muse→Hub (v0.7.2): carpetas de la cola listas
+            // para que Muse deje comandos; ejecutar sigue pidiendo
+            // toggle + aprobación en Herramientas.
+            let _ = queue_dirs(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -5224,6 +5845,7 @@ pub fn run() {
             refresh_tab,
             clear_tab_data,
             set_tab_zoom,
+            set_all_tabs_zoom,
             close_all,
             set_focus,
             set_preset,
@@ -5270,6 +5892,10 @@ pub fn run() {
             get_control_api,
             set_control_api,
             rotate_control_api_token,
+            get_command_queue,
+            set_command_queue,
+            approve_queue_command,
+            reject_queue_command,
             get_layout
         ])
         .run(tauri::generate_context!())
@@ -5280,6 +5906,69 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn global_zoom_steps_reset_and_clamps() {
+        // v0.7.2 zoom general: paso conserva diferencias, reset iguala.
+        assert_eq!(zoomed(1.0, -0.1, None), 0.9);
+        assert_eq!(zoomed(0.8, 0.1, None), 0.9);
+        assert_eq!(zoomed(1.7, 0.0, Some(1.0)), 1.0);
+        assert_eq!(zoomed(0.5, -0.1, None), MIN_ZOOM);
+        assert_eq!(zoomed(2.0, 0.1, None), MAX_ZOOM);
+        assert_eq!(zoomed(0.30000000004, 0.1, None), 0.5);
+    }
+
+    #[test]
+    fn queue_command_validation() {
+        // v0.7.2 puente Muse→Hub: allowlist + expiración + id.
+        let now = 1_000_000u64;
+        let ok = parse_queue_command(
+            "cmd-20261219-001",
+            br#"{"id":"cmd-20261219-001","action":"zoom_all","delta":-0.1,"created_at":999900,"reason":"probar"}"#,
+            now,
+        )
+        .unwrap();
+        assert!(queue_summary(&ok).contains("TODOS"));
+        // Acción fuera de allowlist (shell/borrar) nunca pasa.
+        assert!(parse_queue_command(
+            "cmd-20261219-002",
+            br#"{"id":"cmd-20261219-002","action":"shell","created_at":999900}"#,
+            now,
+        )
+        .is_err());
+        // Expirado, id que no coincide, campo extra, http no-https.
+        assert!(parse_queue_command(
+            "cmd-20261219-003",
+            br#"{"id":"cmd-20261219-003","action":"status","created_at":900000}"#,
+            now,
+        )
+        .is_err());
+        assert!(parse_queue_command(
+            "cmd-20261219-004",
+            br#"{"id":"otro-id-12345","action":"status","created_at":999900}"#,
+            now,
+        )
+        .is_err());
+        assert!(parse_queue_command(
+            "cmd-20261219-005",
+            br#"{"id":"cmd-20261219-005","action":"status","created_at":999900,"eval":"x"}"#,
+            now,
+        )
+        .is_err());
+        assert!(parse_queue_command(
+            "cmd-20261219-006",
+            br#"{"id":"cmd-20261219-006","action":"navigate","slot":3,"url":"http://example.com","created_at":999900}"#,
+            now,
+        )
+        .is_err());
+        let b = parse_queue_command(
+            "cmd-20261219-007",
+            br#"{"id":"cmd-20261219-007","action":"broadcast","message":"hola","group_id":"tonakayo","created_at":999900}"#,
+            now,
+        )
+        .unwrap();
+        assert!(queue_summary(&b).contains("«hola»"));
+    }
 
     #[test]
     fn move_tab_renumbers_without_touching_profile() {

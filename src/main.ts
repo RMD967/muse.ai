@@ -875,6 +875,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     positionHeaders();
   }
   if (layout) syncPresetControls(layout.preset);
+  if (layout) syncGlobalZoom(layout.tabs);
   // v0.6.21: estado colapsado/expandido persistido por ventana.
   if (!IS_PANEL && !toolkitSyncing && layout
     && typeof layout.toolkit_collapsed === 'boolean'
@@ -994,6 +995,39 @@ presetEl.addEventListener('change', () => {
   applyPreset(presetEl.value, presetEl.selectedOptions[0]?.textContent ?? presetEl.value);
 });
 document.getElementById('custom-apply')?.addEventListener('click', applyCustomSize);
+
+// Zoom general (v0.7.2): −/+ en el toolkit mueve TODOS los
+// contenedores de esta ventana un paso de 10% (cada uno conserva su
+// diferencia, con tope 50–200%); clic en el % los deja todos en 100%.
+// El % muestra el zoom si todos coinciden, o el rango si van mixtos.
+const zoomAllOutEl = document.getElementById('zoom-all-out') as HTMLButtonElement | null;
+const zoomAllInEl = document.getElementById('zoom-all-in') as HTMLButtonElement | null;
+const zoomAllResetEl = document.getElementById('zoom-all-reset') as HTMLButtonElement | null;
+function syncGlobalZoom(tabs: TabInfo[]): void {
+  if (!zoomAllResetEl) return;
+  const zooms = tabs.map((t) => Math.round(t.zoom * 100));
+  const uniform = zooms.length > 0 && zooms.every((z) => z === zooms[0]);
+  zoomAllResetEl.textContent = !zooms.length
+    ? '100%'
+    : uniform
+      ? `${zooms[0]}%`
+      : `${Math.min(...zooms)}–${Math.max(...zooms)}%`;
+  zoomAllResetEl.title = uniform || !zooms.length
+    ? 'Zoom de todos los contenedores; clic para dejarlos todos en 100%'
+    : 'Los contenedores van con zoom mixto (rango); clic para dejarlos todos en 100%';
+  [zoomAllOutEl, zoomAllInEl, zoomAllResetEl].forEach((el) => {
+    if (el) el.disabled = zooms.length === 0;
+  });
+}
+function applyGlobalZoom(delta: number, zoom: number | null, label: string): void {
+  void invoke<number>('set_all_tabs_zoom', { windowLabel: WINDOW_LABEL, delta, zoom })
+    .then((n) => showMessage(`Zoom ${label}: ${n} contenedor(es) de esta ventana.`, false))
+    .catch((error: unknown) => showMessage(String(error), true))
+    .finally(() => void refreshLayout(true));
+}
+zoomAllOutEl?.addEventListener('click', () => applyGlobalZoom(-0.1, null, '−10% en todos'));
+zoomAllInEl?.addEventListener('click', () => applyGlobalZoom(0.1, null, '+10% en todos'));
+zoomAllResetEl?.addEventListener('click', () => applyGlobalZoom(0, 1, '100% en todos'));
 [customWEl, customHEl].forEach((el) => el?.addEventListener('keydown', (event) => {
   event.stopPropagation();
   if (event.key === 'Enter') applyCustomSize();
@@ -1140,7 +1174,9 @@ window.addEventListener('resize', () => {
 void refreshLayout();
 // v0.6.21: sin flotador que espejar, sondeo tranquilo cada 4s
 // (antes 2s para el espejo del flotador, que además trababa).
-window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 4000);
+window.setInterval(() => {
+  if (!document.hidden) { void refreshLayout(); void pollCommandQueue(); }
+}, 4000);
 
 /** Actualizador (v0.4.0): revisa GitHub Releases al arrancar. Si el
  * endpoint/llave todavía son placeholders, falla en silencio. */
@@ -1852,6 +1888,117 @@ async function renderControlApi(): Promise<void> {
   endpoints.textContent = 'GET /health · GET /v1/windows · GET /v1/tabs?q= · GET /v1/tabs/{slot} · POST focus/navigate/scroll/broadcast (solo escritura)';
   box.replaceChildren(status, row, endpoints);
 }
+// Puente Muse→Hub sin Terminal (v0.7.2): cola local aprobada.
+// Muse deja JSON en ~/Documents/MuseHubQueue/inbox; aquí Damian ve
+// el resumen completo y aprueba/rechaza. Nada corre solo.
+interface QueueItemInfo {
+  id: string;
+  action: string;
+  summary: string;
+  created_at: number;
+  expires_in_secs: number;
+  error: string;
+}
+interface QueueInfo {
+  enabled: boolean;
+  inbox_path: string;
+  results_path: string;
+  pending: QueueItemInfo[];
+}
+const seenQueueIds = new Set<string>();
+async function renderCommandQueue(): Promise<void> {
+  const box = document.getElementById('command-queue-panel');
+  if (!box) return;
+  let info: QueueInfo;
+  try {
+    info = await invoke<QueueInfo>('get_command_queue');
+  } catch (e) {
+    box.textContent = `Cola no disponible: ${String(e)}`;
+    return;
+  }
+  const status = document.createElement('div');
+  status.textContent = info.enabled
+    ? `Activa · inbox: ${info.inbox_path} · resultados: ${info.results_path}`
+    : `Apagada · al activarla, Muse puede dejar comandos en ${info.inbox_path} (siguen necesitando tu aprobación).`;
+  const row = document.createElement('div');
+  row.className = 'tools-row';
+  const label = document.createElement('label');
+  const check = document.createElement('input');
+  check.type = 'checkbox';
+  check.checked = info.enabled;
+  check.setAttribute('aria-label', 'Activar cola de comandos Muse');
+  label.append(check, document.createTextNode(' Activar cola aprobada'));
+  check.addEventListener('change', () => {
+    void invoke('set_command_queue', { enabled: check.checked })
+      .then(() => showMessage(check.checked
+        ? 'Cola Muse activa: cada comando espera tu aprobación aquí.'
+        : 'Cola Muse apagada; nada pendiente se ejecutará.', false))
+      .catch((e: unknown) => showMessage(String(e), true))
+      .finally(() => void renderCommandQueue());
+  });
+  row.append(label);
+  const list = document.createElement('div');
+  if (!info.pending.length) {
+    list.textContent = 'Sin comandos pendientes.';
+  }
+  for (const item of info.pending) {
+    const card = document.createElement('div');
+    card.className = 'queue-item';
+    const text = document.createElement('div');
+    text.textContent = item.error
+      ? `${item.id} · inválido: ${item.error}`
+      : `${item.summary} · expira en ${Math.ceil(item.expires_in_secs / 60)} min · id ${item.id}`;
+    const actions = document.createElement('div');
+    actions.className = 'tools-row';
+    if (!item.error) {
+      const approve = document.createElement('button');
+      approve.type = 'button';
+      approve.className = 'primary';
+      approve.textContent = 'Aprobar y ejecutar';
+      approve.disabled = !info.enabled;
+      approve.title = info.enabled ? '' : 'Activa la cola primero';
+      approve.addEventListener('click', () => {
+        approve.disabled = true;
+        void invoke<string>('approve_queue_command', { id: item.id })
+          .then((msg) => showMessage(msg, false))
+          .catch((e: unknown) => showMessage(String(e), true))
+          .finally(() => { void renderCommandQueue(); void refreshLayout(true); });
+      });
+      actions.append(approve);
+    }
+    const reject = document.createElement('button');
+    reject.type = 'button';
+    reject.className = 'danger';
+    reject.textContent = 'Rechazar';
+    reject.addEventListener('click', () => {
+      void invoke<string>('reject_queue_command', { id: item.id })
+        .then((msg) => showMessage(msg, false))
+        .catch((e: unknown) => showMessage(String(e), true))
+        .finally(() => void renderCommandQueue());
+    });
+    actions.append(reject);
+    card.append(text, actions);
+    list.append(card);
+  }
+  box.replaceChildren(status, row, list);
+}
+/** Aviso en el toolkit cuando Muse deja un comando (sin abrir
+ * Herramientas a la fuerza): botón con conteo + mensaje una vez. */
+async function pollCommandQueue(): Promise<void> {
+  if (IS_PANEL) return;
+  try {
+    const info = await invoke<QueueInfo>('get_command_queue');
+    const valid = info.pending.filter((p) => !p.error);
+    const btn = document.getElementById('open-tools');
+    if (btn) btn.textContent = valid.length ? `Herramientas (${valid.length})` : 'Herramientas';
+    for (const item of valid) {
+      if (!seenQueueIds.has(item.id)) {
+        seenQueueIds.add(item.id);
+        showMessage(`Comando Muse esperando aprobación en Herramientas: ${item.summary}`, false);
+      }
+    }
+  } catch { /* la barra sigue usable */ }
+}
 async function openTools(): Promise<void> {
   await refreshLayout(true, true);
   renderToolsTabs();
@@ -1860,6 +2007,7 @@ async function openTools(): Promise<void> {
   renderToolsLists();
   await renderSharedProfiles();
   await renderControlApi();
+  await renderCommandQueue();
   if (!IS_PANEL) {
     await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
   }

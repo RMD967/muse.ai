@@ -235,6 +235,14 @@ button.tab-btn {
   font-size: 14px;
   font-weight: 700;
 }
+/* Zoom general (v0.7.2): −/%/+ para todos los contenedores. */
+.global-zoom {
+  display: flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  font-size: 14px; font-weight: 700; color: #b9b4d9;
+}
+.global-zoom button { padding: 10px 12px; }
+.global-zoom #zoom-all-reset { min-width: 76px; font-variant-numeric: tabular-nums; }
+.global-zoom button:disabled { opacity: .45; cursor: default; }
 .scroll-buttons { display: flex; gap: 6px; flex: 0 0 auto; }
 .scroll-buttons button { padding: 10px 12px; }
 
@@ -345,6 +353,12 @@ button.restore-grid {
 .tools-row input, .tools-row select { flex: 1 1 auto; }
 .tools-small { font-size: 13px; color: #C9A4FF; display: flex; flex-direction: column; gap: 5px; }
 .tools-small button { padding: 4px 9px; font-size: 12.5px; }
+/* Cola aprobada Muse→Hub (v0.7.2): cada pendiente, resumen completo. */
+.queue-item {
+  border: 1px solid #3a3760; border-radius: 10px; padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 6px; color: #f2f0ff;
+  overflow-wrap: anywhere;
+}
 .tools-status { font-size: 13px; overflow-x: auto; }
 .tools-status table { border-collapse: collapse; width: 100%; }
 .tools-status td, .tools-status th { border-bottom: 1px solid #3a3760; padding: 5px 7px; text-align: left; white-space: nowrap; }
@@ -505,6 +519,8 @@ body.toolkit-collapsed .control-bar .cat-label,
 body.toolkit-collapsed .control-bar #url,
 body.toolkit-collapsed .control-bar .buttons,
 body.toolkit-collapsed .control-bar .preset-label,
+body.toolkit-collapsed .control-bar .custom-size,
+body.toolkit-collapsed .control-bar .global-zoom,
 body.toolkit-collapsed .control-bar .scroll-buttons,
 body.toolkit-collapsed .control-bar .group-controls,
 body.toolkit-collapsed .control-bar .broadcast-bar,
