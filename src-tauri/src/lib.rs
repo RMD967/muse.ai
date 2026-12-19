@@ -432,6 +432,50 @@ struct BotGroupInfo {
     window_label: String,
 }
 
+/// Historial de navegación (v0.7.7): páginas/links abiertos en el Hub
+/// o en el navegador de la Mac, persistente en state.json. Sin
+/// cookies ni contraseñas: solo URL (sin credenciales), nombre de la
+/// pestaña/origen y hora. Dedupe por URL: reabrir sube al frente.
+#[derive(Clone, Serialize, Deserialize)]
+struct HistoryEntry {
+    id: u64,
+    url: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    window_label: String,
+    #[serde(default)]
+    opened_at: u64,
+    #[serde(default)]
+    visits: u64,
+}
+
+/// Pestaña cerrada recuperable (v0.7.7): snapshot completo del
+/// contenedor (o de una tab interna) al cerrarlo, para restaurarlo
+/// con su sesión/perfil, grupo, nombre, zoom e internas. La sesión
+/// nunca se borra al cerrar; esto guarda DÓNDE estaba.
+#[derive(Clone, Serialize, Deserialize)]
+struct ClosedTab {
+    id: u64,
+    #[serde(default)]
+    closed_at: u64,
+    window_label: String,
+    #[serde(default)]
+    window_index: u64,
+    #[serde(default)]
+    window_title: String,
+    /// Label del contenedor si lo cerrado fue una tab interna suya;
+    /// vacío = se cerró el contenedor completo.
+    #[serde(default)]
+    container_label: String,
+    tab: TabInfo,
+}
+
+const MAX_HISTORY: usize = 500;
+const MAX_CLOSED_TABS: usize = 100;
+
 #[derive(Clone, Serialize, Deserialize)]
 struct AppState {
     windows: Vec<WindowState>,
@@ -455,10 +499,118 @@ struct AppState {
     /// cambiable en Herramientas y persistente en state.json.
     #[serde(default = "default_link")]
     default_url: String,
+    /// Historial + pestañas cerradas restaurables (v0.7.7).
+    #[serde(default)]
+    history: Vec<HistoryEntry>,
+    #[serde(default)]
+    closed_tabs: Vec<ClosedTab>,
+    #[serde(default)]
+    next_history_id: u64,
 }
 
 fn default_link() -> String {
     "https://muse.ai/".into()
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// URL segura para historial: http(s) y sin usuario/contraseña.
+fn history_url(raw: &str) -> Option<String> {
+    let mut url: tauri::Url = raw.trim().parse().ok()?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return None;
+    }
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    Some(url.to_string())
+}
+
+impl AppState {
+    fn alloc_history_id(&mut self) -> u64 {
+        let id = self.next_history_id.max(1);
+        self.next_history_id = id + 1;
+        id
+    }
+    /// Registra una página abierta (v0.7.7). Misma URL = sube al
+    /// frente y suma visita, no duplica (25 Muse en muse.ai = 1).
+    fn record_history(&mut self, url: &str, title: &str, source: &str, window_label: &str) {
+        let Some(url) = history_url(url) else { return };
+        if let Some(pos) = self.history.iter().position(|h| h.url == url) {
+            let mut entry = self.history.remove(pos);
+            entry.opened_at = now_secs();
+            entry.visits = entry.visits.saturating_add(1).max(1);
+            if !title.trim().is_empty() {
+                entry.title = title.trim().chars().take(120).collect();
+            }
+            if !source.trim().is_empty() {
+                entry.source = source.trim().chars().take(120).collect();
+            }
+            entry.window_label = window_label.to_string();
+            self.history.insert(0, entry);
+        } else {
+            let id = self.alloc_history_id();
+            self.history.insert(
+                0,
+                HistoryEntry {
+                    id,
+                    url,
+                    title: title.trim().chars().take(120).collect(),
+                    source: source.trim().chars().take(120).collect(),
+                    window_label: window_label.to_string(),
+                    opened_at: now_secs(),
+                    visits: 1,
+                },
+            );
+        }
+        self.history.truncate(MAX_HISTORY);
+    }
+    /// Guarda un contenedor/tab interna cerrada para restaurarla.
+    fn record_closed(
+        &mut self,
+        window_label: &str,
+        window_index: u64,
+        window_title: &str,
+        container_label: &str,
+        tab: TabInfo,
+    ) {
+        let id = self.alloc_history_id();
+        self.closed_tabs.insert(
+            0,
+            ClosedTab {
+                id,
+                closed_at: now_secs(),
+                window_label: window_label.to_string(),
+                window_index,
+                window_title: window_title.trim().chars().take(60).collect(),
+                container_label: container_label.to_string(),
+                tab,
+            },
+        );
+        self.closed_tabs.truncate(MAX_CLOSED_TABS);
+    }
+}
+
+/// Nombre legible de una pestaña para historial/cerradas.
+fn tab_display_name(tab: &TabInfo) -> String {
+    if !tab.name.trim().is_empty() {
+        tab.name.trim().to_string()
+    } else if !tab.account.trim().is_empty() {
+        tab.account.trim().to_string()
+    } else {
+        format!(
+            "Pestaña {}",
+            if tab.position > 0 {
+                tab.position
+            } else {
+                tab.slot
+            }
+        )
+    }
 }
 
 impl Default for AppState {
@@ -472,6 +624,9 @@ impl Default for AppState {
             control_api_write_enabled: false,
             command_queue_enabled: false,
             default_url: default_link(),
+            history: Vec::new(),
+            closed_tabs: Vec::new(),
+            next_history_id: 1,
         }
     }
 }
@@ -510,10 +665,18 @@ fn state_path(app: &AppHandle) -> Option<std::path::PathBuf> {
 fn save_state(app: &AppHandle, state: &AppState) {
     // Escritura atómica (v0.6.5): si la app crashea a mitad de guardar,
     // state.json no queda corrupto y no entra en loop de crash al abrir.
+    // v0.7.7: antes de reemplazar, el state.json bueno anterior queda
+    // en state.json.bak; si el principal se corrompe/borra, al abrir
+    // se recupera del backup y no se pierden las pestañas.
     if let Some(path) = state_path(app) {
         if let Ok(json) = serde_json::to_string_pretty(state) {
             let tmp = path.with_extension("json.tmp");
             if std::fs::write(&tmp, json).is_ok() {
+                if let Ok(prev) = std::fs::read_to_string(&path) {
+                    if serde_json::from_str::<AppState>(&prev).is_ok() {
+                        let _ = std::fs::write(path.with_extension("json.bak"), prev);
+                    }
+                }
                 let _ = std::fs::rename(&tmp, &path);
             }
         }
@@ -640,6 +803,35 @@ fn sanitize_state(mut state: AppState) -> AppState {
         .map(|u| u.to_string())
         .unwrap_or_else(|_| default_link());
     state.next_group = state.next_group.max(max_index + 1).max(2);
+    // Historial/cerradas (v0.7.7): URLs http(s) sin credenciales,
+    // topes y textos acotados; ids únicos para restaurar/borrar.
+    {
+        let mut seen = HashSet::new();
+        state
+            .history
+            .retain(|h| seen.insert(h.url.clone()) && history_url(&h.url).is_some());
+        for h in state.history.iter_mut() {
+            if let Some(clean) = history_url(&h.url) {
+                h.url = clean;
+            }
+            h.title = h.title.trim().chars().take(120).collect();
+            h.source = h.source.trim().chars().take(120).collect();
+            h.visits = h.visits.max(1);
+        }
+        state.history.truncate(MAX_HISTORY);
+        state
+            .closed_tabs
+            .retain(|c| c.tab.url.starts_with("http://") || c.tab.url.starts_with("https://"));
+        state.closed_tabs.truncate(MAX_CLOSED_TABS);
+        let max_id = state
+            .history
+            .iter()
+            .map(|h| h.id)
+            .chain(state.closed_tabs.iter().map(|c| c.id))
+            .max()
+            .unwrap_or(0);
+        state.next_history_id = state.next_history_id.max(max_id + 1).max(1);
+    }
     // Perfiles compartidos (v0.6.11): conservar el toggle guardado por
     // servicio, agregar servicios nuevos con su default y soltar
     // ids desconocidos.
@@ -682,9 +874,13 @@ fn sanitize_avatar_url(raw: &str) -> String {
 
 fn load_state(app: &AppHandle) -> AppState {
     if let Some(path) = state_path(app) {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(state) = serde_json::from_str::<AppState>(&text) {
-                return sanitize_state(state);
+        // Principal primero; si falta o está corrupto, el backup
+        // (v0.7.7) recupera ventanas/pestañas/historial.
+        for candidate in [path.clone(), path.with_extension("json.bak")] {
+            if let Ok(text) = std::fs::read_to_string(&candidate) {
+                if let Ok(state) = serde_json::from_str::<AppState>(&text) {
+                    return sanitize_state(state);
+                }
             }
         }
     }
@@ -1187,6 +1383,15 @@ fn with_window<R>(
     Ok(f(win))
 }
 
+/// Registra en historial desde cualquier comando (v0.7.7).
+fn record_history_app(app: &AppHandle, url: &str, title: &str, source: &str, window_label: &str) {
+    let state = app.state::<Mutex<AppState>>();
+    match state.lock() {
+        Ok(mut guard) => guard.record_history(url, title, source, window_label),
+        Err(_) => {}
+    };
+}
+
 fn persist(app: &AppHandle) {
     let state = app.state::<Mutex<AppState>>();
     // Fix v0.6.4 (E0597): el temporal de `state.lock()` en un `if let`
@@ -1670,6 +1875,7 @@ async fn open_tabs(
     }
     let opened = jobs.len() as u32;
     spawn_tabs_staggered(&app, &window_label, &jobs, index);
+    record_history_app(&app, url.as_str(), "", "Pestaña nueva", &window_label);
     persist(&app);
     Ok(opened)
 }
@@ -1713,6 +1919,7 @@ async fn open_group(
     })??;
     watch_resize(&app, &label);
     spawn_tabs_staggered(&app, &label, &jobs, index);
+    record_history_app(&app, url.as_str(), "", "Grupo nuevo", &label);
     persist(&app);
     Ok(label)
 }
@@ -1938,21 +2145,29 @@ async fn close_tab(
     window_label: String,
     label: String,
 ) -> Result<(), String> {
-    let inner_labels = with_window(&state, &window_label, |win| {
-        let labels: Vec<String> = win
-            .tabs
-            .iter()
-            .filter(|t| t.label == label)
-            .flat_map(|t| t.all_inners().into_iter().map(|(_, l, _)| l))
-            .collect();
-        win.tabs.retain(|t| t.label != label);
-        normalize_positions(&mut win.tabs);
-        win.search_preview_labels.retain(|l| l != &label);
-        if win.focused_label.as_deref() == Some(label.as_str()) {
-            win.focused_label = None;
+    let (inner_labels, removed, win_index, win_title) =
+        with_window(&state, &window_label, |win| {
+            let labels: Vec<String> = win
+                .tabs
+                .iter()
+                .filter(|t| t.label == label)
+                .flat_map(|t| t.all_inners().into_iter().map(|(_, l, _)| l))
+                .collect();
+            let removed = win.tabs.iter().find(|t| t.label == label).cloned();
+            win.tabs.retain(|t| t.label != label);
+            normalize_positions(&mut win.tabs);
+            win.search_preview_labels.retain(|l| l != &label);
+            if win.focused_label.as_deref() == Some(label.as_str()) {
+                win.focused_label = None;
+            }
+            (labels, removed, win.index, win.title.clone())
+        })?;
+    // v0.7.7: queda recuperable en Herramientas → Historial.
+    if let Some(tab) = removed {
+        if let Ok(mut guard) = state.lock() {
+            guard.record_closed(&window_label, win_index, &win_title, "", tab);
         }
-        labels
-    })?;
+    }
     on_main(&app, move |app| {
         for l in &inner_labels {
             invalidate_layout_cache(Some(l));
@@ -1999,6 +2214,13 @@ async fn open_inner_tab(
         tab.inner_active = id;
         Ok::<_, String>((tab.clone(), win.index, id, url_text))
     })??;
+    record_history_app(
+        &app,
+        &url_text,
+        &tab_display_name(&tab),
+        "Tab interna",
+        &window_label,
+    );
     let inner_label = tab.inner_label(id);
     let (p_index, p_slot) = tab.effective_profile(index);
     let profile = profile_id(p_index, p_slot);
@@ -2062,19 +2284,36 @@ async fn close_inner_tab(
     if id == 0 {
         return Err("La tab principal se cierra con el contenedor.".to_string());
     }
-    let inner_label = with_window(&state, &window_label, |win| {
-        let tab = win
-            .tabs
-            .iter_mut()
-            .find(|t| t.label == label)
-            .ok_or_else(|| "Ese contenedor ya no existe.".to_string())?;
-        let inner_label = tab.inner_label(id);
-        tab.inner_tabs.retain(|t| t.id != id);
-        if tab.inner_active == id {
-            tab.inner_active = 0;
+    let (inner_label, snapshot, win_index, win_title) =
+        with_window(&state, &window_label, |win| {
+            let win_index = win.index;
+            let win_title = win.title.clone();
+            let tab = win
+                .tabs
+                .iter_mut()
+                .find(|t| t.label == label)
+                .ok_or_else(|| "Ese contenedor ya no existe.".to_string())?;
+            let inner_label = tab.inner_label(id);
+            let closed_inner = tab.inner_tabs.iter().find(|t| t.id == id).cloned();
+            tab.inner_tabs.retain(|t| t.id != id);
+            if tab.inner_active == id {
+                tab.inner_active = 0;
+            }
+            // Snapshot restaurable: mismo contenedor, solo esa interna.
+            let snapshot = closed_inner.map(|inner| {
+                let mut snap = tab.clone();
+                snap.url = inner.url.clone();
+                snap.inner_tabs = vec![inner];
+                snap.inner_active = id;
+                snap
+            });
+            Ok::<_, String>((inner_label, snapshot, win_index, win_title))
+        })??;
+    if let Some(tab) = snapshot {
+        if let Ok(mut guard) = state.lock() {
+            guard.record_closed(&window_label, win_index, &win_title, &label, tab);
         }
-        Ok::<_, String>(inner_label)
-    })??;
+    }
     on_main(&app, move |app| {
         invalidate_layout_cache(Some(&inner_label));
         if let Some(wv) = app.get_webview(&inner_label) {
@@ -2195,11 +2434,17 @@ async fn close_all(
     state: State<'_, Mutex<AppState>>,
     window_label: String,
 ) -> Result<u32, String> {
-    let tabs = with_window(&state, &window_label, |win| {
+    let (tabs, win_index, win_title) = with_window(&state, &window_label, |win| {
         win.focused_label = None;
         win.search_preview_labels.clear();
-        std::mem::take(&mut win.tabs)
+        (std::mem::take(&mut win.tabs), win.index, win.title.clone())
     })?;
+    // v0.7.7: Cerrar todas ya no pierde nada; todo queda restaurable.
+    if let Ok(mut guard) = state.lock() {
+        for tab in tabs.iter().rev() {
+            guard.record_closed(&window_label, win_index, &win_title, "", tab.clone());
+        }
+    }
     let closed = on_main(&app, move |app| {
         invalidate_layout_cache(None);
         let mut closed = 0;
@@ -2260,6 +2505,7 @@ async fn get_layout(
         LAST_URL_SYNC.store(now, Ordering::Relaxed);
     }
     let mut changed = false;
+    let mut navigated: Vec<(String, String)> = Vec::new();
     let layout = {
         let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
         let default_url = guard.default_url.clone();
@@ -2305,13 +2551,15 @@ async fn get_layout(
                         let current = current.to_string();
                         if current.starts_with("http://") || current.starts_with("https://") {
                             if id == 0 && current != tab.url {
-                                tab.url = current;
+                                tab.url = current.clone();
+                                navigated.push((current, tab_display_name(tab)));
                                 changed = true;
                             } else if let Some(inner) =
                                 tab.inner_tabs.iter_mut().find(|t| t.id == id)
                             {
                                 if inner.url != current {
-                                    inner.url = current;
+                                    inner.url = current.clone();
+                                    navigated.push((current, tab_display_name(tab)));
                                     changed = true;
                                 }
                             }
@@ -2340,6 +2588,10 @@ async fn get_layout(
             toolkit_collapsed: win.toolkit_collapsed,
         }
     };
+    // v0.7.7: cada navegación real entra al historial (dedupe por URL).
+    for (url, name) in &navigated {
+        record_history_app(&app, url, name, "Navegación", &window_label);
+    }
     if changed {
         persist(&app);
     }
@@ -2516,12 +2768,14 @@ async fn scroll_grid_by(
 
 /// Abrir link en el navegador predeterminado de la Mac (v0.6.1).
 #[tauri::command]
-async fn open_external(url: String) -> Result<(), String> {
+async fn open_external(app: AppHandle, url: String) -> Result<(), String> {
     let url = normalize_url(&url)?;
     std::process::Command::new("open")
         .arg(url.as_str())
         .spawn()
         .map_err(|e| format!("No se pudo abrir el navegador: {e}"))?;
+    record_history_app(&app, url.as_str(), "", "Navegador de la Mac", "");
+    persist(&app);
     Ok(())
 }
 
@@ -2560,6 +2814,7 @@ async fn navigate_tab(
             }
         }
     });
+    record_history_app(&app, &url_text, "", "Link abierto", &window_label);
     persist(&app);
     Ok(url_text)
 }
@@ -3514,6 +3769,7 @@ async fn open_url_all(
             tab.suspended = false;
         }
     });
+    record_history_app(&app, url.as_str(), "", "Abierta en todas", &window_label);
     persist(&app);
     Ok(n)
 }
@@ -3526,24 +3782,30 @@ async fn close_duplicates(
     state: State<'_, Mutex<AppState>>,
     window_label: String,
 ) -> Result<u32, String> {
-    let removed: Vec<TabInfo> = with_window(&state, &window_label, |win| {
-        let mut seen: HashSet<(String, String)> = HashSet::new();
-        let mut keep = Vec::new();
-        let mut removed = Vec::new();
-        for tab in win.tabs.drain(..) {
-            let key = (tab.url.clone(), tab.name.to_lowercase());
-            if !tab.name.is_empty() && !seen.insert(key) {
-                removed.push(tab);
-            } else {
-                keep.push(tab);
+    let (removed, win_index, win_title): (Vec<TabInfo>, u64, String) =
+        with_window(&state, &window_label, |win| {
+            let mut seen: HashSet<(String, String)> = HashSet::new();
+            let mut keep = Vec::new();
+            let mut removed = Vec::new();
+            for tab in win.tabs.drain(..) {
+                let key = (tab.url.clone(), tab.name.to_lowercase());
+                if !tab.name.is_empty() && !seen.insert(key) {
+                    removed.push(tab);
+                } else {
+                    keep.push(tab);
+                }
             }
+            win.tabs = keep;
+            normalize_positions(&mut win.tabs);
+            win.search_preview_labels
+                .retain(|l| win.tabs.iter().any(|t| &t.label == l));
+            (removed, win.index, win.title.clone())
+        })?;
+    if let Ok(mut guard) = state.lock() {
+        for tab in removed.iter().rev() {
+            guard.record_closed(&window_label, win_index, &win_title, "", tab.clone());
         }
-        win.tabs = keep;
-        normalize_positions(&mut win.tabs);
-        win.search_preview_labels
-            .retain(|l| win.tabs.iter().any(|t| &t.label == l));
-        removed
-    })?;
+    }
     let count = removed.len() as u32;
     if count > 0 {
         on_main(&app, move |app| {
@@ -3792,6 +4054,9 @@ async fn open_tabs_with_urls(
     let opened = jobs.len() as u32;
     if opened > 0 {
         spawn_tabs_staggered(&app, &window_label, &jobs, index);
+        for job in &jobs {
+            record_history_app(&app, &job.url, &job.name, "Pestaña nueva", &window_label);
+        }
         persist(&app);
     }
     Ok(opened)
@@ -4428,6 +4693,280 @@ async fn return_container_window(
         }
     });
     Ok(target)
+}
+
+/// Historial + cerradas para Herramientas (v0.7.7).
+#[derive(Serialize)]
+struct ClosedTabInfo {
+    id: u64,
+    closed_at: u64,
+    window_label: String,
+    window_title: String,
+    container_label: String,
+    name: String,
+    url: String,
+    inner_count: usize,
+    group_id: String,
+}
+
+#[derive(Serialize)]
+struct HistoryInfo {
+    entries: Vec<HistoryEntry>,
+    closed: Vec<ClosedTabInfo>,
+}
+
+#[tauri::command]
+async fn get_history(state: State<'_, Mutex<AppState>>) -> Result<HistoryInfo, String> {
+    let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+    Ok(HistoryInfo {
+        entries: guard.history.clone(),
+        closed: guard
+            .closed_tabs
+            .iter()
+            .map(|c| ClosedTabInfo {
+                id: c.id,
+                closed_at: c.closed_at,
+                window_label: c.window_label.clone(),
+                window_title: c.window_title.clone(),
+                container_label: c.container_label.clone(),
+                name: tab_display_name(&c.tab),
+                url: c.tab.url.clone(),
+                inner_count: c.tab.inner_tabs.len(),
+                group_id: c.tab.group_id.clone(),
+            })
+            .collect(),
+    })
+}
+
+#[tauri::command]
+async fn delete_history_entry(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    id: u64,
+) -> Result<(), String> {
+    {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.history.retain(|h| h.id != id);
+    }
+    persist(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_closed_tab(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    id: u64,
+) -> Result<(), String> {
+    {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.closed_tabs.retain(|c| c.id != id);
+    }
+    persist(&app);
+    Ok(())
+}
+
+/// Vaciar historial ("history"), cerradas ("closed") o todo ("all").
+#[tauri::command]
+async fn clear_history(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    kind: String,
+) -> Result<(), String> {
+    {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        match kind.as_str() {
+            "history" => guard.history.clear(),
+            "closed" => guard.closed_tabs.clear(),
+            _ => {
+                guard.history.clear();
+                guard.closed_tabs.clear();
+            }
+        }
+    }
+    persist(&app);
+    Ok(())
+}
+
+/// Restaura UNA pestaña cerrada (v0.7.7): contenedor completo con su
+/// sesión/perfil original en su ventana (o en la actual/principal si
+/// aquella ya no está o está llena), o tab interna en su contenedor
+/// si sigue vivo. Solo sale de la lista si restauró bien.
+fn restore_one_closed(
+    app: &AppHandle,
+    state: &State<'_, Mutex<AppState>>,
+    id: u64,
+    fallback_window: &str,
+) -> Result<String, String> {
+    let entry = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard
+            .closed_tabs
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
+            .ok_or_else(|| "Esa pestaña ya no está en cerradas.".to_string())?
+    };
+    // Tab interna: si su contenedor sigue en alguna ventana, regresa ahí.
+    if !entry.container_label.is_empty() {
+        let inner_url = entry
+            .tab
+            .inner_tabs
+            .first()
+            .map(|t| t.url.clone())
+            .unwrap_or_else(|| entry.tab.url.clone());
+        let restored = {
+            let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+            let mut found = None;
+            for win in guard.windows.iter_mut() {
+                if let Some(tab) = win
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.label == entry.container_label)
+                {
+                    if tab.inner_tabs.len() < 9 {
+                        let new_id = tab.inner_next.max(1);
+                        tab.inner_next = new_id + 1;
+                        tab.inner_tabs.push(InnerTabInfo {
+                            id: new_id,
+                            url: inner_url.clone(),
+                        });
+                        tab.inner_active = new_id;
+                        found = Some((win.label.clone(), win.index, tab.clone(), new_id));
+                    }
+                    break;
+                }
+            }
+            if found.is_some() {
+                guard.closed_tabs.retain(|c| c.id != id);
+            }
+            found
+        };
+        if let Some((win_label, win_index, tab, new_id)) = restored {
+            let inner_label = tab.inner_label(new_id);
+            let (p_index, p_slot) = tab.effective_profile(win_index);
+            let profile = profile_id(p_index, p_slot);
+            let zoom = tab.zoom;
+            let muted = tab.muted;
+            let suspended = tab.suspended;
+            let win2 = win_label.clone();
+            let _ = on_main(app, move |app| {
+                if let Some(window) = app.get_window(&win2) {
+                    spawn_one_webview(
+                        &app,
+                        &window,
+                        &win2,
+                        &inner_label,
+                        &inner_url,
+                        profile,
+                        zoom,
+                        muted,
+                        suspended,
+                    );
+                }
+                relayout(&app, &win2);
+            });
+            persist(app);
+            return Ok(format!(
+                "Tab interna restaurada en {} (ventana {win_label}).",
+                tab_display_name(&tab)
+            ));
+        }
+        // Contenedor ya no existe: cae a restaurar como contenedor.
+    }
+    // Contenedor completo.
+    let (target, job, target_index) = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let mut candidates = vec![entry.window_label.clone()];
+        if !fallback_window.is_empty() && fallback_window != entry.window_label {
+            candidates.push(fallback_window.to_string());
+        }
+        if !candidates.iter().any(|c| c == "main") {
+            candidates.push("main".to_string());
+        }
+        let target = candidates
+            .into_iter()
+            .find(|c| {
+                app.get_window(c).is_some()
+                    && guard
+                        .windows
+                        .iter()
+                        .any(|w| &w.label == c && w.tabs.len() < MAX_TABS)
+            })
+            .ok_or_else(|| {
+                "No hay ventana con lugar libre para restaurarla; libera un lugar.".to_string()
+            })?;
+        let win = guard
+            .windows
+            .iter_mut()
+            .find(|w| w.label == target)
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+        let slot = win
+            .free_slot()
+            .ok_or_else(|| "Esa ventana está llena.".to_string())?;
+        let mut tab = entry.tab.clone();
+        // Perfil original fijo: la sesión regresa tal cual.
+        if tab.profile_index == 0 || tab.profile_slot == 0 {
+            tab.profile_index = if entry.window_index > 0 {
+                entry.window_index
+            } else {
+                win.index
+            };
+            tab.profile_slot = entry.tab.slot;
+        }
+        tab.slot = slot;
+        tab.position = win.tabs.len() as u64 + 1;
+        tab.label = tab_label(&target, slot);
+        tab.suspended = false;
+        if !entry.container_label.is_empty() {
+            // Era interna y su contenedor murió: abre como contenedor
+            // con esa URL, sin duplicar la interna.
+            tab.inner_tabs.clear();
+            tab.inner_active = 0;
+        }
+        win.tabs.push(tab.clone());
+        normalize_positions(&mut win.tabs);
+        let target_index = win.index;
+        guard.closed_tabs.retain(|c| c.id != id);
+        (target, tab, target_index)
+    };
+    let name = tab_display_name(&job);
+    spawn_tabs_staggered(app, &target, &[job], target_index);
+    schedule_relayout(app, &target);
+    persist(app);
+    Ok(format!(
+        "{name} restaurada en la ventana {target}, con su sesión."
+    ))
+}
+
+#[tauri::command]
+async fn restore_closed_tab(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    id: u64,
+    window_label: String,
+) -> Result<String, String> {
+    restore_one_closed(&app, &state, id, &window_label)
+}
+
+/// Restaurar todas las cerradas que quepan (v0.7.7).
+#[tauri::command]
+async fn restore_all_closed(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+) -> Result<u32, String> {
+    let ids: Vec<u64> = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.closed_tabs.iter().rev().map(|c| c.id).collect()
+    };
+    let mut restored = 0u32;
+    for id in ids {
+        if restore_one_closed(&app, &state, id, &window_label).is_ok() {
+            restored += 1;
+        }
+    }
+    Ok(restored)
 }
 
 /// Cambiar el link por defecto (v0.6.15, Herramientas → Ajustes).
@@ -6046,6 +6585,12 @@ pub fn run() {
             rotate_control_api_token,
             get_command_queue,
             set_command_queue,
+            get_history,
+            delete_history_entry,
+            delete_closed_tab,
+            clear_history,
+            restore_closed_tab,
+            restore_all_closed,
             approve_queue_command,
             reject_queue_command,
             get_layout
@@ -6359,6 +6904,42 @@ mod tests {
         assert_eq!(tab.inner_active, 2);
         assert_eq!(tab.inner_next, 3);
         assert_eq!(tab.active_label(), "tab-1-i2");
+    }
+
+    #[test]
+    fn history_dedupes_and_closed_tabs_restore_snapshot() {
+        // v0.7.7: misma URL no duplica, sube al frente y suma visita;
+        // credenciales en URL nunca quedan en el historial.
+        let mut state = AppState::default();
+        state.record_history("https://muse.ai/", "esmy", "Navegación", "main");
+        state.record_history("https://example.com/a", "", "Link abierto", "main");
+        state.record_history("https://user:pass@muse.ai/", "remeda", "Navegación", "main");
+        assert_eq!(state.history.len(), 2);
+        assert_eq!(state.history[0].url, "https://muse.ai/");
+        assert_eq!(state.history[0].visits, 2);
+        assert_eq!(state.history[0].title, "remeda");
+        state.record_history("javascript:alert(1)", "", "", "main");
+        assert_eq!(state.history.len(), 2);
+        // Cerrada: snapshot completo con internas, id único.
+        let mut tab = TabInfo::new(3, "tab-3".into(), "https://muse.ai/".into());
+        tab.name = "remeda96@gmail.com".into();
+        tab.inner_tabs.push(InnerTabInfo {
+            id: 1,
+            url: "https://example.com/".into(),
+        });
+        state.record_closed("main", 1, "", "", tab);
+        assert_eq!(state.closed_tabs.len(), 1);
+        assert_eq!(state.closed_tabs[0].tab.inner_tabs.len(), 1);
+        assert!(state.closed_tabs[0].id > state.history[0].id);
+        // Roundtrip + estado viejo sin campos nuevos carga igual.
+        let json = serde_json::to_string(&state).unwrap();
+        let back: AppState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.history.len(), 2);
+        assert_eq!(back.closed_tabs.len(), 1);
+        let old: AppState = serde_json::from_str(r#"{"windows":[],"next_group":2}"#).unwrap();
+        assert!(old.history.is_empty() && old.closed_tabs.is_empty());
+        let clean = sanitize_state(old);
+        assert_eq!(clean.windows.len(), 1);
     }
 
     #[test]

@@ -803,3 +803,7 @@ body.toolkit-collapsed #close-all { display: none !important; }
 .tab-header { padding: 3px 6px; gap: 2px; justify-content: flex-start; }
 .tab-header .tab-row { flex: 0 0 24px; height: 24px; }
 .tab-header.compact .tab-nav-row { display: none; }
+
+/* Historial + cerradas restaurables (v0.7.7) */
+.history-url { color: #C9A4FF; font-size: 12px; overflow-wrap: anywhere; }
+.history-meta { color: #9d97c9; font-size: 12px; }

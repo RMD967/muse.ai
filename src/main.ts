@@ -2117,6 +2117,166 @@ async function pollCommandQueue(): Promise<void> {
     }
   } catch { /* la barra sigue usable */ }
 }
+
+/** Historial de navegación + pestañas cerradas restaurables (v0.7.7):
+ * Rust lo persiste en state.json; aquí solo se busca/reabre/restaura. */
+interface HistoryEntryInfo {
+  id: number; url: string; title: string; source: string;
+  window_label: string; opened_at: number; visits: number;
+}
+interface ClosedTabInfo {
+  id: number; closed_at: number; window_label: string; window_title: string;
+  container_label: string; name: string; url: string; inner_count: number; group_id: string;
+}
+interface HistoryInfo { entries: HistoryEntryInfo[]; closed: ClosedTabInfo[] }
+let historyFilter = '';
+function fmtWhen(secs: number): string {
+  if (!secs) return '';
+  return new Date(secs * 1000).toLocaleString('es-MX', {
+    day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
+  });
+}
+async function copyText(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true; } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand('copy'); ta.remove(); return ok;
+  }
+}
+function historyButton(text: string, cls: string, fn: () => void): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = text; if (cls) b.className = cls;
+  b.addEventListener('click', fn); return b;
+}
+async function renderHistory(): Promise<void> {
+  const box = document.getElementById('history-panel');
+  if (!box) return;
+  let info: HistoryInfo;
+  try {
+    info = await invoke<HistoryInfo>('get_history');
+  } catch (e) {
+    box.textContent = `Historial no disponible: ${String(e)}`;
+    return;
+  }
+  const nodes: HTMLElement[] = [];
+  // --- Cerradas restaurables primero: es lo que se pierde. ---
+  const closedHead = document.createElement('div');
+  closedHead.className = 'tools-row';
+  const closedTitle = document.createElement('strong');
+  closedTitle.textContent = `Pestañas cerradas (${info.closed.length})`;
+  closedHead.append(closedTitle);
+  if (info.closed.length) {
+    closedHead.append(
+      historyButton('Restaurar todas', 'primary', () => {
+        void invoke<number>('restore_all_closed', { windowLabel: WINDOW_LABEL })
+          .then((n) => showMessage(`${n} pestaña(s) restauradas con su sesión.`, false))
+          .catch((e: unknown) => showMessage(String(e), true))
+          .finally(() => { void renderHistory(); void refreshLayout(true); });
+      }),
+      historyButton('Vaciar cerradas', 'danger', () => {
+        void invoke('clear_history', { kind: 'closed' })
+          .then(() => showMessage('Cerradas vaciadas.', false))
+          .finally(() => void renderHistory());
+      }),
+    );
+  }
+  nodes.push(closedHead);
+  if (!info.closed.length) {
+    const empty = document.createElement('div');
+    empty.textContent = 'Sin pestañas cerradas. Al cerrar una, queda aquí para restaurarla.';
+    nodes.push(empty);
+  }
+  for (const c of info.closed.slice(0, 50)) {
+    const card = document.createElement('div'); card.className = 'queue-item';
+    const title = document.createElement('div');
+    title.textContent = `${c.container_label ? 'Tab interna de ' : ''}${c.name}${c.inner_count ? ` · +${c.inner_count} interna(s)` : ''}`;
+    const url = document.createElement('div'); url.className = 'history-url'; url.textContent = c.url;
+    const meta = document.createElement('div'); meta.className = 'history-meta';
+    meta.textContent = `Cerrada ${fmtWhen(c.closed_at)} · ventana ${c.window_title || c.window_label}${c.group_id ? ` · grupo ${c.group_id}` : ''}`;
+    const actions = document.createElement('div'); actions.className = 'tools-row';
+    actions.append(
+      historyButton('Restaurar', 'primary', () => {
+        void invoke<string>('restore_closed_tab', { id: c.id, windowLabel: WINDOW_LABEL })
+          .then((msg) => showMessage(msg, false))
+          .catch((e: unknown) => showMessage(String(e), true))
+          .finally(() => { void renderHistory(); void refreshLayout(true); });
+      }),
+      historyButton('Copiar link', '', () => {
+        void copyText(c.url).then((ok) => showMessage(ok ? 'Link copiado.' : c.url, !ok));
+      }),
+      historyButton('Borrar', 'danger', () => {
+        void invoke('delete_closed_tab', { id: c.id }).finally(() => void renderHistory());
+      }),
+    );
+    card.append(title, url, meta, actions); nodes.push(card);
+  }
+  // --- Historial de páginas/links abiertos. ---
+  const head = document.createElement('div'); head.className = 'tools-row';
+  const title = document.createElement('strong');
+  title.textContent = `Historial (${info.entries.length})`;
+  head.append(title);
+  if (info.entries.length) {
+    head.append(historyButton('Vaciar historial', 'danger', () => {
+      void invoke('clear_history', { kind: 'history' })
+        .then(() => showMessage('Historial vaciado.', false))
+        .finally(() => void renderHistory());
+    }));
+  }
+  nodes.push(head);
+  const search = document.createElement('input');
+  search.type = 'search'; search.placeholder = 'Buscar en el historial…';
+  search.value = historyFilter; search.setAttribute('aria-label', 'Buscar en el historial');
+  search.addEventListener('input', () => { historyFilter = search.value; void renderHistory(); });
+  nodes.push(search);
+  const q = historyFilter.trim().toLowerCase();
+  const shown = info.entries
+    .filter((h) => !q || `${h.url} ${h.title} ${h.source}`.toLowerCase().includes(q))
+    .slice(0, 100);
+  if (!shown.length) {
+    const empty = document.createElement('div');
+    empty.textContent = info.entries.length ? 'Nada coincide con la búsqueda.' : 'Todavía sin historial; se llena al navegar/abrir links.';
+    nodes.push(empty);
+  }
+  for (const h of shown) {
+    const card = document.createElement('div'); card.className = 'queue-item';
+    const t = document.createElement('div'); t.textContent = h.title || h.url;
+    const url = document.createElement('div'); url.className = 'history-url'; url.textContent = h.url;
+    const meta = document.createElement('div'); meta.className = 'history-meta';
+    meta.textContent = `${fmtWhen(h.opened_at)}${h.source ? ` · ${h.source}` : ''}${h.visits > 1 ? ` · ${h.visits} veces` : ''}`;
+    const actions = document.createElement('div'); actions.className = 'tools-row';
+    actions.append(
+      historyButton('Abrir aquí', 'primary', () => {
+        void invoke('open_tabs', { windowLabel: WINDOW_LABEL, url: h.url, count: 1 })
+          .then(() => showMessage('Abierto en pestaña nueva de esta ventana.', false))
+          .catch((e: unknown) => showMessage(String(e), true))
+          .finally(() => { void renderHistory(); void refreshLayout(true); });
+      }),
+      historyButton('Navegador Mac', '', () => {
+        void invoke('open_external', { url: h.url })
+          .then(() => showMessage('Abierto en el navegador de la Mac.', false))
+          .catch((e: unknown) => showMessage(String(e), true))
+          .finally(() => void renderHistory());
+      }),
+      historyButton('Copiar', '', () => {
+        void copyText(h.url).then((ok) => showMessage(ok ? 'Link copiado.' : h.url, !ok));
+      }),
+      historyButton('✕', 'danger', () => {
+        void invoke('delete_history_entry', { id: h.id }).finally(() => void renderHistory());
+      }),
+    );
+    card.append(t, url, meta, actions); nodes.push(card);
+  }
+  box.replaceChildren(...nodes);
+  // Mantener el foco en el buscador tras re-render por tecla.
+  if (q) {
+    const again = box.querySelector<HTMLInputElement>('input[type="search"]');
+    if (again && document.activeElement !== again) {
+      again.focus(); again.setSelectionRange(again.value.length, again.value.length);
+    }
+  }
+}
+
 async function openTools(): Promise<void> {
   await refreshLayout(true, true);
   renderToolsTabs();
@@ -2126,6 +2286,7 @@ async function openTools(): Promise<void> {
   await renderSharedProfiles();
   await renderControlApi();
   await renderCommandQueue();
+  await renderHistory();
   if (!IS_PANEL) {
     await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
   }
