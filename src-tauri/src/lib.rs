@@ -45,10 +45,25 @@ use tauri::{
     WebviewWindowBuilder, WindowEvent,
 };
 
-/// v0.6.20: 0 = la ventana de contenedores es SOLO cuadrícula; el
-/// toolkit vive en su ventana flotante separada (panel-floater,
-/// siempre arriba), una por ventana/grupo. Antes era 150 pegados.
-const CONTROL_BAR_HEIGHT: f64 = 0.0;
+/// v0.6.21: toolkit PEGADO arriba de cada ventana de contenedores,
+/// expandible/colapsable (botón ▲/▼). Nada de ventana flotante: el
+/// flotador de v0.6.20 se trababa (ventanas blancas) y Damian pidió
+/// la barra pegada con opción de expandir/colapsar. Expandido =
+/// barra categorizada completa; colapsado = franja mínima. El
+/// estado se guarda por ventana (WindowState.toolkit_collapsed) y
+/// relayout posiciona los webviews nativos debajo de la franja que
+/// toque, para que nunca tapen el toolkit. Coincide con
+/// --control-bar-height / TOOLKIT_*_H en el frontend.
+const CONTROL_BAR_EXPANDED: f64 = 150.0;
+const CONTROL_BAR_COLLAPSED: f64 = 40.0;
+
+fn control_bar_height(collapsed: bool) -> f64 {
+    if collapsed {
+        CONTROL_BAR_COLLAPSED
+    } else {
+        CONTROL_BAR_EXPANDED
+    }
+}
 /// v0.6.9 dos filas (título/controles + navegación/URL); v0.6.19
 /// tercera fila: tabs internas del contenedor (misma sesión).
 const HEADER_HEIGHT: f64 = 86.0; // v0.6.19: + fila de tabs internas
@@ -209,6 +224,11 @@ struct WindowState {
     /// vuelve vacío y cada pestaña regresa a su lugar original.
     #[serde(skip)]
     search_preview_labels: Vec<String>,
+    /// Toolkit pegado colapsado (v0.6.21): false = expandido (150px),
+    /// true = franja mínima (40px). Persistido por ventana; estados
+    /// viejos sin el campo abren expandidos.
+    #[serde(default)]
+    toolkit_collapsed: bool,
 }
 
 impl WindowState {
@@ -224,6 +244,7 @@ impl WindowState {
             focused_label: None,
             scroll_y: 0.0,
             search_preview_labels: Vec::new(),
+            toolkit_collapsed: false,
         }
     }
     fn free_slot(&self) -> Option<u64> {
@@ -436,10 +457,12 @@ struct LayoutInfo {
     window_title: String,
     active_group_id: String,
     default_url: String,
-    /// v0.6.20: la búsqueda vive en el flotador; la ventana de
-    /// contenedores espeja este preview para que headers y webviews
-    /// queden en el mismo orden.
+    /// Preview de búsqueda temporal (v0.6.16): coincidencias al
+    /// frente sin cambiar position; headers y webviews en el mismo
+    /// orden. La búsqueda vive en el toolkit pegado (v0.6.21).
     search_preview_labels: Vec<String>,
+    /// Toolkit pegado colapsado/expandido de esta ventana (v0.6.21).
+    toolkit_collapsed: bool,
 }
 
 fn state_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -856,15 +879,14 @@ fn relayout(app: &AppHandle, window_label: &str) {
     };
     let width = inner.width as f64 / scale;
     let height = inner.height as f64 / scale;
+    // Toolkit pegado (v0.6.21): la cuadrícula vive debajo de la
+    // franja expandida (150) o colapsada (40) de ESTA ventana.
+    let bar_h = control_bar_height(win.toolkit_collapsed);
     // Frames inválidos fuera (fix PR #2): nada de NaN/cero a AppKit.
-    if !width.is_finite()
-        || !height.is_finite()
-        || width < 50.0
-        || height < CONTROL_BAR_HEIGHT + 50.0
-    {
+    if !width.is_finite() || !height.is_finite() || width < 50.0 || height < bar_h + 50.0 {
         return;
     }
-    let area_height = (height - CONTROL_BAR_HEIGHT).max(0.0);
+    let area_height = (height - bar_h).max(0.0);
     let focused = win
         .focused_label
         .as_ref()
@@ -948,8 +970,8 @@ fn relayout(app: &AppHandle, window_label: &str) {
             HEADER_HEIGHT
         };
         // Clamp duro: la webview nunca tapa el header de su contenedor.
-        let y = (CONTROL_BAR_HEIGHT + header_top + header_h).max(CONTROL_BAR_HEIGHT + header_h);
-        let bottom = (CONTROL_BAR_HEIGHT + cell_bottom - GAP / 2.0).min(height);
+        let y = (bar_h + header_top + header_h).max(bar_h + header_h);
+        let bottom = (bar_h + cell_bottom - GAP / 2.0).min(height);
         let x = (cx + GAP / 2.0).max(0.0);
         let right = (cx + cw - GAP / 2.0 - CELL_SCROLL_W).min(width);
         let w = right - x;
@@ -1365,7 +1387,7 @@ fn spawn_one_webview(
             .on_new_window(move |url, features| {
                 popup_response(&app_for_link, &win_for_link, profile, url, features)
             }),
-        LogicalPosition::new(0.0, CONTROL_BAR_HEIGHT + HEADER_HEIGHT),
+        LogicalPosition::new(0.0, CONTROL_BAR_EXPANDED + HEADER_HEIGHT),
         LogicalSize::new(100.0, 100.0),
     );
     if result.is_err() {
@@ -2077,7 +2099,7 @@ async fn get_layout(
             focused_label: win.focused_label.clone(),
             preset: win.preset.clone(),
             scroll_y: win.scroll_y,
-            control_bar_height: CONTROL_BAR_HEIGHT,
+            control_bar_height: control_bar_height(win.toolkit_collapsed),
             header_height: HEADER_HEIGHT,
             gap: GAP,
             cell_scroll_w: CELL_SCROLL_W,
@@ -2089,6 +2111,7 @@ async fn get_layout(
             active_group_id: win.active_group_id.clone(),
             default_url,
             search_preview_labels: win.search_preview_labels.clone(),
+            toolkit_collapsed: win.toolkit_collapsed,
         }
     };
     if changed {
@@ -2136,9 +2159,9 @@ async fn set_scroll(
     Ok(applied)
 }
 
-/// Scroll por filas desde el toolkit flotante (v0.6.20): el flotador
-/// no conoce el alto de la cuadrícula; Rust sí. Encaja por fila igual
-/// que la rueda en la ventana de contenedores.
+/// Scroll por filas vía Rust: encaja por fila igual que la rueda
+/// en la ventana de contenedores, con el alto real de la cuadrícula
+/// (descontando el toolkit pegado expandido/colapsado).
 #[tauri::command]
 async fn scroll_grid_by(
     app: AppHandle,
@@ -2154,7 +2177,16 @@ async fn scroll_grid_by(
         window.scale_factor().map_err(|e| e.to_string())?,
     );
     let width = inner.width as f64 / scale;
-    let area_height = (inner.height as f64 / scale - CONTROL_BAR_HEIGHT).max(0.0);
+    let collapsed = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard
+            .windows
+            .iter()
+            .find(|w| w.label == window_label)
+            .map(|w| w.toolkit_collapsed)
+            .unwrap_or(false)
+    };
+    let area_height = (inner.height as f64 / scale - control_bar_height(collapsed)).max(0.0);
     let applied = with_window(&state, &window_label, |win| {
         let rects = cell_rects(win.tabs.len(), None, width, area_height, &win.preset);
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
@@ -3709,6 +3741,27 @@ async fn set_default_url(
     Ok(normalized)
 }
 
+/// Toolkit pegado expandible/colapsable (v0.6.21): guarda el estado
+/// por ventana y reposiciona los webviews nativos debajo de la
+/// franja expandida (150px) o colapsada (40px). Sin ventana
+/// flotante: el flotador de v0.6.20 se trababa.
+#[tauri::command]
+async fn set_toolkit_collapsed(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    collapsed: bool,
+) -> Result<bool, String> {
+    with_window(&state, &window_label, |win| {
+        win.toolkit_collapsed = collapsed;
+    })?;
+    // El alto de la cuadrícula cambió: ningún rect cacheado sirve.
+    invalidate_layout_cache(None);
+    schedule_relayout(&app, &window_label);
+    persist(&app);
+    Ok(collapsed)
+}
+
 /// Paneles en ventana aparte (v0.6.15): Herramientas, Grupos y Lista
 /// ya no tapan la cuadrícula ni esconden los bots; cada panel es su
 /// propia ventana, atada a la ventana de bots de origen. Reabrir el
@@ -3724,9 +3777,8 @@ async fn open_panel_window(
         "tools" => ("Herramientas", 880.0, 920.0),
         "groups" => ("Grupos", 780.0, 920.0),
         "list" => ("Lista de bots", 1020.0, 920.0),
-        // Flotador (v0.6.18): opciones categorizadas en ventana
-        // pequeña siempre arriba; opera sobre la ventana origen.
-        "floater" => ("Toolkit", 1280.0, 260.0),
+        // v0.6.21: sin panel flotante; el toolkit va pegado y
+        // expandible/colapsable en cada ventana de contenedores.
         _ => return Err("Panel desconocido.".into()),
     };
     let source_title = {
@@ -3771,14 +3823,10 @@ async fn open_panel_window(
     let url = format!("index.html?panel={kind}&source={source_window_label}");
     let full_title = format!("Muse Hub — {title} · {source_title}");
     on_main(&app, move |app| {
-        let mut builder = WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App(url.into()))
+        WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App(url.into()))
             .title(full_title)
             .inner_size(width, height)
-            .min_inner_size(560.0, 480.0);
-        if kind == "floater" {
-            builder = builder.min_inner_size(720.0, 190.0).always_on_top(true);
-        }
-        builder
+            .min_inner_size(560.0, 480.0)
             .build()
             .map(|_| ())
             .map_err(|e| format!("No se pudo abrir el panel: {e}"))
@@ -4703,6 +4751,7 @@ pub fn run() {
             create_bot_group,
             open_bot_group,
             open_panel_window,
+            set_toolkit_collapsed,
             set_default_url,
             get_control_api,
             set_control_api,
@@ -4739,6 +4788,18 @@ mod tests {
         assert_eq!(move_tab_in_vec(&mut tabs, "tab-4", 99), Some(4));
         assert_eq!(tabs[3].label, "tab-4");
         assert_eq!(move_tab_in_vec(&mut tabs, "nope", 1), None);
+    }
+
+    #[test]
+    fn toolkit_bar_height_expand_collapse() {
+        // v0.6.21: pegado expandido 150 / colapsado 40, sin flotante.
+        assert_eq!(control_bar_height(false), 150.0);
+        assert_eq!(control_bar_height(true), 40.0);
+        // Estado viejo sin toolkit_collapsed abre expandido.
+        let win: WindowState =
+            serde_json::from_str(r#"{"label":"main","index":1,"preset":"libre","tabs":[]}"#)
+                .unwrap();
+        assert!(!win.toolkit_collapsed);
     }
 
     #[test]

@@ -7,11 +7,15 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
-    <!-- Toolkit (v0.6.20): SOLO vive en su ventana flotante separada
-         (panel-floater, siempre arriba). En las ventanas de contenedores
-         esta barra NO se dibuja: la cuadrícula llena toda la ventana y
-         cada grupo tiene su ventana + su flotador. -->
+    <!-- Toolkit (v0.6.21): PEGADO arriba de cada ventana de
+         contenedores (principal o de grupo), expandible/colapsable
+         con el botón ▲/▼. Nada de ventana flotante: el flotador de
+         v0.6.20 se trababa (ventanas blancas) y Damian pidió volver
+         a la barra pegada. Colapsada queda una franja mínima con
+         marca, contador, aviso y el botón para expandir. -->
     <header class="control-bar" aria-label="Opciones de Muse Hub por categoría">
+      <button id="toggle-toolkit" type="button" aria-expanded="true"
+        title="Colapsar el toolkit pegado (Cmd/Ctrl+B o K lo expande y enfoca mensaje/búsqueda)">▲ Colapsar</button>
       <div class="brand">
         <h1>Muse Hub</h1>
         <p class="subtitle">Cada pestaña, sus propias cookies.</p>
@@ -75,7 +79,6 @@
         <span class="cat-label" title="Grupos: clic activa su toolbar; ↗ abre su ventana separada">Grupos</span>
         <span id="group-chips" class="group-chips" role="group" aria-label="Grupos de bots: clic activa la toolbar de ese grupo"></span>
         <span id="group-window-buttons" class="group-window-buttons" role="group" aria-label="Abrir ventana separada de cada grupo"></span>
-        <button id="open-floater" title="Opciones de Muse Hub en ventana flotante siempre arriba">Flotador</button>
         <button id="open-groups" title="Grupos persistentes en ventana aparte">Grupos</button>
         <button id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
         <button id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>
@@ -85,10 +88,6 @@
     <!-- Área de la cuadrícula. Las pestañas reales son webviews nativos
          que Rust posiciona sobre esta zona; este texto solo se ve
          cuando no hay ninguna pestaña abierta. -->
-    <!-- Único rastro en la ventana de contenedores: chip mínimo para
-         reabrir el toolkit flotante si Damian lo cerró. No es toolbar. -->
-    <button id="reopen-floater" type="button" title="Abrir el toolkit en su ventana flotante separada">Toolkit ↗</button>
-
     <main class="grid-area">
       <div id="headers"></div>
       <section id="list-panel" class="list-panel" hidden aria-label="Lista completa de bots" tabindex="0">
@@ -130,8 +129,8 @@
       <div id="scrollbar"><div id="scroll-thumb"></div></div>
       <p class="empty" id="empty">
         <span>
-          Sin pestañas todavía. En la ventana flotante del
-          <strong>Toolkit</strong> pega una URL y da clic en
+          Sin pestañas todavía. En el <strong>Toolkit</strong> pegado
+          arriba pega una URL y da clic en
           <strong>Abrir pestaña</strong>: con 1 llena la ventana, con 2
           quedan lado a lado, y así hasta 50 en cuadrícula con scroll. Cada pestaña guarda su sesión y la app restaura ventanas y pestañas al reabrir. Nuevo grupo abre otra ventana para otra pantalla.
         </span>

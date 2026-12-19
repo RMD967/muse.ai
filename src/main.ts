@@ -8,7 +8,7 @@ const OWN_LABEL = getCurrentWindow().label;
  * sin tapar su cuadrícula ni esconder bots. */
 const PANEL_PARAMS = new URLSearchParams(window.location.search);
 const PANEL_KIND = PANEL_PARAMS.get('panel') ?? '';
-const IS_PANEL = ['tools', 'groups', 'list', 'floater'].includes(PANEL_KIND);
+const IS_PANEL = ['tools', 'groups', 'list'].includes(PANEL_KIND);
 const WINDOW_LABEL = IS_PANEL
   ? (PANEL_PARAMS.get('source') || 'main')
   : OWN_LABEL;
@@ -126,6 +126,7 @@ interface LayoutInfo {
   active_group_id?: string;
   default_url?: string;
   search_preview_labels?: string[];
+  toolkit_collapsed?: boolean;
 }
 
 const urlInput = document.getElementById('url') as HTMLInputElement;
@@ -183,24 +184,11 @@ let layout: LayoutInfo | null = null;
 let searchQuery = '';
 const restoreGridEl = document.getElementById('restore-grid') as HTMLButtonElement;
 
-let chipToastTimer: number | undefined;
 function showMessage(text: string, isError: boolean): void {
+  // v0.6.21: el aviso vive en el toolkit pegado (visible expandido
+  // y también colapsado, en la franja mínima).
   messageEl.textContent = text;
-  // v0.6.20: sin toolbar pegada, el aviso se ve en el chip Toolkit.
-  if (!IS_PANEL) {
-    const chip = document.getElementById('reopen-floater');
-    if (chip) {
-      chip.textContent = text.length > 64 ? `${text.slice(0, 64)}…` : text;
-      chip.title = text;
-      chip.style.borderColor = isError ? '#ef476f' : '#a259ff';
-      window.clearTimeout(chipToastTimer);
-      chipToastTimer = window.setTimeout(() => {
-        chip.textContent = 'Toolkit ↗';
-        chip.title = 'Abrir el toolkit en su ventana flotante separada (arrastra para mover este chip)';
-        chip.style.borderColor = '';
-      }, 4500);
-    }
-  }
+  messageEl.title = text;
   messageEl.classList.toggle('error', isError);
   document.querySelectorAll<HTMLElement>('.panel-message').forEach((el) => {
     el.textContent = text;
@@ -238,9 +226,9 @@ function tabInActiveGroup(tab: TabInfo): boolean {
  * al primer recuadro), resto en su orden. Sin búsqueda = original,
  * así al terminar cada pestaña vuelve a su lugar. */
 function previewLabels(): string[] {
-  // v0.6.20: en la ventana de contenedores la búsqueda la manda el
-  // flotador; espejar el preview de Rust para alinear headers/webviews.
-  if (!IS_PANEL && !searchQuery) return layout?.search_preview_labels ?? [];
+  // v0.6.21: la búsqueda vive en el toolkit pegado de esta misma
+  // ventana; el preview es local y se espeja a Rust para alinear
+  // headers y webviews nativos.
   if (!searchQuery) return [];
   return (layout?.tabs ?? [])
     .filter((t) => tabMatches(t) && tabInActiveGroup(t))
@@ -771,6 +759,12 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     positionHeaders();
   }
   if (layout && presetEl.value !== layout.preset) presetEl.value = layout.preset;
+  // v0.6.21: estado colapsado/expandido persistido por ventana.
+  if (!IS_PANEL && !toolkitSyncing && layout
+    && typeof layout.toolkit_collapsed === 'boolean'
+    && layout.toolkit_collapsed !== toolkitCollapsed) {
+    applyToolkit(layout.toolkit_collapsed);
+  }
   if (layout?.default_url && document.activeElement !== urlInput && !urlInput.dataset.touched) {
     urlInput.value = layout.default_url;
   }
@@ -850,16 +844,9 @@ presetEl.addEventListener('change', () => {
     .catch((error: unknown) => showMessage(String(error), true))
     .finally(() => void refreshLayout());
 });
-// v0.6.20: desde el flotador el scroll va por filas vía Rust (él
-// conoce el alto real de la cuadrícula de la ventana origen).
+// v0.6.21: scroll por filas local (toolkit pegado en esta ventana).
 function scrollGrid(rows: number): void {
-  if (IS_PANEL) {
-    void invoke<number>('scroll_grid_by', { windowLabel: WINDOW_LABEL, rows })
-      .then(() => refreshLayout())
-      .catch((e: unknown) => showMessage(String(e), true));
-  } else {
-    applyScroll(scrollY + rows * (rowHeight() || gridAreaEl.clientHeight * 0.8));
-  }
+  applyScroll(scrollY + rows * (rowHeight() || gridAreaEl.clientHeight * 0.8));
 }
 document.getElementById('scroll-up')?.addEventListener('click', () => scrollGrid(-1));
 document.getElementById('scroll-down')?.addEventListener('click', () => scrollGrid(1));
@@ -981,9 +968,9 @@ window.addEventListener('resize', () => {
   });
 });
 void refreshLayout();
-// v0.6.20: 2s para espejar rápido lo que haga el toolkit flotante
-// (abrir/cerrar, preset, búsqueda, scroll, grupo activo).
-window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 2000);
+// v0.6.21: sin flotador que espejar, sondeo tranquilo cada 4s
+// (antes 2s para el espejo del flotador, que además trababa).
+window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 4000);
 
 /** Actualizador (v0.4.0): revisa GitHub Releases al arrancar. Si el
  * endpoint/llave todavía son placeholders, falla en silencio. */
@@ -1912,24 +1899,23 @@ window.addEventListener('keydown', (event) => {
   }
   if (!(event.metaKey || event.ctrlKey)) return;
   const key = event.key.toLowerCase();
-  // v0.6.20: en ventana de contenedores no hay toolbar pegada; B/K
-  // abren el toolkit flotante separado (ahí vive mensaje/búsqueda).
+  // v0.6.21: B/K expanden el toolkit pegado y enfocan
+  // mensaje/búsqueda en esta misma ventana.
   if (key === 'b' || key === 'k') {
     event.preventDefault();
-    if (IS_PANEL) (key === 'b' ? broadcastTextEl : searchTabEl).focus();
-    else void openPanel('floater');
+    if (!IS_PANEL && toolkitCollapsed) void setToolkitCollapsed(false);
+    (key === 'b' ? broadcastTextEl : searchTabEl).focus();
   }
   if (key === 'l') { event.preventDefault(); void toggleList(); }
 });
 
 /** Grupos persistentes + paneles en ventana aparte (v0.6.15). */
-async function openPanel(kind: 'tools' | 'groups' | 'list' | 'floater'): Promise<void> {
+async function openPanel(kind: 'tools' | 'groups' | 'list'): Promise<void> {
   try {
     await invoke('open_panel_window', { kind, sourceWindowLabel: WINDOW_LABEL });
     showMessage(
       kind === 'tools' ? 'Herramientas en ventana aparte.'
         : kind === 'groups' ? 'Grupos en ventana aparte.'
-        : kind === 'floater' ? 'Flotador abierto: opciones siempre arriba.'
         : 'Lista en ventana aparte.',
       false,
     );
@@ -1975,9 +1961,9 @@ function renderGroupChips(): void {
       b.addEventListener('click', () => {
         void invoke<string>('open_bot_group', { groupId: g.id })
           .then(async (label) => {
-            // Cada grupo: su ventana separada + su toolkit flotante.
-            await invoke('open_panel_window', { kind: 'floater', sourceWindowLabel: label }).catch(() => undefined);
-            showMessage(`Ventana de ${g.name} abierta con su toolkit flotante; perfiles intactos.`, false);
+            // Cada grupo: su ventana separada, con su toolkit
+            // pegado expandible/colapsable en esa ventana.
+            showMessage(`Ventana de ${g.name} abierta (${label}); perfiles intactos.`, false);
           })
           .catch((e: unknown) => showMessage(String(e), true))
           .finally(() => void refreshLayout(true));
@@ -2054,8 +2040,7 @@ function renderGroupsPanel(): void {
     openWin.addEventListener('click', () => {
       void invoke<string>('open_bot_group', { groupId: g.id })
         .then(async (label) => {
-          await invoke('open_panel_window', { kind: 'floater', sourceWindowLabel: label }).catch(() => undefined);
-          showMessage(`Ventana de ${g.name} abierta (${label}) con su toolkit flotante; perfiles/sesiones intactos.`, false);
+          showMessage(`Ventana de ${g.name} abierta (${label}); perfiles/sesiones intactos.`, false);
         })
         .catch((e: unknown) => showMessage(String(e), true))
         .finally(() => void refreshLayout(true));
@@ -2111,7 +2096,6 @@ function renderGroupsPanel(): void {
 }
 
 document.getElementById('open-groups')?.addEventListener('click', () => void openPanel('groups'));
-document.getElementById('open-floater')?.addEventListener('click', () => void openPanel('floater'));
 document.getElementById('groups-close')?.addEventListener('click', () => {
   if (IS_PANEL) void getCurrentWindow().close();
   else groupsDialog.hidden = true;
@@ -2131,15 +2115,14 @@ document.getElementById('new-group-create')?.addEventListener('click', () => {
 
 /** Arranque de panel en ventana aparte: solo su panel, sin cuadrícula. */
 if (IS_PANEL) {
-  document.title = PANEL_KIND === 'floater' ? 'Muse Hub — Flotador' : PANEL_KIND === 'tools'
+  document.title = PANEL_KIND === 'tools'
     ? 'Muse Hub — Herramientas'
     : PANEL_KIND === 'groups'
       ? 'Muse Hub — Grupos'
       : 'Muse Hub — Lista de bots';
   void (async () => {
     await refreshLayout(true, true);
-    if (PANEL_KIND === 'floater') { /* solo la barra categorizada, flotando */ }
-    else if (PANEL_KIND === 'tools') await openTools();
+    if (PANEL_KIND === 'tools') await openTools();
     else if (PANEL_KIND === 'groups') {
       groupsDialog.hidden = false;
       renderGroupsPanel();
@@ -2151,46 +2134,69 @@ if (IS_PANEL) {
 }
 
 
-/** v0.6.20: toolkit separado por defecto. Cada ventana de
- * contenedores (principal o de grupo) abre SOLA su flotador siempre
- * arriba al cargar; la ventana de contenedores queda solo cuadrícula.
- * El chip "Toolkit ↗" lo reabre si Damian lo cerró. */
-if (!IS_PANEL) {
-  const chip = document.getElementById('reopen-floater');
-  if (chip) {
-    // Chip arrastrable (posición guardada) para que nunca tape el
-    // contenedor que Damian esté usando; clic sin arrastrar abre.
-    try {
-      const saved = JSON.parse(localStorage.getItem('musehub-chip-pos') ?? 'null') as
-        | { x: number; y: number } | null;
-      if (saved) { chip.style.left = `${saved.x}px`; chip.style.top = `${saved.y}px`; chip.style.right = 'auto'; }
-    } catch { /* posición por defecto */ }
-    let drag: { dx: number; dy: number; moved: boolean } | null = null;
-    chip.addEventListener('pointerdown', (e) => {
-      const r = chip.getBoundingClientRect();
-      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, moved: false };
-      chip.setPointerCapture(e.pointerId);
-    });
-    chip.addEventListener('pointermove', (e) => {
-      if (!drag) return;
-      const x = Math.min(Math.max(0, e.clientX - drag.dx), window.innerWidth - 60);
-      const y = Math.min(Math.max(0, e.clientY - drag.dy), window.innerHeight - 32);
-      if (Math.abs(x - chip.getBoundingClientRect().left) > 3) drag.moved = true;
-      chip.style.left = `${x}px`; chip.style.top = `${y}px`; chip.style.right = 'auto';
-    });
-    chip.addEventListener('pointerup', () => {
-      if (!drag) return;
-      const wasDrag = drag.moved;
-      drag = null;
-      if (wasDrag) {
-        const r = chip.getBoundingClientRect();
-        try { localStorage.setItem('musehub-chip-pos', JSON.stringify({ x: r.left, y: r.top })); } catch { /* ok */ }
-      } else {
-        void openPanel('floater');
-      }
-    });
+/** Toolkit pegado expandible/colapsable (v0.6.21): vive arriba de
+ * cada ventana de contenedores, SIN ventana flotante (el flotador
+ * de v0.6.20 se trababa con ventanas blancas). Expandido = barra
+ * categorizada completa (150px); colapsado = franja mínima (40px)
+ * con marca, contador, aviso y botón ▼ Expandir. El estado se
+ * guarda por ventana en Rust (state.json) y Rust reposiciona los
+ * webviews nativos debajo de la franja: nunca tapan el toolkit. */
+const TOOLKIT_EXPANDED_H = 150; // coincide con CONTROL_BAR_EXPANDED en lib.rs
+const TOOLKIT_COLLAPSED_H = 40; // coincide con CONTROL_BAR_COLLAPSED en lib.rs
+let toolkitCollapsed = false;
+let toolkitSyncing = false;
+function applyToolkit(collapsed: boolean): void {
+  toolkitCollapsed = collapsed;
+  // Espejo local solo para el primer pintado sin parpadeo; la
+  // fuente de verdad es el estado por ventana en Rust.
+  try {
+    localStorage.setItem(`musehub-toolkit-collapsed-${WINDOW_LABEL}`, collapsed ? '1' : '0');
+  } catch { /* ok */ }
+  document.body.classList.toggle('toolkit-collapsed', collapsed);
+  document.documentElement.style.setProperty(
+    '--control-bar-height',
+    `${collapsed ? TOOLKIT_COLLAPSED_H : TOOLKIT_EXPANDED_H}px`,
+  );
+  const btn = document.getElementById('toggle-toolkit');
+  if (btn) {
+    btn.textContent = collapsed ? '▼ Expandir' : '▲ Colapsar';
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    btn.title = collapsed
+      ? 'Expandir el toolkit pegado (Cmd/Ctrl+B o K también lo expande)'
+      : 'Colapsar el toolkit pegado a una franja mínima';
   }
-  window.setTimeout(() => void openPanel('floater'), 350);
+  // La cuadrícula cambió de alto: redibujar headers ya.
+  requestAnimationFrame(() => positionHeaders());
+}
+async function setToolkitCollapsed(collapsed: boolean): Promise<void> {
+  applyToolkit(collapsed);
+  if (IS_PANEL) return;
+  toolkitSyncing = true;
+  try {
+    await invoke('set_toolkit_collapsed', { windowLabel: WINDOW_LABEL, collapsed });
+  } catch (error) {
+    showMessage(String(error), true);
+  } finally {
+    toolkitSyncing = false;
+  }
+  showMessage(
+    collapsed
+      ? 'Toolkit colapsado: franja mínima arriba, ▼ Expandir para volver.'
+      : 'Toolkit expandido.',
+    false,
+  );
+}
+document.getElementById('toggle-toolkit')?.addEventListener('click', () => {
+  void setToolkitCollapsed(!toolkitCollapsed);
+});
+// Primer pintado con el último estado conocido de esta ventana;
+// refreshLayout lo corrige con el estado persistido en Rust.
+if (!IS_PANEL) {
+  try {
+    if (localStorage.getItem(`musehub-toolkit-collapsed-${WINDOW_LABEL}`) === '1') {
+      applyToolkit(true);
+    }
+  } catch { /* expandido por defecto */ }
 }
 
 document.getElementById('default-url-save')?.addEventListener('click', () => {
