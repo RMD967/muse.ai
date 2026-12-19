@@ -114,7 +114,7 @@ La primera vez tarda, porque Rust compila Tauri y sus dependencias. Se abre
 la ventana única de Muse Hub:
 
 1. Pega la URL que quieres probar (por defecto trae
-   `https://muse.ai`).
+   `https://radios-fbl-suite.vibepreview.app/`).
 2. Da clic en **Abrir pestaña**, **+5**, **+10** o **+20**. Las pestañas
    aparecen dentro de la misma ventana, en cuadrícula, cada una con sus
    propias cookies: puedes iniciar sesión con una cuenta distinta en cada
@@ -158,51 +158,12 @@ en un runner macOS si subes el proyecto a GitHub.
   Hub: las capacidades de Tauri solo están concedidas a la barra de control
   (`main`).
 
-## API de control local
-
-Con la app abierta, un script en la misma Mac puede listar las pestañas,
-leer lo que muestra cada `muse.ai` (cuenta, Idle/ocupado, mensajes, botones
-y si el campo de texto está listo), pulsar un botón, escribir un mensaje,
-abrir, recargar o cerrar. Cerrar **no** borra la sesión del slot, y ni el
-identificador `com.musehub.app` ni el perfil de cada slot cambian.
-
-El servidor escucha solo en `127.0.0.1` (puerto `17321` si está libre). El
-token y el puerto quedan en `~/.muse-hub/control.json` con permisos `0600`.
-Todas las rutas piden `Authorization: Bearer <token>` menos `GET /health`.
-
-```bash
-scripts/muse-hub-ctl tabs
-scripts/muse-hub-ctl state 1
-scripts/muse-hub-ctl click 1 --text "Déjalo así por ahora"
-scripts/muse-hub-ctl send 1 "Sigue con el siguiente."
-scripts/muse-hub-ctl open --slot 1
-```
-
-Cada celda reserva una franja de encabezado (nombre, zoom −/+, refrescar,
-cerrar) que el webview nativo no tapa. Con muchas pestañas en 1080×1920,
-▲/▼ y la barra de la derecha recorren **todas** las filas; −/+ junto a
-Tamaño cambia el tamaño de las celdas. Se pueden agrupar en 2, 3 o más
-grupos: al cambiar de grupo las demás pestañas se ocultan y **no** se
-cierran, así la sesión del slot sigue. Doble clic en el nombre para
-renombrarlo. Grupos y nombres se guardan en `~/.muse-hub/layout.json`.
-
-La barra se actualiza sola: sigue sondeando `get_layout` cada 1,5 s.
-Detalle de rutas, de cómo vuelve el JavaScript desde WKWebView sin chocar
-con el CSP de `muse.ai`, y los pasos para probarlo en el Mac están en
-[CONTROL-API.md](CONTROL-API.md).
-
 ## Estructura
 
 - `src-tauri/src/lib.rs` — backend Rust: comandos `open_tabs`, `close_tab`,
   `refresh_tab`, `clear_tab_data`, `set_tab_zoom`, `close_all`, `tab_count`
   y `get_layout`; cuadrícula y perfiles estables por slot, con pruebas
   unitarias (`cargo test` en `src-tauri/`).
-- `src-tauri/src/control/` — API HTTP en `127.0.0.1`: auth, rutas y el
-  puente que lee el DOM de cada pestaña. Pruebas de auth, rutas y del
-  puente de ida y vuelta.
-- `scripts/muse-hub-ctl` — cliente (`python3`) que lee
-  `~/.muse-hub/control.json`.
-- `CONTROL-API.md` — referencia de la API y cómo probarla en macOS.
 - `src-tauri/tauri.conf.json` — configuración de Tauri (producto "Muse Hub",
   identificador `com.musehub.app`, ventana principal 1400x900, bundle
   `.dmg`).
