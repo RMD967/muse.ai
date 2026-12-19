@@ -25,6 +25,34 @@ interface TabInfo {
   label: string;
   zoom: number;
   url: string;
+  name?: string;
+  tag?: string;
+  color?: string;
+  muted?: boolean;
+  suspended?: boolean;
+}
+
+interface BroadcastResult {
+  total: number;
+  sent: number;
+  skipped: number;
+  details: string[];
+}
+
+interface TabStatus {
+  slot: number;
+  label: string;
+  name: string;
+  url: string;
+  host: string;
+  is_muse: boolean;
+  composer: boolean;
+  busy: boolean;
+  expired: boolean;
+  email: string;
+  suspended: boolean;
+  muted: boolean;
+  detail: string;
 }
 
 interface LayoutInfo {
@@ -69,6 +97,8 @@ function applyScroll(next: number): void {
 }
 
 let layout: LayoutInfo | null = null;
+let searchQuery = '';
+const restoreGridEl = document.getElementById('restore-grid') as HTMLButtonElement;
 
 function showMessage(text: string, isError: boolean): void {
   messageEl.textContent = text;
@@ -145,6 +175,7 @@ async function tabAction(
 function renderHeaders(): void {
   const tabs = layout?.tabs ?? [];
   countEl.textContent = String(tabs.length);
+  restoreGridEl.hidden = !layout?.focused_label;
   emptyEl.style.display = tabs.length === 0 ? 'block' : 'none';
   if (tabs.length === 0) {
     headersEl.replaceChildren();
@@ -184,7 +215,9 @@ function renderHeaders(): void {
     // Borde recortado al área visible (v0.6.5): antes el marco se
     // salía por arriba y tapaba la barra de control al hacer scroll.
     const frame = document.createElement('div');
-    frame.className = isFocused ? 'tab-frame focused' : 'tab-frame';
+    const matches = !searchQuery || `${tab.slot} ${tab.name ?? ''} ${tab.tag ?? ''} ${tab.url}`.toLowerCase().includes(searchQuery);
+    frame.className = `tab-frame${isFocused ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
+    if (tab.color) frame.style.borderColor = tab.color;
     const fx = Math.max(rect.x + 1, 0);
     const fy = Math.max(rect.y + 1, 0);
     frame.style.left = `${fx}px`;
@@ -206,7 +239,8 @@ function renderHeaders(): void {
 
     const title = document.createElement('span');
     title.className = 'tab-title';
-    title.textContent = `Pestaña ${tab.slot}`;
+    title.textContent = `${tab.suspended ? '⏸ ' : ''}${tab.name || `Pestaña ${tab.slot}`}${tab.tag ? ` · ${tab.tag}` : ''}`;
+    title.title = tab.url;
     header.appendChild(title);
 
     header.appendChild(
@@ -263,6 +297,18 @@ function renderHeaders(): void {
           { label: tab.label },
           `Datos de la pestaña ${tab.slot} borrados; empieza limpio.`,
         ),
+      ),
+    );
+    header.appendChild(
+      headerButton(tab.suspended ? '▶' : '⏸', tab.suspended ? 'Reanudar pestaña' : 'Suspender pestaña', () =>
+        void tabAction('suspend_tab', { label: tab.label, suspend: !tab.suspended },
+          tab.suspended ? `Pestaña ${tab.slot} reanudada.` : `Pestaña ${tab.slot} suspendida.`),
+      ),
+    );
+    header.appendChild(
+      headerButton(tab.muted ? '🔊' : '🔇', tab.muted ? 'Quitar silencio' : 'Silenciar pestaña', () =>
+        void tabAction('set_tab_muted', { label: tab.label, muted: !tab.muted },
+          tab.muted ? `Pestaña ${tab.slot} con sonido.` : `Pestaña ${tab.slot} silenciada.`),
       ),
     );
     header.appendChild(
@@ -327,7 +373,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.tabs.map((t) => `${t.label}:${t.zoom}`).join(',')}`
+    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.tabs.map((t) => `${t.label}:${t.zoom}:${t.name ?? ''}:${t.tag ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}`).join(',')}`
     : '';
   if (force || sig !== lastLayoutSig) {
     lastLayoutSig = sig;
@@ -592,4 +638,484 @@ document.getElementById('link-open-new')?.addEventListener('click', () => {
 });
 document.getElementById('link-cancel')?.addEventListener('click', () => {
   void closeLinkDialog();
+});
+
+/** v0.6.6: Enviar a todas/seleccionadas, plantillas, estado, buscar,
+ * lista compacta, grupos guardados, programados, historial,
+ * exportar/importar, atajos y Restaurar cuadrícula (botón + Esc). */
+const GOOGLE_QUESTION =
+  '¿Estás logueado en tu cuenta de Google en tu navegador Muse? Revisa y dime solo sí/no y qué correo. No cambies nada.';
+const broadcastTextEl = document.getElementById('broadcast-text') as HTMLInputElement;
+const broadcastAllEl = document.getElementById('broadcast-all') as HTMLButtonElement;
+const searchTabEl = document.getElementById('search-tab') as HTMLInputElement;
+const toolsDialog = document.getElementById('tools-dialog') as HTMLElement;
+const listPanelEl = document.getElementById('list-panel') as HTMLElement;
+let sending = false;
+let listMode = false;
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function saveJson(key: string, value: unknown): void {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* sin espacio */ }
+}
+function isMuseTab(tab: TabInfo): boolean {
+  try {
+    const host = new URL(tab.url).hostname;
+    return host === 'muse.ai' || host.endsWith('.muse.ai');
+  } catch {
+    return false;
+  }
+}
+
+interface HistoryItem { text: string; at: number; result: string }
+interface ScheduledItem { id: number; text: string; at: number }
+interface SavedGroup { name: string; preset: string; tabs: { url: string; name: string }[] }
+
+async function sendBroadcast(labels: string[] | null): Promise<void> {
+  const text = broadcastTextEl.value.trim();
+  if (!text) {
+    showMessage('Escribe el mensaje primero.', true);
+    broadcastTextEl.focus();
+    return;
+  }
+  if (sending) return;
+  await refreshLayout(true, true);
+  const tabs = layout?.tabs ?? [];
+  const targets = labels ? tabs.filter((t) => labels.includes(t.label)) : tabs;
+  const museCount = targets.filter(isMuseTab).length;
+  if (targets.length === 0) {
+    showMessage('No hay pestañas para enviar.', true);
+    return;
+  }
+  const ok = window.confirm(
+    `¿Enviar este mensaje a ${targets.length} pestaña(s)?\n` +
+    `Solo se envía en muse.ai (${museCount} según la URL actual); las demás se saltan.\n\n${text}`,
+  );
+  if (!ok) return;
+  sending = true;
+  broadcastAllEl.disabled = true;
+  showMessage(`Enviando a ${targets.length} pestaña(s)…`, false);
+  try {
+    const result = await invoke<BroadcastResult>('broadcast_message', {
+      windowLabel: WINDOW_LABEL,
+      message: text,
+      labels,
+    });
+    const summary = `Broadcast: ${result.sent}/${result.total} recibieron, ${result.skipped} saltadas.`;
+    showMessage(summary, result.sent === 0);
+    const history = loadJson<HistoryItem[]>('musehub-history', []);
+    history.unshift({ text, at: Date.now(), result: `${summary} ${result.details.join(' | ')}` });
+    saveJson('musehub-history', history.slice(0, 50));
+    if (result.sent > 0) broadcastTextEl.value = '';
+    renderToolsLists();
+  } catch (error) {
+    showMessage(String(error), true);
+  } finally {
+    sending = false;
+    broadcastAllEl.disabled = false;
+  }
+}
+
+broadcastAllEl.addEventListener('click', () => void sendBroadcast(null));
+broadcastTextEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') void sendBroadcast(null);
+});
+document.getElementById('broadcast-google')?.addEventListener('click', () => {
+  broadcastTextEl.value = GOOGLE_QUESTION;
+  void sendBroadcast(null);
+});
+
+/** Salir del modo enfocado: botón grande + Esc. */
+async function restoreGrid(): Promise<void> {
+  if (!layout?.focused_label) return;
+  await tabAction('set_focus', { label: null }, 'Cuadrícula restaurada.');
+}
+restoreGridEl.addEventListener('click', () => void restoreGrid());
+
+searchTabEl.addEventListener('input', () => {
+  searchQuery = searchTabEl.value.trim().toLowerCase();
+  renderHeaders();
+});
+searchTabEl.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter') return;
+  const tab = (layout?.tabs ?? []).find((t) =>
+    `${t.slot} ${t.name ?? ''} ${t.tag ?? ''} ${t.url}`.toLowerCase().includes(searchQuery));
+  if (tab) void tabAction('set_focus', { label: tab.label }, `Pestaña ${tab.slot} enfocada; Esc o Restaurar cuadrícula para salir.`);
+});
+
+/** Vista lista compacta. */
+function renderListPanel(): void {
+  listPanelEl.replaceChildren();
+  for (const tab of layout?.tabs ?? []) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    if (tab.color) row.style.borderColor = tab.color;
+    const grow = document.createElement('span');
+    grow.className = 'grow';
+    grow.textContent = `${tab.suspended ? '⏸ ' : ''}${tab.name || `Pestaña ${tab.slot}`}${tab.tag ? ` · ${tab.tag}` : ''} — ${tab.url}`;
+    grow.title = tab.url;
+    row.appendChild(grow);
+    const mk = (text: string, title: string, fn: () => void) => {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.title = title;
+      b.addEventListener('click', fn);
+      row.appendChild(b);
+    };
+    mk('Enfocar', 'Modo enfoque', () => void tabAction('set_focus', { label: tab.label }, `Pestaña ${tab.slot} enfocada; Esc para salir.`).then(() => toggleList(false)));
+    mk(tab.suspended ? '▶' : '⏸', 'Suspender/reanudar', () => void tabAction('suspend_tab', { label: tab.label, suspend: !tab.suspended }, 'Listo.').then(renderListPanel));
+    mk(tab.muted ? '🔊' : '🔇', 'Silenciar', () => void tabAction('set_tab_muted', { label: tab.label, muted: !tab.muted }, 'Listo.').then(renderListPanel));
+    mk('⧉', 'Duplicar en otra cuenta (perfil nuevo)', () => void tabAction('duplicate_tab', { label: tab.label }, 'Pestaña duplicada con perfil nuevo.').then(renderListPanel));
+    mk('✕', 'Cerrar', () => void tabAction('close_tab', { label: tab.label }, 'Pestaña cerrada.').then(renderListPanel));
+    listPanelEl.appendChild(row);
+  }
+}
+async function toggleList(next?: boolean): Promise<void> {
+  listMode = next ?? !listMode;
+  listPanelEl.hidden = !listMode;
+  if (listMode) {
+    await refreshLayout(true, true);
+    renderListPanel();
+  }
+  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: !listMode }).catch(() => undefined);
+  if (!listMode) await refreshLayout(true);
+}
+document.getElementById('toggle-list')?.addEventListener('click', () => void toggleList());
+
+/** Herramientas. */
+const COLORS: [string, string][] = [
+  ['', 'Sin color'], ['#A259FF', 'Morado'], ['#ffd166', 'Amarillo'],
+  ['#2ec4b6', 'Verde'], ['#ef476f', 'Rosa'], ['#4cc9f0', 'Azul'], ['#f78c6b', 'Naranja'],
+];
+function selectedLabels(): string[] {
+  return [...toolsDialog.querySelectorAll<HTMLInputElement>('.tool-tab-check:checked')].map((c) => c.value);
+}
+function renderToolsTabs(): void {
+  const list = document.getElementById('tools-tab-list') as HTMLElement;
+  list.replaceChildren();
+  const checked = new Set(selectedLabels());
+  for (const tab of layout?.tabs ?? []) {
+    const row = document.createElement('div');
+    row.className = 'tool-tab-row';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.className = 'tool-tab-check';
+    check.value = tab.label;
+    check.checked = checked.has(tab.label);
+    const label = document.createElement('span');
+    label.textContent = `${tab.slot}.`;
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.placeholder = 'Nombre/correo';
+    name.value = tab.name ?? '';
+    const tag = document.createElement('input');
+    tag.type = 'text';
+    tag.placeholder = 'Marca/proyecto';
+    tag.value = tab.tag ?? '';
+    const color = document.createElement('select');
+    for (const [value, text] of COLORS) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = text;
+      option.selected = (tab.color ?? '') === value;
+      color.appendChild(option);
+    }
+    const save = document.createElement('button');
+    save.textContent = 'Guardar';
+    save.addEventListener('click', () => {
+      void tabAction('set_tab_meta', { label: tab.label, name: name.value, tag: tag.value, color: color.value },
+        `Pestaña ${tab.slot} actualizada.`).then(() => { renderToolsTabs(); renderTagFilter(); });
+    });
+    row.append(check, label, name, tag, color, save);
+    list.appendChild(row);
+  }
+}
+function renderTagFilter(): void {
+  const select = document.getElementById('tag-filter') as HTMLSelectElement;
+  const tags = [...new Set((layout?.tabs ?? []).map((t) => t.tag).filter(Boolean))] as string[];
+  const current = select.value;
+  select.replaceChildren(new Option('Todas', ''));
+  for (const tag of tags) select.appendChild(new Option(tag, tag));
+  select.value = tags.includes(current) ? current : '';
+}
+function renderTemplates(): void {
+  const select = document.getElementById('template-select') as HTMLSelectElement;
+  const templates = loadJson<string[]>('musehub-templates', []);
+  select.replaceChildren(new Option('¿Google? (predefinida)', GOOGLE_QUESTION));
+  templates.forEach((t, i) => select.appendChild(new Option(t.slice(0, 60), String(i))));
+}
+function renderToolsLists(): void {
+  const historyEl = document.getElementById('broadcast-history');
+  if (historyEl) {
+    const history = loadJson<HistoryItem[]>('musehub-history', []);
+    historyEl.replaceChildren(...history.slice(0, 10).map((h) => {
+      const div = document.createElement('div');
+      div.textContent = `${new Date(h.at).toLocaleString()} — ${h.text} (${h.result})`;
+      return div;
+    }));
+    if (!history.length) historyEl.textContent = 'Sin broadcasts todavía.';
+  }
+  const schedEl = document.getElementById('schedule-list');
+  if (schedEl) {
+    const items = loadJson<ScheduledItem[]>('musehub-scheduled', []);
+    schedEl.replaceChildren(...items.map((item) => {
+      const div = document.createElement('div');
+      div.textContent = `${new Date(item.at).toLocaleString()} — ${item.text} `;
+      const cancel = document.createElement('button');
+      cancel.textContent = 'Cancelar';
+      cancel.addEventListener('click', () => {
+        saveJson('musehub-scheduled', loadJson<ScheduledItem[]>('musehub-scheduled', []).filter((x) => x.id !== item.id));
+        renderToolsLists();
+      });
+      div.appendChild(cancel);
+      return div;
+    }));
+    if (!items.length) schedEl.textContent = 'Sin mensajes programados (solo se envían con la app abierta).';
+  }
+  const groupsEl = document.getElementById('saved-group-list');
+  if (groupsEl) {
+    const groups = loadJson<SavedGroup[]>('musehub-saved-groups', []);
+    groupsEl.replaceChildren(...groups.map((group, i) => {
+      const div = document.createElement('div');
+      div.textContent = `${group.name} (${group.tabs.length} pestañas) `;
+      const open = document.createElement('button');
+      open.textContent = 'Abrir grupo';
+      open.addEventListener('click', () => {
+        void invoke('open_group_urls', {
+          urls: group.tabs.map((t) => t.url),
+          names: group.tabs.map((t) => t.name),
+          preset: group.preset,
+        }).then(() => showMessage(`Grupo "${group.name}" abierto en ventana nueva.`, false))
+          .catch((e: unknown) => showMessage(String(e), true));
+      });
+      const del = document.createElement('button');
+      del.textContent = 'Borrar';
+      del.addEventListener('click', () => {
+        const all = loadJson<SavedGroup[]>('musehub-saved-groups', []);
+        all.splice(i, 1);
+        saveJson('musehub-saved-groups', all);
+        renderToolsLists();
+      });
+      div.append(open, del);
+      return div;
+    }));
+    if (!groups.length) groupsEl.textContent = 'Sin grupos guardados.';
+  }
+}
+async function openTools(): Promise<void> {
+  await refreshLayout(true, true);
+  renderToolsTabs();
+  renderTagFilter();
+  renderTemplates();
+  renderToolsLists();
+  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
+  toolsDialog.hidden = false;
+}
+async function closeTools(): Promise<void> {
+  toolsDialog.hidden = true;
+  if (!listMode) {
+    await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: true }).catch(() => undefined);
+  }
+  await refreshLayout(true);
+}
+document.getElementById('open-tools')?.addEventListener('click', () => void openTools());
+document.getElementById('tools-close')?.addEventListener('click', () => void closeTools());
+document.getElementById('tools-select-all')?.addEventListener('click', () => {
+  toolsDialog.querySelectorAll<HTMLInputElement>('.tool-tab-check').forEach((c) => { c.checked = true; });
+});
+document.getElementById('tools-select-none')?.addEventListener('click', () => {
+  toolsDialog.querySelectorAll<HTMLInputElement>('.tool-tab-check').forEach((c) => { c.checked = false; });
+});
+document.getElementById('tools-send-selected')?.addEventListener('click', async () => {
+  const labels = selectedLabels();
+  if (!labels.length) {
+    showMessage('Selecciona al menos una pestaña.', true);
+    return;
+  }
+  await closeTools();
+  await sendBroadcast(labels);
+});
+document.getElementById('template-use')?.addEventListener('click', () => {
+  const select = document.getElementById('template-select') as HTMLSelectElement;
+  const templates = loadJson<string[]>('musehub-templates', []);
+  broadcastTextEl.value = select.value === GOOGLE_QUESTION ? GOOGLE_QUESTION : (templates[Number(select.value)] ?? '');
+  void closeTools().then(() => broadcastTextEl.focus());
+});
+document.getElementById('template-save')?.addEventListener('click', () => {
+  const text = broadcastTextEl.value.trim();
+  if (!text) { showMessage('Escribe el mensaje arriba primero.', true); return; }
+  const templates = loadJson<string[]>('musehub-templates', []);
+  if (!templates.includes(text)) templates.unshift(text);
+  saveJson('musehub-templates', templates.slice(0, 30));
+  renderTemplates();
+  showMessage('Plantilla guardada.', false);
+});
+document.getElementById('template-delete')?.addEventListener('click', () => {
+  const select = document.getElementById('template-select') as HTMLSelectElement;
+  if (select.value === GOOGLE_QUESTION) { showMessage('La predefinida no se borra.', true); return; }
+  const templates = loadJson<string[]>('musehub-templates', []);
+  templates.splice(Number(select.value), 1);
+  saveJson('musehub-templates', templates);
+  renderTemplates();
+});
+document.getElementById('tag-filter')?.addEventListener('change', (event) => {
+  const value = (event.target as HTMLSelectElement).value;
+  searchTabEl.value = value;
+  searchQuery = value.toLowerCase();
+  renderHeaders();
+});
+
+/** Panel de estado + aviso cuando una Muse termina (ocupada → libre). */
+const busyBefore = new Map<string, boolean>();
+async function refreshStatus(showPanel: boolean): Promise<void> {
+  try {
+    const statuses = await invoke<TabStatus[]>('check_tabs_status', { windowLabel: WINDOW_LABEL });
+    for (const st of statuses) {
+      if (busyBefore.get(st.label) && !st.busy && !st.suspended) {
+        showMessage(`✅ ${st.name || `Pestaña ${st.slot}`} terminó.`, false);
+        if ('Notification' in window && Notification.permission === 'granted') {
+          new Notification('Muse Hub', { body: `${st.name || `Pestaña ${st.slot}`} terminó.` });
+        }
+      }
+      busyBefore.set(st.label, st.busy);
+    }
+    if (showPanel) {
+      const panel = document.getElementById('tools-status-panel') as HTMLElement;
+      const table = document.createElement('table');
+      const head = document.createElement('tr');
+      head.innerHTML = '<th>#</th><th>Cuenta</th><th>Estado</th><th>Composer</th><th>Sesión</th>';
+      table.appendChild(head);
+      for (const st of statuses) {
+        const row = document.createElement('tr');
+        const state = st.suspended ? '⏸ suspendida' : st.busy ? '⏳ trabajando' : st.expired ? '⚠️ caducada?' : 'libre';
+        const cells = [String(st.slot), st.name || st.email || st.host || '-', state,
+          st.composer ? 'sí' : 'no', st.expired ? 'revisar login' : st.is_muse ? 'muse.ai' : st.host];
+        for (const cell of cells) {
+          const td = document.createElement('td');
+          td.textContent = cell;
+          row.appendChild(td);
+        }
+        table.appendChild(row);
+      }
+      panel.replaceChildren(table);
+    }
+    await refreshLayout(true);
+    if (!toolsDialog.hidden) renderToolsTabs();
+  } catch (error) {
+    if (showPanel) showMessage(String(error), true);
+  }
+}
+document.getElementById('tools-status')?.addEventListener('click', () => void refreshStatus(true));
+window.setInterval(() => void refreshStatus(false), 60000);
+
+async function toolsAction(command: string, args: Record<string, unknown>, confirmText: string | null, done: (n: number) => string): Promise<void> {
+  if (confirmText && !window.confirm(confirmText)) return;
+  try {
+    const n = await invoke<number>(command, { windowLabel: WINDOW_LABEL, ...args });
+    showMessage(done(n), false);
+  } catch (error) {
+    showMessage(String(error), true);
+  }
+  await refreshLayout(true);
+  renderToolsTabs();
+}
+document.getElementById('tools-reload-all')?.addEventListener('click', () =>
+  void toolsAction('reload_all', {}, null, (n) => `${n} pestaña(s) recargadas.`));
+document.getElementById('tools-open-url-all')?.addEventListener('click', () =>
+  void toolsAction('open_url_all', { url: urlInput.value },
+    `¿Abrir ${urlInput.value} en TODAS las pestañas de esta ventana? Se pierde la página actual de cada una.`,
+    (n) => `URL abierta en ${n} pestaña(s).`));
+document.getElementById('tools-suspend-inactive')?.addEventListener('click', () =>
+  void toolsAction('suspend_inactive', {}, '¿Suspender todas menos la enfocada/primera? Las sesiones se conservan.',
+    (n) => `${n} pestaña(s) suspendidas.`));
+document.getElementById('tools-close-duplicates')?.addEventListener('click', () =>
+  void toolsAction('close_duplicates', {},
+    '¿Cerrar duplicadas (misma URL + mismo nombre/correo)? Nunca cierra por URL sola.',
+    (n) => n ? `${n} duplicada(s) cerradas.` : 'Sin duplicadas.'));
+document.getElementById('tools-export')?.addEventListener('click', async () => {
+  await refreshLayout(true, true);
+  const data = {
+    app: 'muse-hub', version: 1, exportedAt: new Date().toISOString(),
+    tabs: (layout?.tabs ?? []).map((t) => ({ slot: t.slot, name: t.name ?? '', tag: t.tag ?? '', color: t.color ?? '', url: t.url, zoom: t.zoom })),
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'muse-hub-cuentas.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showMessage('Cuentas exportadas (lista, sin cookies ni contraseñas).', false);
+});
+document.getElementById('tools-import-file')?.addEventListener('change', async (event) => {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text()) as { tabs?: { url: string; name?: string }[] } | { url: string; name?: string }[];
+    const tabs = Array.isArray(parsed) ? parsed : (parsed.tabs ?? []);
+    const opened = await invoke<number>('open_tabs_with_urls', {
+      windowLabel: WINDOW_LABEL,
+      urls: tabs.map((t) => t.url),
+      names: tabs.map((t) => t.name ?? ''),
+    });
+    showMessage(`${opened} pestaña(s) importadas.`, false);
+  } catch (error) {
+    showMessage(`Importar falló: ${String(error)}`, true);
+  }
+  await refreshLayout(true);
+  renderToolsTabs();
+});
+document.getElementById('schedule-add')?.addEventListener('click', () => {
+  const text = broadcastTextEl.value.trim();
+  const minutes = Number((document.getElementById('schedule-minutes') as HTMLInputElement).value || 0);
+  if (!text || minutes < 1) { showMessage('Escribe el mensaje y los minutos.', true); return; }
+  const items = loadJson<ScheduledItem[]>('musehub-scheduled', []);
+  items.push({ id: Date.now(), text, at: Date.now() + minutes * 60000 });
+  saveJson('musehub-scheduled', items);
+  renderToolsLists();
+  showMessage(`Programado en ${minutes} min (con la app abierta).`, false);
+});
+window.setInterval(() => {
+  const items = loadJson<ScheduledItem[]>('musehub-scheduled', []);
+  const due = items.find((i) => i.at <= Date.now());
+  if (!due || sending) return;
+  saveJson('musehub-scheduled', items.filter((i) => i.id !== due.id));
+  broadcastTextEl.value = due.text;
+  void sendBroadcast(null);
+}, 20000);
+document.getElementById('saved-group-save')?.addEventListener('click', async () => {
+  const nameEl = document.getElementById('saved-group-name') as HTMLInputElement;
+  const name = nameEl.value.trim() || `Grupo ${new Date().toLocaleString()}`;
+  await refreshLayout(true, true);
+  const groups = loadJson<SavedGroup[]>('musehub-saved-groups', []);
+  groups.unshift({
+    name,
+    preset: layout?.preset ?? 'libre',
+    tabs: (layout?.tabs ?? []).map((t) => ({ url: t.url, name: t.name ?? '' })),
+  });
+  saveJson('musehub-saved-groups', groups.slice(0, 30));
+  nameEl.value = '';
+  renderToolsLists();
+  showMessage(`Grupo "${name}" guardado.`, false);
+});
+
+/** Atajos: Cmd/Ctrl+B mensaje, K buscar, L lista, G google, Esc salir. */
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    if (!toolsDialog.hidden) { void closeTools(); return; }
+    if (listMode) { void toggleList(false); return; }
+    void restoreGrid();
+    return;
+  }
+  if (!(event.metaKey || event.ctrlKey)) return;
+  const key = event.key.toLowerCase();
+  if (key === 'b') { event.preventDefault(); broadcastTextEl.focus(); }
+  if (key === 'k') { event.preventDefault(); searchTabEl.focus(); }
+  if (key === 'l') { event.preventDefault(); void toggleList(); }
+  if (key === 'g') { event.preventDefault(); broadcastTextEl.value = GOOGLE_QUESTION; void sendBroadcast(null); }
 });

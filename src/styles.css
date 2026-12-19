@@ -1,6 +1,6 @@
 :root {
   /* Debe coincidir con CONTROL_BAR_HEIGHT en src-tauri/src/lib.rs. */
-  --control-bar-height: 104px;
+  --control-bar-height: 150px;
 }
 
 * {
@@ -26,8 +26,10 @@ body {
   height: var(--control-bar-height);
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px 16px;
+  gap: 10px;
+  padding: 10px 14px;
+  flex-wrap: wrap;
+  align-content: center;
   background: #1e1b3a;
   border-bottom: 1px solid #3a3760;
   overflow: hidden;
@@ -314,3 +316,44 @@ button.tab-btn {
   padding: 10px 12px; border-radius: 8px; border: 1px solid #A259FF;
   background: #241243; color: #fff; font-size: 14px;
 }
+
+/* v0.6.6: broadcast + herramientas + lista + restaurar */
+.broadcast-bar { flex: 1 1 100%; display: flex; gap: 8px; align-items: center; }
+.broadcast-bar #broadcast-text { flex: 1 1 auto; min-width: 180px; }
+.broadcast-bar #search-tab { flex: 0 1 190px; min-width: 120px; }
+button.restore-grid {
+  background: #a259ff; border-color: #fff; color: #fff;
+  font-size: 17px; font-weight: 900; padding: 12px 20px;
+  box-shadow: 0 0 16px rgba(162,89,255,.8);
+}
+.list-panel {
+  position: absolute; inset: 0; overflow-y: auto; z-index: 20;
+  background: #191830; padding: 14px;
+}
+.list-panel[hidden] { display: none; }
+.list-row {
+  display: flex; gap: 8px; align-items: center; padding: 9px 10px;
+  border: 1px solid #3a3760; border-radius: 9px; margin-bottom: 6px;
+  background: #232040; font-size: 14px;
+}
+.list-row .grow { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-row button { padding: 6px 10px; font-size: 13px; }
+.tools-box { width: min(760px, 96vw); max-height: 94vh; overflow-y: auto; }
+.tools-box h3 { margin: 8px 0 0; font-size: 15px; }
+.tools-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.tools-actions button, .tools-import {
+  padding: 9px 12px; border-radius: 8px; border: 1px solid #A259FF;
+  background: #241243; color: #fff; cursor: pointer; font-size: 14px; font-weight: 700;
+}
+.tools-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.tools-row input, .tools-row select { flex: 1 1 auto; }
+.tools-small { font-size: 13px; color: #C9A4FF; display: flex; flex-direction: column; gap: 5px; }
+.tools-small button { padding: 4px 9px; font-size: 12.5px; }
+.tools-status { font-size: 13px; overflow-x: auto; }
+.tools-status table { border-collapse: collapse; width: 100%; }
+.tools-status td, .tools-status th { border-bottom: 1px solid #3a3760; padding: 5px 7px; text-align: left; white-space: nowrap; }
+.tab-frame.match { border-color: #ffd166; box-shadow: 0 0 14px rgba(255,209,102,.8); }
+.tool-tab-row { display: flex; gap: 7px; align-items: center; padding: 7px 9px; border: 1px solid #3a3760; border-radius: 8px; background: #232040; font-size: 13px; }
+.tool-tab-row input[type="text"] { min-width: 0; padding: 7px 9px; font-size: 13px; }
+.tool-tab-row select { padding: 7px; border-radius: 8px; background: #241243; color: #fff; border: 1px solid #A259FF; }
+.tool-tab-row button { padding: 6px 10px; font-size: 13px; }

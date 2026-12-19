@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
-    <!-- Barra de control: alto fijo de 104px. Rust reserva esta franja y
+    <!-- Barra de control: alto fijo de 150px. Rust reserva esta franja y
          acomoda las pestañas (webviews hijos nativos) debajo de ella.
          El alto debe coincidir con CONTROL_BAR_HEIGHT en lib.rs. -->
     <header class="control-bar">
@@ -58,6 +58,17 @@
       </div>
 
       <p id="message" class="message" role="status"></p>
+
+      <!-- Enviar a todas (v0.6.6) + herramientas -->
+      <div class="broadcast-bar">
+        <input id="broadcast-text" type="text" placeholder="Mensaje para todas las Muse…" autocomplete="off" aria-label="Mensaje para todas" />
+        <button id="broadcast-all" class="primary" title="Enviar a todas las pestañas muse.ai de esta ventana">Enviar a todas</button>
+        <button id="broadcast-google" title="Preguntar a todas si están en su cuenta de Google">¿Google?</button>
+        <button id="restore-grid" class="restore-grid" hidden title="Salir del modo enfocado (Esc)">⊞ Restaurar cuadrícula</button>
+        <input id="search-tab" type="search" placeholder="Buscar pestaña…" autocomplete="off" aria-label="Buscar pestaña" />
+        <button id="toggle-list" title="Vista lista compacta">Lista</button>
+        <button id="open-tools" title="Seleccionadas, plantillas, estado, grupos y más">Herramientas</button>
+      </div>
     </header>
 
     <!-- Área de la cuadrícula. Las pestañas reales son webviews nativos
@@ -65,6 +76,7 @@
          cuando no hay ninguna pestaña abierta. -->
     <main class="grid-area">
       <div id="headers"></div>
+      <div id="list-panel" class="list-panel" hidden></div>
       <div id="scrollbar"><div id="scroll-thumb"></div></div>
       <p class="empty" id="empty">
         <span>
@@ -109,6 +121,57 @@
         </label>
         <button id="group-confirm" class="primary">Abrir grupo en ventana nueva</button>
         <button id="group-cancel" class="danger">Cancelar</button>
+      </div>
+    </div>
+
+    <!-- Herramientas v0.6.6 -->
+    <div id="tools-dialog" class="link-dialog" hidden>
+      <div class="link-dialog-box tools-box">
+        <h2>Herramientas</h2>
+        <div class="tools-actions">
+          <button id="tools-reload-all">Recargar todas</button>
+          <button id="tools-open-url-all">Abrir URL de arriba en todas</button>
+          <button id="tools-suspend-inactive">Suspender inactivas</button>
+          <button id="tools-close-duplicates">Cerrar duplicadas</button>
+          <button id="tools-status">Panel de estado</button>
+          <button id="tools-export">Exportar cuentas</button>
+          <label class="tools-import">Importar cuentas<input id="tools-import-file" type="file" accept="application/json" hidden /></label>
+        </div>
+        <label>Plantilla
+          <span class="tools-row">
+            <select id="template-select"></select>
+            <button id="template-use">Usar</button>
+            <button id="template-save">Guardar actual</button>
+            <button id="template-delete">Borrar</button>
+          </span>
+        </label>
+        <label>Filtrar por marca/proyecto
+          <select id="tag-filter"><option value="">Todas</option></select>
+        </label>
+        <h3>Pestañas (seleccionadas / nombre / etiqueta / color)</h3>
+        <div class="tools-row">
+          <button id="tools-select-all">Todas</button>
+          <button id="tools-select-none">Ninguna</button>
+          <button id="tools-send-selected" class="primary">Enviar a seleccionadas</button>
+        </div>
+        <div id="tools-tab-list" class="group-tab-list"></div>
+        <div id="tools-status-panel" class="tools-status"></div>
+        <h3>Programar mensaje</h3>
+        <div class="tools-row">
+          <input id="schedule-minutes" type="number" min="1" max="1440" value="10" />
+          <span>minutos</span>
+          <button id="schedule-add">Programar el mensaje de arriba</button>
+        </div>
+        <div id="schedule-list" class="tools-small"></div>
+        <h3>Grupos guardados</h3>
+        <div class="tools-row">
+          <input id="saved-group-name" type="text" placeholder="Nombre del grupo" />
+          <button id="saved-group-save">Guardar grupo actual</button>
+        </div>
+        <div id="saved-group-list" class="tools-small"></div>
+        <h3>Historial de broadcasts</h3>
+        <div id="broadcast-history" class="tools-small"></div>
+        <button id="tools-close" class="danger">Cerrar</button>
       </div>
     </div>
 

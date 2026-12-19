@@ -1,4 +1,4 @@
-//! Muse Hub v0.6.5: cuadrícula de pestañas por ventana, cada pestaña
+//! Muse Hub v0.6.6: cuadrícula de pestañas por ventana, cada pestaña
 //! con cookies propias; grupos = ventanas nuevas independientes;
 //! estado persistido en disco para restaurar al reabrir la app.
 //!
@@ -30,7 +30,7 @@ use tauri::{
     WebviewWindowBuilder, WindowEvent,
 };
 
-const CONTROL_BAR_HEIGHT: f64 = 104.0;
+const CONTROL_BAR_HEIGHT: f64 = 150.0;
 const HEADER_HEIGHT: f64 = 36.0;
 const MAX_TABS: usize = 50;
 const GAP: f64 = 6.0;
@@ -53,11 +53,22 @@ struct TabInfo {
     profile_index: u64,
     #[serde(default)]
     profile_slot: u64,
+    /// Nombre visible (v0.6.6): correo detectado o nombre manual.
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    tag: String,
+    #[serde(default)]
+    color: String,
+    #[serde(default)]
+    muted: bool,
+    #[serde(default)]
+    suspended: bool,
 }
 
 impl TabInfo {
     fn new(slot: u64, label: String, url: String) -> Self {
-        Self { slot, label, zoom: 1.0, url, profile_index: 0, profile_slot: 0 }
+        Self { slot, label, zoom: 1.0, url, profile_index: 0, profile_slot: 0, name: String::new(), tag: String::new(), color: String::new(), muted: false, suspended: false }
     }
     fn effective_profile(&self, window_index: u64) -> (u64, u64) {
         if self.profile_index > 0 && self.profile_slot > 0 {
@@ -170,6 +181,9 @@ fn sanitize_state(mut state: AppState) -> AppState {
         for tab in win.tabs.iter_mut() {
             if !tab.zoom.is_finite() { tab.zoom = 1.0; }
             tab.zoom = tab.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+            tab.name.truncate(120);
+            tab.tag.truncate(60);
+            if !tab.color.starts_with('#') || tab.color.len() > 9 { tab.color.clear(); }
         }
         win.tabs.sort_by_key(|t| t.slot);
         win.focused_label = None;
@@ -475,16 +489,40 @@ fn persist(app: &AppHandle) {
 /// (misma sesión/perfil de la pestaña) para que el login complete y
 /// no salga "Please enable pop-ups". El resto va al selector.
 fn is_oauth_popup(url: &tauri::Url) -> bool {
+    // Popups de conexión/OAuth (fix v0.6.6, bug Damian 21:56): al
+    // conectar Gmail/Drive/Sheets/Docs en Connectors de una Muse,
+    // muse.ai abre popup a su página de conexión (muse.ai o
+    // agent.meta.ai/connectors/connect/...) y de ahí a Google. Antes
+    // eso caía en el selector/Deny y salía "Couldn't open the
+    // connection page. Please allow pop-ups and try again."
+    // Estos popups se abren DENTRO de la app con el mismo
+    // profile_identifier de la pestaña, sin selector.
+    if url.as_str() == "about:blank" {
+        return true; // patrón OAuth: popup vacío que luego navega
+    }
     let host = url.host_str().unwrap_or("");
     let path = url.path().to_ascii_lowercase();
-    host == "accounts.google.com"
-        || host.ends_with(".google.com") && path.contains("oauth")
+    let connector_host = host == "muse.ai"
+        || host.ends_with(".muse.ai")
+        || host == "agent.meta.ai"
+        || host.ends_with(".meta.ai")
+        || host == "accounts.google.com"
+        || host.ends_with(".google.com")
         || host.contains("leadconnector")
         || host.contains("gohighlevel")
+        || host == "login.microsoftonline.com"
+        || host == "github.com";
+    let connector_path = path.contains("connector")
+        || path.contains("/connect")
         || path.contains("/oauth")
         || path.contains("/authorize")
         || path.contains("/login")
         || path.contains("/signin")
+        || path.contains("/auth");
+    connector_host && connector_path
+        || host == "accounts.google.com"
+        || path.contains("/oauth")
+        || path.contains("/authorize")
 }
 
 /// Respuesta a window.open (v0.6.1): OAuth = ventana popup en la app
@@ -497,7 +535,7 @@ fn popup_response(
     url: tauri::Url,
     features: tauri::webview::NewWindowFeatures,
 ) -> NewWindowResponse<tauri::Wry> {
-    if url.scheme() != "http" && url.scheme() != "https" {
+    if url.as_str() != "about:blank" && url.scheme() != "http" && url.scheme() != "https" {
         return NewWindowResponse::Deny;
     }
     if is_oauth_popup(&url) {
@@ -533,6 +571,9 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
             continue;
         }
         let Ok(url) = normalize_url(&tab.url) else { continue };
+        let url = if tab.suspended {
+            tauri::Url::parse("about:blank").unwrap_or(url)
+        } else { url };
         let (p_index, p_slot) = tab.effective_profile(window_index);
         let profile = profile_id(p_index, p_slot);
         let app_for_link = app.clone();
@@ -554,9 +595,12 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
             // Webview nuevo: su rect real es 100x100, no el cacheado.
             invalidate_layout_cache(Some(&tab.label));
             opened += 1;
-            if (tab.zoom - 1.0).abs() > f64::EPSILON {
-                if let Some(wv) = app.get_webview(&tab.label) {
+            if let Some(wv) = app.get_webview(&tab.label) {
+                if (tab.zoom - 1.0).abs() > f64::EPSILON {
                     let _ = wv.set_zoom(tab.zoom);
+                }
+                if tab.muted {
+                    let _ = wv.eval(MUTE_JS);
                 }
             }
         }
@@ -741,6 +785,11 @@ async fn open_group_with_tabs(
                 url: old.url,
                 profile_index: p_index,
                 profile_slot: p_slot,
+                name: old.name,
+                tag: old.tag,
+                color: old.color,
+                muted: old.muted,
+                suspended: old.suspended,
             };
             win.tabs.push(tab.clone());
             jobs.push(tab);
@@ -1013,6 +1062,673 @@ async fn set_tabs_visible(app: AppHandle, state: State<'_, Mutex<AppState>>, win
     Ok(())
 }
 
+/// Silenciar pestaña (v0.6.6): WKWebView no expone mute nativo a Tauri;
+/// se silencian los <audio>/<video> actuales y los que aparezcan
+/// (MutationObserver). Mejor esfuerzo, documentado.
+const MUTE_JS: &str = r#"
+(() => {
+  const apply = () => document.querySelectorAll('audio,video').forEach(m => { m.muted = true; });
+  apply();
+  if (!window.__museHubMuteObserver) {
+    window.__museHubMuteObserver = new MutationObserver(apply);
+    window.__museHubMuteObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  return 'muted';
+})()
+"#;
+
+const UNMUTE_JS: &str = r#"
+(() => {
+  if (window.__museHubMuteObserver) { window.__museHubMuteObserver.disconnect(); window.__museHubMuteObserver = null; }
+  document.querySelectorAll('audio,video').forEach(m => { m.muted = false; });
+  return 'unmuted';
+})()
+"#;
+
+fn is_muse_url(url: &tauri::Url) -> bool {
+    matches!(url.host_str(), Some("muse.ai")) || url.host_str().map(|h| h.ends_with(".muse.ai")).unwrap_or(false)
+}
+
+#[derive(Serialize)]
+struct BroadcastResult {
+    total: usize,
+    sent: usize,
+    skipped: usize,
+    details: Vec<String>,
+}
+
+/// JS de broadcast (v0.6.6): solo muse.ai, busca el composer visible,
+/// no sobrescribe texto existente, no duplica el mismo broadcast id,
+/// llena con eventos input (React) y envía con botón send o Enter.
+fn broadcast_js(message: &str, broadcast_id: &str) -> String {
+    let msg = serde_json::to_string(message).unwrap_or_else(|_| "\"\"".into());
+    let id = serde_json::to_string(broadcast_id).unwrap_or_else(|_| "\"\"".into());
+    format!(r#"
+(() => {{
+  try {{
+    if (!(location.hostname === 'muse.ai' || location.hostname.endsWith('.muse.ai'))) return 'skip:no-muse';
+    if (window.__museHubBroadcastId === {id}) return 'skip:duplicado';
+    const text = {msg};
+    const visible = el => {{
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      return r.width > 80 && r.height > 18 && st.display !== 'none' && st.visibility !== 'hidden';
+    }};
+    const candidates = [...document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')]
+      .filter(visible)
+      .map(el => {{
+        const hint = ((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+        const r = el.getBoundingClientRect();
+        let score = r.bottom;
+        if (hint.includes('message') || hint.includes('mensaje')) score += 100000;
+        if (el.tagName === 'TEXTAREA') score += 1000;
+        return {{ el, score }};
+      }})
+      .sort((a, b) => b.score - a.score);
+    if (!candidates.length) return 'skip:sin-composer';
+    const el = candidates[0].el;
+    const current = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') ? el.value : (el.innerText || el.textContent || '');
+    if (current.trim() && current.trim() !== text.trim()) return 'skip:composer-ocupado';
+    if (current.trim() === text.trim()) return 'skip:ya-escrito';
+    el.focus();
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {{
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, text); else el.value = text;
+      el.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: text }}));
+      el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    }} else {{
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.addRange(range);
+      if (!document.execCommand('insertText', false, text)) {{
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: text }}));
+      }}
+    }}
+    window.__museHubBroadcastId = {id};
+    const trySend = () => {{
+      const btns = [...document.querySelectorAll('button')].filter(b => !b.disabled && visible(b));
+      const send = btns.find(b => {{
+        const hint = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).toLowerCase();
+        return hint.includes('send') || hint.includes('enviar');
+      }});
+      if (send) {{ send.click(); return true; }}
+      for (const type of ['keydown', 'keypress', 'keyup']) {{
+        el.dispatchEvent(new KeyboardEvent(type, {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }}));
+      }}
+      return false;
+    }};
+    if (trySend()) return 'ok:enviado';
+    setTimeout(trySend, 350);
+    return 'ok:encolado';
+  }} catch (e) {{
+    return 'error:' + String(e && e.message || e);
+  }}
+}})()
+"#)
+}
+
+fn parse_eval_string(raw: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::String(s)) => s,
+        Ok(v) => v.to_string(),
+        Err(_) => raw.to_string(),
+    }
+}
+
+/// Enviar a todas / seleccionadas (v0.6.6). Solo pestañas muse.ai de
+/// ESTA ventana; `labels` vacío/None = todas. Reporta enviadas y
+/// saltadas con motivo por pestaña.
+#[tauri::command]
+async fn broadcast_message(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    message: String,
+    labels: Option<Vec<String>>,
+) -> Result<BroadcastResult, String> {
+    let message = message.trim().to_string();
+    if message.is_empty() {
+        return Err("Escribe el mensaje primero.".into());
+    }
+    if message.chars().count() > 4000 {
+        return Err("Mensaje demasiado largo (máx. 4000 caracteres).".into());
+    }
+    let tabs: Vec<TabInfo> = with_window(&state, &window_label, |win| win.tabs.clone())?;
+    let selected: Vec<TabInfo> = match &labels {
+        Some(list) if !list.is_empty() => tabs.into_iter().filter(|t| list.contains(&t.label)).collect(),
+        _ => tabs,
+    };
+    let total = selected.len();
+    if total == 0 {
+        return Err("No hay pestañas seleccionadas.".into());
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static BROADCAST_SEQ: AtomicU64 = AtomicU64::new(1);
+    let broadcast_id = format!(
+        "b{}-{}",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0),
+        BROADCAST_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let js = broadcast_js(&message, &broadcast_id);
+    let (tx, rx) = std::sync::mpsc::channel::<(u64, String)>();
+    let skipped = on_main(&app, move |app| {
+        let mut skipped: Vec<String> = Vec::new();
+        for tab in &selected {
+            if tab.suspended {
+                skipped.push(format!("Pestaña {}: suspendida", tab.slot));
+                continue;
+            }
+            let Some(wv) = app.get_webview(&tab.label) else {
+                skipped.push(format!("Pestaña {}: no existe", tab.slot));
+                continue;
+            };
+            match wv.url() {
+                Ok(url) if is_muse_url(&url) => {}
+                Ok(url) => {
+                    skipped.push(format!("Pestaña {}: no es muse.ai ({})", tab.slot, url.host_str().unwrap_or("")));
+                    continue;
+                }
+                Err(_) => {
+                    skipped.push(format!("Pestaña {}: URL desconocida", tab.slot));
+                    continue;
+                }
+            }
+            let sender = tx.clone();
+            let slot = tab.slot;
+            if wv.eval_with_callback(js.clone(), move |raw| {
+                let _ = sender.send((slot, parse_eval_string(&raw)));
+            }).is_err() {
+                skipped.push(format!("Pestaña {}: no se pudo inyectar", tab.slot));
+            }
+        }
+        skipped
+    })?;
+    let expected = total - skipped.len();
+    let mut details = skipped;
+    let mut sent = 0usize;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let mut received = 0usize;
+    while received < expected {
+        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else { break };
+        match rx.recv_timeout(remaining) {
+            Ok((slot, result)) => {
+                received += 1;
+                if result.starts_with("ok:") {
+                    sent += 1;
+                    details.push(format!("Pestaña {slot}: {result}"));
+                } else {
+                    details.push(format!("Pestaña {slot}: {result}"));
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if received < expected {
+        details.push(format!("Sin respuesta de {} pestaña(s) (timeout).", expected - received));
+    }
+    details.sort();
+    Ok(BroadcastResult { total, sent, skipped: total - sent, details })
+}
+
+#[derive(Serialize)]
+struct TabStatus {
+    slot: u64,
+    label: String,
+    name: String,
+    url: String,
+    host: String,
+    is_muse: bool,
+    composer: bool,
+    busy: bool,
+    expired: bool,
+    email: String,
+    suspended: bool,
+    muted: bool,
+    detail: String,
+}
+
+const STATUS_JS: &str = r#"
+(() => {
+  try {
+    const text = (document.body && document.body.innerText || '').slice(0, 20000);
+    const lower = text.toLowerCase();
+    const emailMatch = text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+    const composer = !!document.querySelector('textarea, [contenteditable="true"], [role="textbox"]');
+    const busy = lower.includes('stop task') || lower.includes('detener tarea') || !!document.querySelector('[aria-label*="Stop" i]');
+    const expired = !composer && (lower.includes('sign in') || lower.includes('log in') || lower.includes('iniciar sesión') || lower.includes('inicia sesión'));
+    return JSON.stringify({ composer, busy, expired, email: emailMatch ? emailMatch[0] : '', title: document.title || '' });
+  } catch (e) {
+    return JSON.stringify({ composer: false, busy: false, expired: false, email: '', title: '', error: String(e) });
+  }
+})()
+"#;
+
+/// Panel de estado (v0.6.6): composer, ocupada, sesión caducada
+/// (heurística) y correo visible para nombrar la pestaña sola.
+#[tauri::command]
+async fn check_tabs_status(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+) -> Result<Vec<TabStatus>, String> {
+    let tabs: Vec<TabInfo> = with_window(&state, &window_label, |win| win.tabs.clone())?;
+    let (tx, rx) = std::sync::mpsc::channel::<(u64, String)>();
+    let mut statuses: Vec<TabStatus> = on_main(&app, move |app| {
+        let mut out: Vec<TabStatus> = Vec::new();
+        for tab in &tabs {
+            let mut st = TabStatus {
+                slot: tab.slot,
+                label: tab.label.clone(),
+                name: tab.name.clone(),
+                url: tab.url.clone(),
+                host: String::new(),
+                is_muse: false,
+                composer: false,
+                busy: false,
+                expired: false,
+                email: String::new(),
+                suspended: tab.suspended,
+                muted: tab.muted,
+                detail: String::new(),
+            };
+            if tab.suspended {
+                st.detail = "suspendida".into();
+                out.push(st);
+                continue;
+            }
+            let Some(wv) = app.get_webview(&tab.label) else {
+                st.detail = "no existe".into();
+                out.push(st);
+                continue;
+            };
+            if let Ok(url) = wv.url() {
+                st.url = url.to_string();
+                st.host = url.host_str().unwrap_or("").to_string();
+                st.is_muse = is_muse_url(&url);
+            }
+            let sender = tx.clone();
+            let slot = tab.slot;
+            let _ = wv.eval_with_callback(STATUS_JS, move |raw| {
+                let _ = sender.send((slot, parse_eval_string(&raw)));
+            });
+            out.push(st);
+        }
+        out
+    })?;
+    let expected = statuses.iter().filter(|s| !s.suspended && s.detail.is_empty()).count();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let mut received = 0usize;
+    while received < expected {
+        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else { break };
+        match rx.recv_timeout(remaining) {
+            Ok((slot, raw)) => {
+                received += 1;
+                if let Some(st) = statuses.iter_mut().find(|s| s.slot == slot) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        st.composer = v.get("composer").and_then(|x| x.as_bool()).unwrap_or(false);
+                        st.busy = v.get("busy").and_then(|x| x.as_bool()).unwrap_or(false);
+                        st.expired = v.get("expired").and_then(|x| x.as_bool()).unwrap_or(false);
+                        st.email = v.get("email").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    } else {
+                        st.detail = "sin datos".into();
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    // Nombre automático por correo detectado.
+    let mut changed = false;
+    let _ = with_window(&state, &window_label, |win| {
+        for st in &statuses {
+            if !st.email.is_empty() {
+                if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == st.label) {
+                    if tab.name != st.email {
+                        tab.name = st.email.clone();
+                        changed = true;
+                    }
+                }
+            }
+        }
+    });
+    if changed {
+        persist(&app);
+        for st in statuses.iter_mut() {
+            if !st.email.is_empty() {
+                st.name = st.email.clone();
+            }
+        }
+    }
+    Ok(statuses)
+}
+
+#[tauri::command]
+async fn reload_all(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String) -> Result<u32, String> {
+    let tabs: Vec<TabInfo> = with_window(&state, &window_label, |win| win.tabs.clone())?;
+    on_main(&app, move |app| {
+        let mut n = 0;
+        for tab in &tabs {
+            if tab.suspended { continue; }
+            if let Some(wv) = app.get_webview(&tab.label) {
+                if wv.reload().is_ok() { n += 1; }
+            }
+        }
+        n
+    })
+}
+
+#[tauri::command]
+async fn open_url_all(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, url: String) -> Result<u32, String> {
+    let url = normalize_url(&url)?;
+    let tabs: Vec<TabInfo> = with_window(&state, &window_label, |win| win.tabs.clone())?;
+    let url2 = url.clone();
+    let n = on_main(&app, move |app| {
+        let mut n = 0;
+        for tab in &tabs {
+            if let Some(wv) = app.get_webview(&tab.label) {
+                if wv.navigate(url2.clone()).is_ok() { n += 1; }
+            }
+        }
+        n
+    })?;
+    let _ = with_window(&state, &window_label, |win| {
+        for tab in win.tabs.iter_mut() {
+            tab.url = url.to_string();
+            tab.suspended = false;
+        }
+    });
+    persist(&app);
+    Ok(n)
+}
+
+/// Cerrar duplicadas (v0.6.6): SOLO misma URL + mismo nombre/correo.
+/// Nunca por URL sola: 25 cuentas Muse comparten muse.ai.
+#[tauri::command]
+async fn close_duplicates(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String) -> Result<u32, String> {
+    let removed: Vec<TabInfo> = with_window(&state, &window_label, |win| {
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        let mut keep = Vec::new();
+        let mut removed = Vec::new();
+        for tab in win.tabs.drain(..) {
+            let key = (tab.url.clone(), tab.name.to_lowercase());
+            if !tab.name.is_empty() && !seen.insert(key) {
+                removed.push(tab);
+            } else {
+                keep.push(tab);
+            }
+        }
+        win.tabs = keep;
+        removed
+    })?;
+    let count = removed.len() as u32;
+    if count > 0 {
+        on_main(&app, move |app| {
+            for tab in &removed {
+                invalidate_layout_cache(Some(&tab.label));
+                if let Some(wv) = app.get_webview(&tab.label) {
+                    let _ = wv.close();
+                }
+            }
+        })?;
+        schedule_relayout(&app, &window_label);
+        persist(&app);
+    }
+    Ok(count)
+}
+
+#[tauri::command]
+async fn duplicate_tab(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, label: String) -> Result<u64, String> {
+    let (tab, index) = with_window(&state, &window_label, |win| {
+        let source = win.tabs.iter().find(|t| t.label == label).cloned();
+        match (source, win.free_slot()) {
+            (Some(src), Some(slot)) => {
+                let tab = TabInfo {
+                    slot,
+                    label: tab_label(&win.label, slot),
+                    zoom: src.zoom,
+                    url: src.url,
+                    profile_index: 0,
+                    profile_slot: 0,
+                    name: String::new(),
+                    tag: src.tag,
+                    color: src.color,
+                    muted: src.muted,
+                    suspended: false,
+                };
+                win.tabs.push(tab.clone());
+                win.tabs.sort_by_key(|t| t.slot);
+                Ok((tab, win.index))
+            }
+            (None, _) => Err("Esa pestaña ya no existe.".to_string()),
+            (_, None) => Err(format!("Ya llegaste al límite de {MAX_TABS} pestañas.")),
+        }
+    })??;
+    let slot = tab.slot;
+    spawn_tabs_staggered(&app, &window_label, &[tab], index);
+    persist(&app);
+    Ok(slot)
+}
+
+#[tauri::command]
+async fn set_tab_meta(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+    name: String,
+    tag: String,
+    color: String,
+) -> Result<(), String> {
+    with_window(&state, &window_label, |win| {
+        if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
+            tab.name = name.chars().take(120).collect();
+            tab.tag = tag.chars().take(60).collect();
+            tab.color = if color.starts_with('#') && color.len() <= 9 { color } else { String::new() };
+        }
+    })?;
+    persist(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn suspend_tab(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, label: String, suspend: bool) -> Result<(), String> {
+    let url = with_window(&state, &window_label, |win| {
+        let mut url = String::new();
+        if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
+            tab.suspended = suspend;
+            url = tab.url.clone();
+        }
+        url
+    })?;
+    let label2 = label.clone();
+    on_main(&app, move |app| {
+        if let Some(wv) = app.get_webview(&label2) {
+            let target = if suspend {
+                tauri::Url::parse("about:blank").map_err(|e| e.to_string())?
+            } else {
+                normalize_url(&url)?
+            };
+            wv.navigate(target).map_err(|e| format!("No se pudo suspender/reanudar: {e}"))?;
+        }
+        Ok::<(), String>(())
+    })??;
+    persist(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn suspend_inactive(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String) -> Result<u32, String> {
+    let labels: Vec<String> = with_window(&state, &window_label, |win| {
+        let keep = win.focused_label.clone()
+            .or_else(|| win.tabs.first().map(|t| t.label.clone()));
+        let mut labels = Vec::new();
+        for tab in win.tabs.iter_mut() {
+            if Some(&tab.label) != keep.as_ref() && !tab.suspended {
+                tab.suspended = true;
+                labels.push(tab.label.clone());
+            }
+        }
+        labels
+    })?;
+    let count = labels.len() as u32;
+    if count > 0 {
+        on_main(&app, move |app| {
+            if let Ok(blank) = tauri::Url::parse("about:blank") {
+                for label in &labels {
+                    if let Some(wv) = app.get_webview(label) {
+                        let _ = wv.navigate(blank.clone());
+                    }
+                }
+            }
+        })?;
+        persist(&app);
+    }
+    Ok(count)
+}
+
+#[tauri::command]
+async fn set_tab_muted(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, label: String, muted: bool) -> Result<(), String> {
+    with_window(&state, &window_label, |win| {
+        if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
+            tab.muted = muted;
+        }
+    })?;
+    let label2 = label.clone();
+    on_main(&app, move |app| {
+        if let Some(wv) = app.get_webview(&label2) {
+            let _ = wv.eval(if muted { MUTE_JS } else { UNMUTE_JS });
+        }
+    })?;
+    persist(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_tabs_with_urls(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    urls: Vec<String>,
+    names: Option<Vec<String>>,
+) -> Result<u32, String> {
+    let names = names.unwrap_or_default();
+    let (jobs, index) = with_window(&state, &window_label, |win| {
+        let mut jobs = Vec::new();
+        for (i, raw) in urls.iter().enumerate() {
+            if win.tabs.len() >= MAX_TABS { break; }
+            let Ok(url) = normalize_url(raw) else { continue };
+            let Some(slot) = win.free_slot() else { break };
+            let mut tab = TabInfo::new(slot, tab_label(&win.label, slot), url.to_string());
+            if let Some(name) = names.get(i) {
+                tab.name = name.chars().take(120).collect();
+            }
+            win.tabs.push(tab.clone());
+            jobs.push(tab);
+        }
+        win.tabs.sort_by_key(|t| t.slot);
+        (jobs, win.index)
+    })?;
+    let opened = jobs.len() as u32;
+    if opened > 0 {
+        spawn_tabs_staggered(&app, &window_label, &jobs, index);
+        persist(&app);
+    }
+    Ok(opened)
+}
+
+/// Grupo guardado (v0.6.6): ventana nueva con URLs/nombres guardados.
+#[tauri::command]
+async fn open_group_urls(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    urls: Vec<String>,
+    names: Option<Vec<String>>,
+    preset: Option<String>,
+) -> Result<String, String> {
+    let names = names.unwrap_or_default();
+    let (label, index) = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        (format!("grupo-{}", guard.next_group), guard.next_group)
+    };
+    let label2 = label.clone();
+    on_main(&app, move |app| {
+        WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App("index.html".into()))
+            .title(format!("Muse Hub — Grupo {index}"))
+            .inner_size(1400.0, 900.0)
+            .min_inner_size(800.0, 600.0)
+            .build()
+            .map(|_| ())
+            .map_err(|e| format!("No se pudo crear la ventana del grupo: {e}"))
+    })??;
+    let jobs = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.next_group = guard.next_group.max(index + 1);
+        let mut win = WindowState::new(&label, index);
+        if let Some(p) = preset {
+            if matches!(p.as_str(), "16:9" | "9:16" | "1:1") {
+                win.preset = p;
+            }
+        }
+        let mut jobs = Vec::new();
+        for (i, raw) in urls.iter().take(MAX_TABS).enumerate() {
+            let Ok(url) = normalize_url(raw) else { continue };
+            let slot = jobs.len() as u64 + 1;
+            let mut tab = TabInfo::new(slot, tab_label(&label, slot), url.to_string());
+            if let Some(name) = names.get(i) {
+                tab.name = name.chars().take(120).collect();
+            }
+            win.tabs.push(tab.clone());
+            jobs.push(tab);
+        }
+        guard.windows.push(win);
+        jobs
+    };
+    watch_resize(&app, &label);
+    spawn_tabs_staggered(&app, &label, &jobs, index);
+    persist(&app);
+    Ok(label)
+}
+
+#[cfg(test)]
+mod broadcast_tests {
+    use super::*;
+
+    #[test]
+    fn muse_host_check() {
+        assert!(is_muse_url(&tauri::Url::parse("https://muse.ai/chat").unwrap()));
+        assert!(is_muse_url(&tauri::Url::parse("https://app.muse.ai/").unwrap()));
+        assert!(!is_muse_url(&tauri::Url::parse("https://muse.ai.evil.com/").unwrap()));
+        assert!(!is_muse_url(&tauri::Url::parse("https://example.com/").unwrap()));
+    }
+
+    #[test]
+    fn connector_popups_allowed_in_app() {
+        for u in [
+            "about:blank",
+            "https://agent.meta.ai/connectors/connect/gmail",
+            "https://muse.ai/connectors/connect/google_drive",
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+            "https://accounts.google.com/signin",
+        ] {
+            assert!(is_oauth_popup(&tauri::Url::parse(u).unwrap()), "{u}");
+        }
+        assert!(!is_oauth_popup(&tauri::Url::parse("https://example.com/articulo").unwrap()));
+        assert!(!is_oauth_popup(&tauri::Url::parse("https://youtube.com/watch?v=x").unwrap()));
+    }
+
+    #[test]
+    fn broadcast_js_escapes_message() {
+        let js = broadcast_js("hola \"mundo\"\n</script>", "b1");
+        assert!(js.contains("\\\"mundo\\\""));
+        assert!(js.contains("sin-composer"));
+        assert!(js.contains("composer-ocupado"));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1053,6 +1769,18 @@ pub fn run() {
             open_external,
             navigate_tab,
             set_tabs_visible,
+            broadcast_message,
+            check_tabs_status,
+            reload_all,
+            open_url_all,
+            close_duplicates,
+            duplicate_tab,
+            set_tab_meta,
+            suspend_tab,
+            suspend_inactive,
+            set_tab_muted,
+            open_tabs_with_urls,
+            open_group_urls,
             get_layout
         ])
         .run(tauri::generate_context!())

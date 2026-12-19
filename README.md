@@ -172,3 +172,32 @@ en un runner macOS si subes el proyecto a GitHub.
 - `src/main.ts`, `src/styles.css`, `index.html` — barra de control en
   TypeScript simple con Vite. El alto de la barra (104px) debe coincidir con
   `CONTROL_BAR_HEIGHT` en `lib.rs`.
+
+## v0.6.6 — Enviar a todas + paquete de mejoras
+
+Barra de broadcast (segunda fila): mensaje + **Enviar a todas** (solo
+pestañas `muse.ai` de esa ventana, con confirmación y reporte
+enviadas/saltadas), botón **¿Google?** predefinido, buscar pestaña,
+vista **Lista** compacta y **Herramientas**: enviar a seleccionadas,
+plantillas, panel de estado por cuenta (composer/ocupada/sesión
+caducada heurística/correo detectado = nombre automático), recargar
+todas, abrir URL en todas, suspender inactivas, cerrar duplicadas
+(solo misma URL + mismo nombre), nombre/etiqueta/color por pestaña,
+filtro por marca, mensajes programados e historial (localStorage,
+solo con la app abierta), grupos guardados, exportar/importar cuentas
+(JSON sin cookies/contraseñas). Encabezado por pestaña: suspender/
+reanudar (⏸/▶) y silenciar (🔇/🔊, mejor esfuerzo vía JS sobre
+audio/video). Modo enfocado: botón grande **⊞ Restaurar cuadrícula**
+y tecla **Esc**. Atajos: Cmd/Ctrl+B mensaje, K buscar, L lista,
+G preguntar Google.
+
+Popups de conectores/OAuth: conectar Gmail/Drive/Sheets/Docs desde
+Connectors abre popup dentro de la app con el mismo perfil de esa
+pestaña (muse.ai, agent.meta.ai/connectors, accounts.google.com,
+about:blank de OAuth), sin selector que lo bloquee.
+
+Limitaciones honestas: auto-update sigue sin activarse hasta pegar el
+secret `TAURI_SIGNING_PRIVATE_KEY` en GitHub (`createUpdaterArtifacts`
+sigue en false a propósito); suspender = navegar a about:blank
+conservando sesión/perfil; silenciar y detección de sesión caducada/
+terminó son heurísticas JS; programados solo con la app abierta.
