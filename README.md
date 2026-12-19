@@ -237,3 +237,23 @@ estado en vivo. Workaround: "Try another way" o el perfil compartido.
   en el estado local, sin pisar nombres manuales.
 - **API local opcional**: apagada por defecto; ver `CONTROL_API.md`.
   Solo `127.0.0.1` + token, lectura/escritura con interruptores separados.
+
+## Grupos persistentes y paneles aparte (v0.6.15)
+
+- Grupos de fábrica **Tonakayo, Rona, Radios FBL y MellowD** (+ personalizados
+  en Grupos → Grupo nuevo). Cada bot guarda su grupo en `state.json`; asignar
+  grupo nunca toca su perfil/cookies. Bots con cuenta inequívoca
+  (`radiosfbl`, `mellowd`, `tonakayo`) se auto-asignan al actualizar.
+- **Clic en el chip de un grupo activa su toolbar**: título, contador, Lista
+  y el botón de envío quedan solo para ese grupo (`Enviar a Tonakayo`, etc.).
+  Clic otra vez o en **Todos** vuelve a todos. El grupo activo persiste por
+  ventana.
+- **Grupos → Abrir ventana**: mueve los bots del grupo a una ventana propia
+  titulada con el grupo, conservando `profile_index/profile_slot` (sesión
+  intacta). Si ya está abierta la trae al frente; si se cerró, la recrea con
+  sus bots guardados. Pestañas nuevas en esa ventana nacen en el grupo.
+- **Herramientas, Grupos y Lista abren en ventana aparte**, atadas a la
+  ventana de bots de origen: ya no tapan la cuadrícula ni esconden bots.
+  Reabrir el mismo panel solo lo trae al frente.
+- **Link por defecto: `https://muse.ai/`**, cambiable en
+  Herramientas → Ajustes → Link por defecto (persistente).

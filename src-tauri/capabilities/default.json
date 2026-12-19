@@ -9,10 +9,12 @@
   ],
   "windows": [
     "main",
-    "grupo-*"
+    "grupo-*",
+    "panel-*"
   ],
   "webviews": [
     "main",
-    "grupo-*"
+    "grupo-*",
+    "panel-*"
   ]
 }

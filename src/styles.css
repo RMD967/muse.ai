@@ -428,3 +428,22 @@ input.tab-url:focus { border-color: #a259ff; color: #fff; }
 button:focus-visible, input:focus-visible, select:focus-visible, .list-panel:focus-visible {
   outline: 3px solid #ffd166; outline-offset: 2px;
 }
+
+/* v0.6.15: grupos persistentes + paneles en ventana aparte */
+.group-chips { display: inline-flex; gap: 5px; align-items: center; flex-wrap: nowrap; overflow-x: auto; max-width: 430px; scrollbar-width: thin; }
+button.group-chip { padding: 7px 10px; font-size: 13px; border-width: 2px; border-radius: 999px; background: #232040; }
+button.group-chip.active { color: #191830; font-weight: 900; }
+.bot-group-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px; border: 2px solid #3a3760; border-radius: 10px; background: #232040; }
+.bot-group-row strong { font-size: 16px; color: #fff; }
+.bot-group-row span { flex: 1 1 auto; color: #c9a4ff; }
+.bot-group-row.active { background: #2b2752; }
+body.panel-window { overflow: auto; }
+body.panel-window .control-bar,
+body.panel-window .grid-area > #headers,
+body.panel-window .grid-area > #scrollbar,
+body.panel-window .grid-area > .empty { display: none !important; }
+body.panel-window .grid-area { top: 0; }
+body.panel-window .link-dialog { position: static; background: transparent; align-items: stretch; justify-content: stretch; min-height: 100vh; }
+body.panel-window .link-dialog-box { width: 100%; max-height: none; min-height: 100vh; border: 0; border-radius: 0; overflow-y: auto; }
+body.panel-list .list-panel { position: static; min-height: 100vh; }
+body.panel-window .message { display: block; }

@@ -2,7 +2,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 
-const WINDOW_LABEL = getCurrentWindow().label;
+const OWN_LABEL = getCurrentWindow().label;
+/** Paneles en ventana aparte (v0.6.15): ?panel=tools|groups|list&
+ * source=<ventana de bots>. El panel opera sobre la ventana origen
+ * sin tapar su cuadrícula ni esconder bots. */
+const PANEL_PARAMS = new URLSearchParams(window.location.search);
+const PANEL_KIND = PANEL_PARAMS.get('panel') ?? '';
+const IS_PANEL = ['tools', 'groups', 'list'].includes(PANEL_KIND);
+const WINDOW_LABEL = IS_PANEL
+  ? (PANEL_PARAMS.get('source') || 'main')
+  : OWN_LABEL;
+if (IS_PANEL) document.body.classList.add('panel-window', `panel-${PANEL_KIND}`);
 
 /**
  * Barra de control + encabezados por pestaña de Muse Hub.
@@ -29,6 +39,7 @@ interface TabInfo {
   account?: string;
   avatar_url?: string;
   tag?: string;
+  group_id?: string;
   color?: string;
   muted?: boolean;
   suspended?: boolean;
@@ -71,6 +82,15 @@ interface TabStatus {
   detail: string;
 }
 
+interface BotGroupInfo {
+  id: string;
+  name: string;
+  color: string;
+  total: number;
+  here: number;
+  window_label: string;
+}
+
 interface LayoutInfo {
   tabs: TabInfo[];
   focused_label: string | null;
@@ -81,6 +101,11 @@ interface LayoutInfo {
   gap: number;
   max_tabs: number;
   window_label: string;
+  groups?: BotGroupInfo[];
+  window_group_id?: string;
+  window_title?: string;
+  active_group_id?: string;
+  default_url?: string;
 }
 
 const urlInput = document.getElementById('url') as HTMLInputElement;
@@ -119,6 +144,10 @@ const restoreGridEl = document.getElementById('restore-grid') as HTMLButtonEleme
 function showMessage(text: string, isError: boolean): void {
   messageEl.textContent = text;
   messageEl.classList.toggle('error', isError);
+  document.querySelectorAll<HTMLElement>('.panel-message').forEach((el) => {
+    el.textContent = text;
+    el.classList.toggle('error', isError);
+  });
 }
 
 function displayName(tab: TabInfo): string {
@@ -128,10 +157,22 @@ function accountOf(tab: TabInfo): string {
   return tab.account?.trim() || (tab.name?.includes('@') ? tab.name.trim() : '');
 }
 function tabSearchText(tab: TabInfo): string {
-  return `${tab.slot} ${tab.label} ${tab.name ?? ''} ${tab.account ?? ''} ${tab.tag ?? ''} ${tab.url}`.toLowerCase();
+  return `${tab.slot} ${tab.label} ${tab.name ?? ''} ${tab.account ?? ''} ${tab.tag ?? ''} ${tab.group_id ?? ''} ${groupById(tab.group_id)?.name ?? ''} ${tab.url}`.toLowerCase();
 }
 function tabMatches(tab: TabInfo): boolean {
   return !searchQuery || tabSearchText(tab).includes(searchQuery);
+}
+function groups(): BotGroupInfo[] { return layout?.groups ?? []; }
+function groupById(id?: string): BotGroupInfo | undefined {
+  return groups().find((g) => g.id === id);
+}
+function activeGroup(): BotGroupInfo | undefined {
+  return groupById(layout?.active_group_id);
+}
+/** Toolbar del grupo activo: lista/búsqueda/broadcast solo ese grupo. */
+function tabInActiveGroup(tab: TabInfo): boolean {
+  const active = layout?.active_group_id ?? '';
+  return !active || tab.group_id === active;
 }
 function initials(tab: TabInfo): string {
   const base = displayName(tab).replace(/@.*$/, '').replace(/[^a-zA-Z0-9 ]/g, ' ').trim();
@@ -161,9 +202,12 @@ function updateSearchCount(): void {
   const el = document.getElementById('search-count');
   if (!el) return;
   const tabs = layout?.tabs ?? [];
+  const active = activeGroup();
   el.textContent = searchQuery
-    ? `${tabs.filter(tabMatches).length}/${tabs.length}`
-    : `${tabs.length} bots`;
+    ? `${tabs.filter((t) => tabMatches(t) && tabInActiveGroup(t)).length}/${tabs.length}`
+    : active
+      ? `${tabs.filter(tabInActiveGroup).length} en ${active.name}`
+      : `${tabs.length} bots`;
 }
 
 function gridDims(n: number): [number, number] {
@@ -269,7 +313,7 @@ function renderHeaders(): void {
     const frame = document.createElement('div');
     const matches = tabMatches(tab);
     frame.className = `tab-frame${isFocused ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
-    if (tab.color) frame.style.borderColor = tab.color;
+    frame.style.borderColor = tab.color || groupById(tab.group_id)?.color || '';
     frag.appendChild(frame);
 
     const header = document.createElement('div');
@@ -283,7 +327,7 @@ function renderHeaders(): void {
     const title = document.createElement('span');
     title.className = 'tab-title';
     const account = accountOf(tab);
-    title.textContent = `${tab.suspended ? '⏸ ' : ''}${tab.slot}. ${displayName(tab)}${account && account !== displayName(tab) ? ` · ${account}` : ''}${tab.tag ? ` · ${tab.tag}` : ''}`;
+    title.textContent = `${tab.suspended ? '⏸ ' : ''}${tab.slot}. ${displayName(tab)}${account && account !== displayName(tab) ? ` · ${account}` : ''}${groupById(tab.group_id) ? ` · ${groupById(tab.group_id)?.name}` : ''}${tab.tag ? ` · ${tab.tag}` : ''}`;
     title.title = `${displayName(tab)}${account ? ` (${account})` : ''} — ${tab.url}`;
     title.setAttribute('aria-label', title.title);
     row1.appendChild(title);
@@ -522,11 +566,18 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     // La barra sigue usable aunque falle la consulta.
   }
   if (layout && presetEl.value !== layout.preset) presetEl.value = layout.preset;
+  if (layout?.default_url && document.activeElement !== urlInput && !urlInput.dataset.touched) {
+    urlInput.value = layout.default_url;
+  }
+  const defaultUrlEl = document.getElementById('default-url') as HTMLInputElement | null;
+  if (layout?.default_url && defaultUrlEl && document.activeElement !== defaultUrlEl) {
+    defaultUrlEl.value = layout.default_url;
+  }
   // Suavidad (v0.6.4): si nada cambió, no reconstruir los encabezados.
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.tabs.map((t) => `${t.label}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}`).join(',')}`
+    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.groups ?? []).map((g) => `${g.id}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}`).join(',')}`
     : '';
   const editingUrl = document.activeElement?.classList.contains('tab-url');
   if (!editingUrl && (force || sig !== lastLayoutSig)) {
@@ -535,6 +586,8 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     if (listMode) renderListPanel();
   }
   updateSearchCount();
+  renderGroupChips();
+  if (IS_PANEL && PANEL_KIND === 'groups') renderGroupsPanel();
 }
 
 async function open(count: number): Promise<void> {
@@ -577,6 +630,7 @@ document.getElementById('close-all')?.addEventListener('click', () => {
     .finally(() => void refreshLayout());
 });
 
+urlInput.addEventListener('input', () => { urlInput.dataset.touched = '1'; });
 urlInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') {
     void open(1);
@@ -636,7 +690,8 @@ async function closeGroupDialog(): Promise<void> {
   await refreshLayout(true);
 }
 
-document.getElementById('open-group')?.addEventListener('click', async () => {
+document.getElementById('open-group')?.addEventListener('click', () => { void openPanel('groups'); });
+async function openGroupSelectorUnused(): Promise<void> {
   await refreshLayout(true, true);
   groupListEl.replaceChildren();
   const tabs = layout?.tabs ?? [];
@@ -655,7 +710,7 @@ document.getElementById('open-group')?.addEventListener('click', async () => {
     check.value = tab.label;
     check.className = 'group-tab-check';
     const text = document.createElement('span');
-    text.textContent = `${tab.slot}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''} — ${tab.url || ''}`;
+    text.textContent = `${tab.slot}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''}${groupById(tab.group_id) ? ` [${groupById(tab.group_id)?.name}]` : ''} — ${tab.url || ''}`;
     text.title = tab.url || '';
     row.append(check, text);
     groupListEl.appendChild(row);
@@ -665,7 +720,7 @@ document.getElementById('open-group')?.addEventListener('click', async () => {
     : '0';
   await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
   groupDialog.hidden = false;
-});
+}
 document.getElementById('group-select-all')?.addEventListener('click', () => {
   groupListEl.querySelectorAll<HTMLInputElement>('.group-tab-check').forEach((c) => { c.checked = true; });
 });
@@ -698,7 +753,7 @@ document.getElementById('group-confirm')?.addEventListener('click', async () => 
   await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: true }).catch(() => undefined);
   await refreshLayout(true);
 });
-if (WINDOW_LABEL !== 'main') {
+if (!IS_PANEL && WINDOW_LABEL !== 'main') {
   const h1 = document.querySelector('.brand h1');
   if (h1) h1.textContent = `Muse Hub · ${WINDOW_LABEL.replace('grupo-', 'Grupo ')}`;
 }
@@ -727,7 +782,7 @@ async function checkForUpdates(): Promise<void> {
     // Sin red, sin release o placeholder sin reemplazar: no molestar.
   }
 }
-void checkForUpdates();
+if (!IS_PANEL) void checkForUpdates();
 
 /** Selector de links externos (v0.6.1). */
 const linkDialog = document.getElementById('link-dialog') as HTMLElement;
@@ -743,6 +798,7 @@ async function closeLinkDialog(): Promise<void> {
 }
 
 void listen<{ url: string }>('external-link', async (event) => {
+  if (IS_PANEL) return;
   pendingLink = event.payload.url;
   linkUrlEl.textContent = pendingLink;
   await refreshLayout();
@@ -837,8 +893,8 @@ interface HistoryItem { text: string; at: number; result: string }
 interface ScheduledItem { id: number; text: string; at: number }
 interface SavedGroup { name: string; preset: string; tabs: { url: string; name: string }[] }
 
-async function sendBroadcast(labels: string[] | null): Promise<void> {
-  const text = broadcastTextEl.value.trim();
+async function sendBroadcast(labels: string[] | null, textOverride?: string): Promise<void> {
+  const text = (textOverride ?? broadcastTextEl.value).trim();
   if (!text) {
     showMessage('Escribe el mensaje primero.', true);
     broadcastTextEl.focus();
@@ -847,9 +903,15 @@ async function sendBroadcast(labels: string[] | null): Promise<void> {
   if (sending) return;
   await refreshLayout(true, true);
   const tabs = layout?.tabs ?? [];
-  const targets = labels ? tabs.filter((t) => labels.includes(t.label)) : tabs;
+  const active = activeGroup();
+  const effectiveLabels = labels ?? (active
+    ? tabs.filter((t) => t.group_id === active.id).map((t) => t.label)
+    : null);
+  const targets = effectiveLabels
+    ? tabs.filter((t) => effectiveLabels.includes(t.label))
+    : tabs;
   if (targets.length === 0) {
-    showMessage('No hay pestañas para enviar.', true);
+    showMessage(active && !labels ? `El grupo ${active.name} no tiene bots en esta ventana.` : 'No hay pestañas para enviar.', true);
     return;
   }
   // v0.6.7: SIN window.confirm. En WKWebView/Tauri el confirm nativo
@@ -862,7 +924,7 @@ async function sendBroadcast(labels: string[] | null): Promise<void> {
     const result = await invoke<BroadcastResult>('broadcast_message', {
       windowLabel: WINDOW_LABEL,
       message: text,
-      labels,
+      labels: effectiveLabels,
       delaySecs: dripDelaySecs(),
     });
     // Gota a gota: esto solo confirma inicio; progreso y resultado
@@ -946,6 +1008,7 @@ searchTabEl.addEventListener('keydown', (event) => {
 const statusByLabel = new Map<string, TabStatus>();
 let listSort = 'slot';
 let listStatusFilter = '';
+let listGroupFilter: string | null = null; // null = sigue grupo activo
 
 function statusOf(tab: TabInfo): { key: string; text: string } {
   const st = statusByLabel.get(tab.label);
@@ -963,10 +1026,20 @@ function renderListPanel(): void {
   const emptyListEl = document.getElementById('list-empty');
   if (!itemsEl || !countEl2 || !titleEl) return;
   const all = layout?.tabs ?? [];
-  let tabs = all.filter(tabMatches).filter((tab) => {
-    if (!listStatusFilter) return true;
-    return statusOf(tab).key === listStatusFilter;
-  });
+  const groupFilter = listGroupFilter ?? layout?.active_group_id ?? '';
+  const groupSelect = document.getElementById('list-group-filter') as HTMLSelectElement | null;
+  if (groupSelect) {
+    const current = groupSelect.value;
+    groupSelect.replaceChildren(new Option('Todos', ''));
+    for (const g of groups()) groupSelect.appendChild(new Option(`${g.name} (${g.here})`, g.id));
+    groupSelect.value = groups().some((g) => g.id === groupFilter) ? groupFilter : current;
+  }
+  let tabs = all.filter(tabMatches)
+    .filter((tab) => !groupFilter || tab.group_id === groupFilter)
+    .filter((tab) => {
+      if (!listStatusFilter) return true;
+      return statusOf(tab).key === listStatusFilter;
+    });
   tabs = [...tabs].sort((a, b) => {
     if (listSort === 'name') return displayName(a).localeCompare(displayName(b)) || a.slot - b.slot;
     if (listSort === 'status') return statusOf(a).key.localeCompare(statusOf(b).key) || a.slot - b.slot;
@@ -994,6 +1067,7 @@ function renderListPanel(): void {
     meta.className = 'list-meta';
     meta.textContent = [
       account || 'cuenta sin detectar',
+      groupById(tab.group_id)?.name || 'sin grupo',
       tab.tag || '',
       status.text,
       tab.muted ? '🔇 silenciado' : '',
@@ -1034,6 +1108,7 @@ function renderListPanel(): void {
   updateSearchCount();
 }
 async function toggleList(next?: boolean): Promise<void> {
+  if (!IS_PANEL) { await openPanel('list'); return; }
   listMode = next ?? !listMode;
   listPanelEl.hidden = !listMode;
   document.getElementById('toggle-list')?.setAttribute('aria-expanded', String(listMode));
@@ -1042,13 +1117,19 @@ async function toggleList(next?: boolean): Promise<void> {
     renderListPanel();
     listPanelEl.focus();
   }
-  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: !listMode }).catch(() => undefined);
+  if (!IS_PANEL) {
+    await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: !listMode }).catch(() => undefined);
+  }
   if (!listMode) await refreshLayout(true);
 }
 document.getElementById('toggle-list')?.addEventListener('click', () => void toggleList());
-document.getElementById('list-close')?.addEventListener('click', () => void toggleList(false));
+document.getElementById('list-close')?.addEventListener('click', () => { if (IS_PANEL) void getCurrentWindow().close(); else void toggleList(false); });
 document.getElementById('list-sort')?.addEventListener('change', (event) => {
   listSort = (event.target as HTMLSelectElement).value;
+  renderListPanel();
+});
+document.getElementById('list-group-filter')?.addEventListener('change', (event) => {
+  listGroupFilter = (event.target as HTMLSelectElement).value;
   renderListPanel();
 });
 document.getElementById('list-status-filter')?.addEventListener('change', (event) => {
@@ -1126,13 +1207,27 @@ function renderToolsTabs(): void {
       option.selected = (tab.color ?? '') === value;
       color.appendChild(option);
     }
+    const groupSelect = document.createElement('select');
+    groupSelect.setAttribute('aria-label', `Grupo del bot ${tab.slot}`);
+    groupSelect.appendChild(new Option('Sin grupo', ''));
+    for (const g of groups()) groupSelect.appendChild(new Option(g.name, g.id));
+    groupSelect.value = tab.group_id ?? '';
     const save = document.createElement('button');
     save.textContent = 'Guardar';
     save.addEventListener('click', () => {
-      void tabAction('set_tab_meta', { label: tab.label, name: name.value, tag: tag.value, color: color.value },
-        `Pestaña ${tab.slot} actualizada.`).then(() => { renderToolsTabs(); renderTagFilter(); });
+      void (async () => {
+        await tabAction('set_tab_meta', { label: tab.label, name: name.value, tag: tag.value, color: color.value },
+          `Pestaña ${tab.slot} actualizada.`);
+        if (groupSelect.value !== (tab.group_id ?? '')) {
+          await invoke('assign_tab_group', {
+            windowLabel: WINDOW_LABEL, labels: [tab.label], groupId: groupSelect.value,
+          }).catch((e: unknown) => showMessage(String(e), true));
+          await refreshLayout(true);
+        }
+        renderToolsTabs(); renderTagFilter();
+      })();
     });
-    row.append(check, label, identity, name, tag, color, save);
+    row.append(check, label, identity, name, tag, groupSelect, color, save);
     list.appendChild(row);
   }
 }
@@ -1354,17 +1449,20 @@ async function openTools(): Promise<void> {
   renderToolsLists();
   await renderSharedProfiles();
   await renderControlApi();
-  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
+  if (!IS_PANEL) {
+    await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
+  }
   toolsDialog.hidden = false;
 }
 async function closeTools(): Promise<void> {
+  if (IS_PANEL) { await getCurrentWindow().close(); return; }
   toolsDialog.hidden = true;
   if (!listMode) {
     await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: true }).catch(() => undefined);
   }
   await refreshLayout(true);
 }
-document.getElementById('open-tools')?.addEventListener('click', () => void openTools());
+document.getElementById('open-tools')?.addEventListener('click', () => void openPanel('tools'));
 document.getElementById('tools-close')?.addEventListener('click', () => void closeTools());
 document.getElementById('tools-select-all')?.addEventListener('click', () => {
   toolsDialog.querySelectorAll<HTMLInputElement>('.tool-tab-check').forEach((c) => { c.checked = true; });
@@ -1378,18 +1476,21 @@ document.getElementById('tools-send-selected')?.addEventListener('click', async 
     showMessage('Selecciona al menos una pestaña.', true);
     return;
   }
-  await closeTools();
-  await sendBroadcast(labels);
+  const toolsText = (document.getElementById('tools-message') as HTMLInputElement | null)?.value ?? '';
+  if (!IS_PANEL) await closeTools();
+  await sendBroadcast(labels, toolsText || undefined);
 });
 document.getElementById('template-use')?.addEventListener('click', () => {
   const select = document.getElementById('template-select') as HTMLSelectElement;
   const templates = loadJson<string[]>('musehub-templates', []);
   broadcastTextEl.value = templates[Number(select.value)] ?? '';
-  void closeTools().then(() => broadcastTextEl.focus());
+  const tm = document.getElementById('tools-message') as HTMLInputElement | null;
+  if (tm) tm.value = broadcastTextEl.value;
+  if (!IS_PANEL) void closeTools().then(() => broadcastTextEl.focus());
 });
 document.getElementById('template-save')?.addEventListener('click', () => {
-  const text = broadcastTextEl.value.trim();
-  if (!text) { showMessage('Escribe el mensaje arriba primero.', true); return; }
+  const text = ((document.getElementById('tools-message') as HTMLInputElement | null)?.value || broadcastTextEl.value).trim();
+  if (!text) { showMessage('Escribe el mensaje primero.', true); return; }
   const templates = loadJson<string[]>('musehub-templates', []);
   if (!templates.includes(text)) templates.unshift(text);
   saveJson('musehub-templates', templates.slice(0, 30));
@@ -1483,7 +1584,7 @@ document.getElementById('tools-export')?.addEventListener('click', async () => {
   await refreshLayout(true, true);
   const data = {
     app: 'muse-hub', version: 1, exportedAt: new Date().toISOString(),
-    tabs: (layout?.tabs ?? []).map((t) => ({ slot: t.slot, name: t.name ?? '', account: t.account ?? '', avatar_url: t.avatar_url ?? '', tag: t.tag ?? '', color: t.color ?? '', url: t.url, zoom: t.zoom })),
+    tabs: (layout?.tabs ?? []).map((t) => ({ slot: t.slot, name: t.name ?? '', account: t.account ?? '', avatar_url: t.avatar_url ?? '', tag: t.tag ?? '', group_id: t.group_id ?? '', color: t.color ?? '', url: t.url, zoom: t.zoom })),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
@@ -1512,7 +1613,7 @@ document.getElementById('tools-import-file')?.addEventListener('change', async (
   renderToolsTabs();
 });
 document.getElementById('schedule-add')?.addEventListener('click', () => {
-  const text = broadcastTextEl.value.trim();
+  const text = ((document.getElementById('tools-message') as HTMLInputElement | null)?.value || broadcastTextEl.value).trim();
   const minutes = Number((document.getElementById('schedule-minutes') as HTMLInputElement).value || 0);
   if (!text || minutes < 1) { showMessage('Escribe el mensaje y los minutos.', true); return; }
   const items = loadJson<ScheduledItem[]>('musehub-scheduled', []);
@@ -1522,6 +1623,7 @@ document.getElementById('schedule-add')?.addEventListener('click', () => {
   showMessage(`Programado en ${minutes} min (con la app abierta).`, false);
 });
 window.setInterval(() => {
+  if (IS_PANEL) return; // solo la ventana de bots envía programados
   const items = loadJson<ScheduledItem[]>('musehub-scheduled', []);
   const due = items.find((i) => i.at <= Date.now());
   if (!due || sending) return;
@@ -1559,4 +1661,217 @@ window.addEventListener('keydown', (event) => {
   if (key === 'b') { event.preventDefault(); broadcastTextEl.focus(); }
   if (key === 'k') { event.preventDefault(); searchTabEl.focus(); }
   if (key === 'l') { event.preventDefault(); void toggleList(); }
+});
+
+/** Grupos persistentes + paneles en ventana aparte (v0.6.15). */
+async function openPanel(kind: 'tools' | 'groups' | 'list'): Promise<void> {
+  try {
+    await invoke('open_panel_window', { kind, sourceWindowLabel: WINDOW_LABEL });
+    showMessage(
+      kind === 'tools' ? 'Herramientas en ventana aparte.'
+        : kind === 'groups' ? 'Grupos en ventana aparte.'
+        : 'Lista en ventana aparte.',
+      false,
+    );
+  } catch (error) {
+    showMessage(String(error), true);
+  }
+}
+
+function renderGroupChips(): void {
+  const box = document.getElementById('group-chips');
+  if (!box) return;
+  const activeId = layout?.active_group_id ?? '';
+  const tabs = layout?.tabs ?? [];
+  const mkChip = (id: string, name: string, color: string, count: number) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `group-chip${activeId === id ? ' active' : ''}`;
+    chip.style.borderColor = color;
+    if (activeId === id) chip.style.background = color;
+    chip.textContent = `${name} ${count}`;
+    chip.title = id
+      ? `Activar toolbar de ${name}: filtra y envía solo a ese grupo (clic otra vez = todos)`
+      : 'Toolbar de todos los bots';
+    chip.setAttribute('aria-pressed', String(activeId === id));
+    chip.setAttribute('aria-label', chip.title);
+    chip.addEventListener('click', () => void setActiveGroup(activeId === id ? '' : id));
+    return chip;
+  };
+  box.replaceChildren(
+    mkChip('', 'Todos', '#a259ff', tabs.length),
+    ...groups().map((g) => mkChip(g.id, g.name, g.color, g.here)),
+  );
+  const active = activeGroup();
+  broadcastAllEl.textContent = active ? `Enviar a ${active.name}` : 'Enviar a todas';
+  broadcastTextEl.placeholder = active
+    ? `Mensaje solo para ${active.name}…`
+    : 'Mensaje para todas las Muse…';
+  if (!IS_PANEL) {
+    const h1 = document.querySelector('.brand h1');
+    if (h1) {
+      h1.textContent = active
+        ? `Muse Hub · ${active.name}`
+        : layout?.window_title
+          ? `Muse Hub · ${layout.window_title}`
+          : WINDOW_LABEL === 'main'
+            ? 'Muse Hub'
+            : `Muse Hub · ${WINDOW_LABEL.replace('grupo-', 'Grupo ')}`;
+    }
+    const subtitle = document.querySelector('.subtitle');
+    if (subtitle) {
+      subtitle.textContent = active
+        ? `Toolbar de ${active.name}: ${tabs.filter(tabInActiveGroup).length} bot(s) aquí.`
+        : 'Cada pestaña, sus propias cookies.';
+    }
+  }
+}
+
+async function setActiveGroup(groupId: string): Promise<void> {
+  try {
+    await invoke('set_active_group', { windowLabel: WINDOW_LABEL, groupId });
+    listGroupFilter = null;
+    await refreshLayout(true);
+    const active = activeGroup();
+    showMessage(
+      active
+        ? `Toolbar de ${active.name} activa: lista y envío solo para ese grupo.`
+        : 'Toolbar de todos los bots.',
+      false,
+    );
+    if (listMode) renderListPanel();
+    if (IS_PANEL && PANEL_KIND === 'groups') renderGroupsPanel();
+  } catch (error) {
+    showMessage(String(error), true);
+  }
+}
+
+const groupsDialog = document.getElementById('groups-dialog') as HTMLElement;
+function renderGroupsPanel(): void {
+  const list = document.getElementById('bot-group-list');
+  const assign = document.getElementById('group-assign-list');
+  if (!list || !assign) return;
+  const activeId = layout?.active_group_id ?? '';
+  list.replaceChildren(...groups().map((g) => {
+    const row = document.createElement('div');
+    row.className = `bot-group-row${activeId === g.id ? ' active' : ''}`;
+    row.style.borderColor = g.color;
+    const name = document.createElement('strong');
+    name.textContent = g.name;
+    const meta = document.createElement('span');
+    meta.textContent = `${g.here} aquí · ${g.total} total${g.window_label ? ' · ventana abierta' : ''}${activeId === g.id ? ' · toolbar activa' : ''}`;
+    const activate = document.createElement('button');
+    activate.type = 'button';
+    activate.textContent = activeId === g.id ? 'Quitar toolbar' : 'Activar toolbar';
+    activate.addEventListener('click', () => void setActiveGroup(activeId === g.id ? '' : g.id));
+    const openWin = document.createElement('button');
+    openWin.type = 'button';
+    openWin.textContent = g.window_label ? 'Ir a su ventana' : 'Abrir ventana';
+    openWin.title = 'Mueve los bots del grupo a su ventana con su sesión intacta';
+    openWin.addEventListener('click', () => {
+      void invoke<string>('open_bot_group', { groupId: g.id })
+        .then((label) => showMessage(`Ventana de ${g.name} abierta (${label}); perfiles/sesiones intactos.`, false))
+        .catch((e: unknown) => showMessage(String(e), true))
+        .finally(() => void refreshLayout(true));
+    });
+    const send = document.createElement('button');
+    send.type = 'button';
+    send.className = 'primary';
+    send.textContent = `Enviar a ${g.name}`;
+    send.addEventListener('click', () => {
+      const text = (document.getElementById('groups-message') as HTMLInputElement | null)?.value ?? '';
+      const labels = (layout?.tabs ?? []).filter((t) => t.group_id === g.id).map((t) => t.label);
+      if (!text.trim()) { showMessage('Escribe el mensaje del grupo primero.', true); return; }
+      if (!labels.length) { showMessage(`${g.name} no tiene bots en esta ventana; abre su ventana o asigna bots.`, true); return; }
+      void sendBroadcast(labels, text);
+    });
+    row.append(name, meta, activate, openWin, send);
+    return row;
+  }));
+  assign.replaceChildren(...(layout?.tabs ?? []).map((tab) => {
+    const row = document.createElement('div');
+    row.className = 'tool-tab-row';
+    const identity = document.createElement('span');
+    identity.className = 'tool-identity';
+    identity.append(avatarEl(tab, 'bot-avatar bot-avatar-small'));
+    const text = document.createElement('span');
+    text.textContent = `${tab.slot}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''}`;
+    text.title = text.textContent;
+    identity.appendChild(text);
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', `Grupo del bot ${tab.slot}: ${displayName(tab)}`);
+    select.appendChild(new Option('Sin grupo', ''));
+    for (const g of groups()) select.appendChild(new Option(g.name, g.id));
+    select.value = tab.group_id ?? '';
+    select.addEventListener('change', () => {
+      void invoke<number>('assign_tab_group', {
+        windowLabel: WINDOW_LABEL, labels: [tab.label], groupId: select.value,
+      })
+        .then(async () => {
+          showMessage(
+            select.value
+              ? `Bot ${tab.slot} asignado a ${groupById(select.value)?.name ?? select.value}; sesión intacta.`
+              : `Bot ${tab.slot} sin grupo.`,
+            false,
+          );
+          await refreshLayout(true);
+          renderGroupsPanel();
+        })
+        .catch((e: unknown) => showMessage(String(e), true));
+    });
+    row.append(identity, select);
+    return row;
+  }));
+}
+
+document.getElementById('open-groups')?.addEventListener('click', () => void openPanel('groups'));
+document.getElementById('groups-close')?.addEventListener('click', () => {
+  if (IS_PANEL) void getCurrentWindow().close();
+  else groupsDialog.hidden = true;
+});
+document.getElementById('new-group-create')?.addEventListener('click', () => {
+  const nameEl = document.getElementById('new-group-name') as HTMLInputElement;
+  const colorEl = document.getElementById('new-group-color') as HTMLSelectElement;
+  void invoke<string>('create_bot_group', { name: nameEl.value, color: colorEl.value })
+    .then(async (id) => {
+      nameEl.value = '';
+      await refreshLayout(true);
+      renderGroupsPanel();
+      showMessage(`Grupo creado (${id}). Asigna bots abajo.`, false);
+    })
+    .catch((e: unknown) => showMessage(String(e), true));
+});
+
+/** Arranque de panel en ventana aparte: solo su panel, sin cuadrícula. */
+if (IS_PANEL) {
+  document.title = PANEL_KIND === 'tools'
+    ? 'Muse Hub — Herramientas'
+    : PANEL_KIND === 'groups'
+      ? 'Muse Hub — Grupos'
+      : 'Muse Hub — Lista de bots';
+  void (async () => {
+    await refreshLayout(true, true);
+    if (PANEL_KIND === 'tools') await openTools();
+    else if (PANEL_KIND === 'groups') {
+      groupsDialog.hidden = false;
+      renderGroupsPanel();
+    } else {
+      await toggleList(true);
+    }
+  })();
+  window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 5000);
+}
+
+
+document.getElementById('default-url-save')?.addEventListener('click', () => {
+  const input = document.getElementById('default-url') as HTMLInputElement;
+  void invoke<string>('set_default_url', { url: input.value })
+    .then(async (url) => {
+      input.value = url;
+      urlInput.value = url;
+      delete urlInput.dataset.touched;
+      await refreshLayout(true);
+      showMessage(`Link por defecto guardado: ${url}`, false);
+    })
+    .catch((e: unknown) => showMessage(String(e), true));
 });

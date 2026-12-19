@@ -19,7 +19,7 @@
       <input
         id="url"
         type="url"
-        value="https://radios-fbl-suite.vibepreview.app/"
+        value="https://muse.ai/"
         spellcheck="false"
         autocomplete="off"
         aria-label="URL a abrir"
@@ -69,8 +69,10 @@
         <button id="restore-grid" class="restore-grid" hidden title="Salir del modo enfocado (Esc)">⊞ Restaurar cuadrícula</button>
         <input id="search-tab" type="search" placeholder="Buscar bot, cuenta…" autocomplete="off" aria-label="Buscar bot por nombre, cuenta, etiqueta o URL" />
         <span id="search-count" class="search-count" role="status" aria-live="polite"></span>
-        <button id="toggle-list" title="Lista completa de bots (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
-        <button id="open-tools" title="Seleccionadas, plantillas, estado, grupos y más">Herramientas</button>
+        <span id="group-chips" class="group-chips" role="group" aria-label="Grupos de bots: clic activa la toolbar de ese grupo"></span>
+        <button id="open-groups" title="Grupos persistentes en ventana aparte">Grupos</button>
+        <button id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
+        <button id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>
       </div>
     </header>
 
@@ -84,12 +86,18 @@
           <div>
             <h2 id="list-title">Bots</h2>
             <p id="list-count" role="status" aria-live="polite"></p>
+            <p class="panel-message message" role="status"></p>
           </div>
           <label>Orden
             <select id="list-sort" aria-label="Ordenar lista de bots">
               <option value="slot">Slot</option>
               <option value="name">Nombre/cuenta</option>
               <option value="status">Estado</option>
+            </select>
+          </label>
+          <label>Grupo
+            <select id="list-group-filter" aria-label="Filtrar bots por grupo">
+              <option value="">Todos</option>
             </select>
           </label>
           <label>Estado
@@ -157,10 +165,43 @@
       </div>
     </div>
 
+    <!-- Grupos persistentes (v0.6.15): ventana aparte -->
+    <div id="groups-dialog" class="link-dialog" hidden>
+      <div class="link-dialog-box tools-box">
+        <h2>Grupos de bots</h2>
+        <p class="panel-message message" role="status"></p>
+        <p class="group-hint">Persistentes: cada bot guarda su grupo y su sesión. Clic en un grupo activa su toolbar (filtra y el envío va solo a ese grupo). Abrir ventana mueve sus bots a una ventana con ese nombre, sin perder sesión.</p>
+        <label>Mensaje para enviar a un grupo
+          <input id="groups-message" type="text" placeholder="Mensaje solo para ese grupo…" autocomplete="off" />
+        </label>
+        <div id="bot-group-list" class="tools-small"></div>
+        <h3>Asignar bots de esta ventana</h3>
+        <div id="group-assign-list" class="group-tab-list"></div>
+        <h3>Grupo nuevo</h3>
+        <div class="tools-row">
+          <input id="new-group-name" type="text" placeholder="Nombre (ej. Reymez)" />
+          <select id="new-group-color" aria-label="Color del grupo">
+            <option value="#A259FF">Morado</option>
+            <option value="#ffd166">Amarillo</option>
+            <option value="#2ec4b6">Verde</option>
+            <option value="#ef476f">Rosa</option>
+            <option value="#4cc9f0">Azul</option>
+            <option value="#f78c6b">Naranja</option>
+          </select>
+          <button id="new-group-create" class="primary">Crear grupo</button>
+        </div>
+        <button id="groups-close" class="danger">Cerrar</button>
+      </div>
+    </div>
+
     <!-- Herramientas v0.6.6 -->
     <div id="tools-dialog" class="link-dialog" hidden>
       <div class="link-dialog-box tools-box">
         <h2>Herramientas</h2>
+        <p class="panel-message message" role="status"></p>
+        <label>Mensaje para seleccionadas / plantillas / programar
+          <input id="tools-message" type="text" placeholder="Mensaje para las Muse…" autocomplete="off" />
+        </label>
         <div class="tools-actions">
           <button id="tools-reload-all">Recargar todas</button>
           <button id="tools-open-url-all">Abrir URL de arriba en todas</button>
@@ -170,6 +211,13 @@
           <button id="tools-export">Exportar cuentas</button>
           <label class="tools-import">Importar cuentas<input id="tools-import-file" type="file" accept="application/json" hidden /></label>
         </div>
+        <h3>Ajustes</h3>
+        <label>Link por defecto al abrir pestañas
+          <span class="tools-row">
+            <input id="default-url" type="url" value="https://muse.ai/" spellcheck="false" autocomplete="off" />
+            <button id="default-url-save" class="primary">Guardar link</button>
+          </span>
+        </label>
         <h3>Perfiles compartidos (OAuth)</h3>
         <p class="tools-small">Una sola sesión persistente por servicio para los popups de conexión de todas las pestañas. Cada Muse conserva su propia sesión; solo se comparte el servicio activado. Ojo: si activas Google, todas las Muse conectan la misma cuenta de Google.</p>
         <div id="shared-profiles" class="tools-small"></div>

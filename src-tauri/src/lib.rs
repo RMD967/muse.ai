@@ -1,4 +1,4 @@
-//! Muse Hub v0.6.14: cuadrícula de pestañas por ventana, cada pestaña
+//! Muse Hub v0.6.15: cuadrícula de pestañas por ventana, cada pestaña
 //! con cookies propias; grupos = ventanas nuevas independientes;
 //! estado persistido en disco para restaurar al reabrir la app.
 //!
@@ -82,6 +82,11 @@ struct TabInfo {
     avatar_url: String,
     #[serde(default)]
     tag: String,
+    /// Grupo persistente del bot (v0.6.15): tonakayo/rona/radios/
+    /// mellowd o personalizado. Viaja con la pestaña al moverla de
+    /// ventana; el perfil/sesión no cambia al asignar grupo.
+    #[serde(default)]
+    group_id: String,
     #[serde(default)]
     color: String,
     #[serde(default)]
@@ -103,6 +108,7 @@ impl TabInfo {
             account: String::new(),
             avatar_url: String::new(),
             tag: String::new(),
+            group_id: String::new(),
             color: String::new(),
             muted: false,
             suspended: false,
@@ -123,6 +129,16 @@ struct WindowState {
     /// 1 = principal; 2.. = grupos. Define el rango de perfiles.
     index: u64,
     preset: String,
+    /// Grupo dueño de esta ventana (v0.6.15), vacío = principal/mixta.
+    #[serde(default)]
+    group_id: String,
+    /// Título persistente de la ventana (nombre del grupo).
+    #[serde(default)]
+    title: String,
+    /// Grupo activo en la toolbar (v0.6.15): clic en chip lo activa,
+    /// filtra lista/búsqueda y es el destino del broadcast.
+    #[serde(default)]
+    active_group_id: String,
     #[serde(default)]
     tabs: Vec<TabInfo>,
     #[serde(skip)]
@@ -137,6 +153,9 @@ impl WindowState {
             label: label.into(),
             index,
             preset: "libre".into(),
+            group_id: String::new(),
+            title: String::new(),
+            active_group_id: String::new(),
             tabs: Vec::new(),
             focused_label: None,
             scroll_y: 0.0,
@@ -207,18 +226,81 @@ fn default_shared_profiles() -> Vec<SharedProfile> {
     ]
 }
 
+/// Grupo persistente de bots (v0.6.15): Tonakayo, Rona, Radios FBL y
+/// MellowD de fábrica + personalizados. Vive en state.json (no en
+/// localStorage): sobrevive reinicios y actualizaciones. Cada bot
+/// guarda su group_id; abrir el grupo mueve sus bots a una ventana
+/// con ese nombre conservando profile_index/profile_slot (sesión).
+#[derive(Clone, Serialize, Deserialize)]
+struct BotGroup {
+    id: String,
+    name: String,
+    color: String,
+}
+
+fn default_bot_groups() -> Vec<BotGroup> {
+    let mk = |id: &str, name: &str, color: &str| BotGroup {
+        id: id.into(),
+        name: name.into(),
+        color: color.into(),
+    };
+    vec![
+        mk("tonakayo", "Tonakayo", "#A259FF"),
+        mk("rona", "Rona", "#ffd166"),
+        mk("radios", "Radios FBL", "#2ec4b6"),
+        mk("mellowd", "MellowD", "#4cc9f0"),
+    ]
+}
+
+/// Auto-asignación prudente solo por marcas inequívocas en
+/// cuenta/nombre/etiqueta; nunca pisa un grupo ya asignado a mano.
+fn infer_group_id(tab: &TabInfo) -> &'static str {
+    let hay = format!("{} {} {}", tab.account, tab.name, tab.tag).to_lowercase();
+    if hay.contains("mellowd") {
+        "mellowd"
+    } else if hay.contains("radiosfbl") || hay.contains("radios fbl") || hay.contains("cosfbl") {
+        "radios"
+    } else if hay.contains("tonakayo") {
+        "tonakayo"
+    } else {
+        ""
+    }
+}
+
+#[derive(Serialize)]
+struct BotGroupInfo {
+    id: String,
+    name: String,
+    color: String,
+    /// Bots del grupo en TODAS las ventanas / en esta ventana.
+    total: usize,
+    here: usize,
+    /// Ventana del grupo si ya está abierta como ventana propia.
+    window_label: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct AppState {
     windows: Vec<WindowState>,
     next_group: u64,
     #[serde(default = "default_shared_profiles")]
     shared_profiles: Vec<SharedProfile>,
+    #[serde(default = "default_bot_groups")]
+    groups: Vec<BotGroup>,
     /// API local de control (v0.6.14): APAGADA por defecto. Solo
     /// 127.0.0.1 + token; escritura requiere segundo toggle.
     #[serde(default)]
     control_api_enabled: bool,
     #[serde(default)]
     control_api_write_enabled: bool,
+    /// Link por defecto al abrir pestañas (v0.6.15): muse.ai,
+    /// cambiable en Herramientas y persistente en state.json.
+    #[serde(default = "default_link")]
+    default_url: String,
+}
+
+fn default_link() -> String {
+    "https://muse.ai/".into()
 }
 
 impl Default for AppState {
@@ -227,8 +309,10 @@ impl Default for AppState {
             windows: vec![WindowState::new("main", 1)],
             next_group: 2,
             shared_profiles: default_shared_profiles(),
+            groups: default_bot_groups(),
             control_api_enabled: false,
             control_api_write_enabled: false,
+            default_url: default_link(),
         }
     }
 }
@@ -245,6 +329,11 @@ struct LayoutInfo {
     cell_scroll_w: f64,
     max_tabs: usize,
     window_label: String,
+    groups: Vec<BotGroupInfo>,
+    window_group_id: String,
+    window_title: String,
+    active_group_id: String,
+    default_url: String,
 }
 
 fn state_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -312,6 +401,68 @@ fn sanitize_state(mut state: AppState) -> AppState {
         win.focused_label = None;
         win.scroll_y = 0.0;
     }
+    // Grupos persistentes (v0.6.15): los 4 de fábrica siempre existen
+    // (conservando nombre/color guardados), personalizados se quedan,
+    // ids duplicados/vacíos fuera. Bots con group_id desconocido se
+    // limpian; sin grupo se auto-asignan por marca inequívoca.
+    {
+        let saved = std::mem::take(&mut state.groups);
+        let mut groups: Vec<BotGroup> = Vec::new();
+        for def in default_bot_groups() {
+            let mut g = saved
+                .iter()
+                .find(|p| p.id == def.id)
+                .cloned()
+                .unwrap_or(def);
+            g.name = g.name.trim().chars().take(40).collect();
+            if g.name.is_empty() {
+                g.name = g.id.clone();
+            }
+            if !g.color.starts_with('#') || g.color.len() > 9 {
+                g.color = "#A259FF".into();
+            }
+            groups.push(g);
+        }
+        for mut g in saved {
+            g.id =
+                g.id.trim()
+                    .to_lowercase()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                    .take(40)
+                    .collect();
+            g.name = g.name.trim().chars().take(40).collect();
+            if g.id.is_empty() || g.name.is_empty() || groups.iter().any(|x| x.id == g.id) {
+                continue;
+            }
+            if !g.color.starts_with('#') || g.color.len() > 9 {
+                g.color = "#A259FF".into();
+            }
+            groups.push(g);
+        }
+        state.groups = groups;
+    }
+    let valid_groups: HashSet<String> = state.groups.iter().map(|g| g.id.clone()).collect();
+    for win in state.windows.iter_mut() {
+        if !valid_groups.contains(&win.group_id) {
+            win.group_id.clear();
+        }
+        if !valid_groups.contains(&win.active_group_id) {
+            win.active_group_id.clear();
+        }
+        win.title = win.title.trim().chars().take(60).collect();
+        for tab in win.tabs.iter_mut() {
+            if !valid_groups.contains(&tab.group_id) {
+                tab.group_id.clear();
+            }
+            if tab.group_id.is_empty() {
+                tab.group_id = infer_group_id(tab).to_string();
+            }
+        }
+    }
+    state.default_url = normalize_url(&state.default_url)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| default_link());
     state.next_group = state.next_group.max(max_index + 1).max(2);
     // Perfiles compartidos (v0.6.11): conservar el toggle guardado por
     // servicio, agregar servicios nuevos con su default y soltar
@@ -1139,7 +1290,9 @@ async fn open_tabs(
         let mut jobs = Vec::new();
         for _ in 0..to_open {
             let Some(slot) = win.free_slot() else { break };
-            let tab = TabInfo::new(slot, tab_label(&win.label, slot), url.to_string());
+            let mut tab = TabInfo::new(slot, tab_label(&win.label, slot), url.to_string());
+            // Pestaña nueva en ventana de grupo nace en ese grupo.
+            tab.group_id = win.group_id.clone();
             win.tabs.push(tab.clone());
             jobs.push(tab);
         }
@@ -1281,6 +1434,7 @@ async fn open_group_with_tabs(
                 account: old.account,
                 avatar_url: old.avatar_url,
                 tag: old.tag,
+                group_id: old.group_id,
                 color: old.color,
                 muted: old.muted,
                 suspended: old.suspended,
@@ -1484,6 +1638,34 @@ async fn get_layout(
     let mut changed = false;
     let layout = {
         let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let default_url = guard.default_url.clone();
+        let groups_info: Vec<BotGroupInfo> = guard
+            .groups
+            .iter()
+            .map(|g| BotGroupInfo {
+                id: g.id.clone(),
+                name: g.name.clone(),
+                color: g.color.clone(),
+                total: guard
+                    .windows
+                    .iter()
+                    .flat_map(|w| w.tabs.iter())
+                    .filter(|t| t.group_id == g.id)
+                    .count(),
+                here: guard
+                    .windows
+                    .iter()
+                    .find(|w| w.label == window_label)
+                    .map(|w| w.tabs.iter().filter(|t| t.group_id == g.id).count())
+                    .unwrap_or(0),
+                window_label: guard
+                    .windows
+                    .iter()
+                    .find(|w| w.group_id == g.id)
+                    .map(|w| w.label.clone())
+                    .unwrap_or_default(),
+            })
+            .collect();
         let win = guard
             .windows
             .iter_mut()
@@ -1516,6 +1698,11 @@ async fn get_layout(
             cell_scroll_w: CELL_SCROLL_W,
             max_tabs: MAX_TABS,
             window_label: win.label.clone(),
+            groups: groups_info,
+            window_group_id: win.group_id.clone(),
+            window_title: win.title.clone(),
+            active_group_id: win.active_group_id.clone(),
+            default_url,
         }
     };
     if changed {
@@ -2606,6 +2793,7 @@ async fn duplicate_tab(
                     account: String::new(),
                     avatar_url: String::new(),
                     tag: src.tag,
+                    group_id: src.group_id,
                     color: src.color,
                     muted: src.muted,
                     suspended: false,
@@ -2776,6 +2964,351 @@ async fn open_tabs_with_urls(
         persist(&app);
     }
     Ok(opened)
+}
+
+/// Clic en chip de grupo = toolbar de ese grupo (v0.6.15): queda
+/// activo (persistente por ventana), filtra lista/búsqueda y el
+/// broadcast de la barra va solo a sus bots. "" = todos.
+#[tauri::command]
+async fn set_active_group(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    group_id: String,
+) -> Result<String, String> {
+    let applied = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        if !group_id.is_empty() && !guard.groups.iter().any(|g| g.id == group_id) {
+            return Err("Ese grupo no existe.".into());
+        }
+        let win = guard
+            .windows
+            .iter_mut()
+            .find(|w| w.label == window_label)
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+        win.active_group_id = group_id;
+        win.active_group_id.clone()
+    };
+    persist(&app);
+    Ok(applied)
+}
+
+/// Asignar bots a un grupo persistente (v0.6.15). Solo cambia la
+/// etiqueta de grupo en state.json; perfil/cookies no se tocan.
+#[tauri::command]
+async fn assign_tab_group(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    labels: Vec<String>,
+    group_id: String,
+) -> Result<u32, String> {
+    let changed = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        if !group_id.is_empty() && !guard.groups.iter().any(|g| g.id == group_id) {
+            return Err("Ese grupo no existe.".into());
+        }
+        let win = guard
+            .windows
+            .iter_mut()
+            .find(|w| w.label == window_label)
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+        let mut n = 0u32;
+        for tab in win.tabs.iter_mut() {
+            if labels.contains(&tab.label) {
+                tab.group_id = group_id.clone();
+                n += 1;
+            }
+        }
+        n
+    };
+    persist(&app);
+    Ok(changed)
+}
+
+#[tauri::command]
+async fn create_bot_group(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    name: String,
+    color: String,
+) -> Result<String, String> {
+    let name: String = name.trim().chars().take(40).collect();
+    if name.is_empty() {
+        return Err("Escribe el nombre del grupo.".into());
+    }
+    let base: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .chars()
+        .take(32)
+        .collect();
+    let base = if base.is_empty() {
+        "grupo".to_string()
+    } else {
+        base
+    };
+    let id = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        if guard
+            .groups
+            .iter()
+            .any(|g| g.name.eq_ignore_ascii_case(&name))
+        {
+            return Err("Ya existe un grupo con ese nombre.".into());
+        }
+        let mut id = base.clone();
+        let mut n = 2;
+        while guard.groups.iter().any(|g| g.id == id) {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        guard.groups.push(BotGroup {
+            id: id.clone(),
+            name,
+            color: if color.starts_with('#') && color.len() <= 9 {
+                color
+            } else {
+                "#A259FF".into()
+            },
+        });
+        id
+    };
+    persist(&app);
+    Ok(id)
+}
+
+/// Abrir/enfocar la ventana propia de un grupo (v0.6.15). Si ya
+/// existe, solo la trae al frente. Si no, mueve los bots asignados
+/// desde donde estén conservando su perfil original (sesión intacta)
+/// a una ventana titulada con el grupo; sin bots asignados abre la
+/// ventana vacía del grupo para agregarlos ahí.
+#[tauri::command]
+async fn open_bot_group(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    group_id: String,
+) -> Result<String, String> {
+    let (group_name, existing) = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let group = guard
+            .groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .ok_or_else(|| "Ese grupo no existe.".to_string())?;
+        (
+            group.name.clone(),
+            guard
+                .windows
+                .iter()
+                .find(|w| w.group_id == group_id)
+                .map(|w| w.label.clone()),
+        )
+    };
+    if let Some(label) = existing {
+        if app.get_window(&label).is_some() {
+            let label2 = label.clone();
+            let _ = on_main(&app, move |app| {
+                if let Some(window) = app.get_window(&label2) {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            });
+            return Ok(label);
+        }
+        // Ventana cerrada pero grupo guardado: recrearla con sus bots
+        // y perfiles persistentes, sin mover ni perder sesiones.
+        let (jobs, index) = {
+            let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+            let win = guard
+                .windows
+                .iter()
+                .find(|w| w.label == label)
+                .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+            (win.tabs.clone(), win.index)
+        };
+        let label2 = label.clone();
+        let title = format!("Muse Hub — {group_name}");
+        on_main(&app, move |app| {
+            WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App("index.html".into()))
+                .title(title)
+                .inner_size(1400.0, 900.0)
+                .min_inner_size(800.0, 600.0)
+                .build()
+                .map(|_| ())
+                .map_err(|e| format!("No se pudo recrear la ventana del grupo: {e}"))
+        })??;
+        watch_resize(&app, &label);
+        spawn_tabs_staggered(&app, &label, &jobs, index);
+        return Ok(label);
+    }
+    let index = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.next_group
+    };
+    let label = format!("grupo-{index}");
+    let label2 = label.clone();
+    let title = format!("Muse Hub — {group_name}");
+    on_main(&app, move |app| {
+        WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App("index.html".into()))
+            .title(title)
+            .inner_size(1400.0, 900.0)
+            .min_inner_size(800.0, 600.0)
+            .build()
+            .map(|_| ())
+            .map_err(|e| format!("No se pudo crear la ventana del grupo: {e}"))
+    })??;
+    let (jobs, moved_labels, source_labels) = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.next_group = guard.next_group.max(index + 1);
+        let mut moved: Vec<TabInfo> = Vec::new();
+        let mut sources: Vec<String> = Vec::new();
+        for win in guard.windows.iter_mut() {
+            let source_index = win.index;
+            let mut keep = Vec::new();
+            let mut took = false;
+            for tab in win.tabs.drain(..) {
+                if tab.group_id == group_id && moved.len() < MAX_TABS {
+                    let (p_index, p_slot) = tab.effective_profile(source_index);
+                    let mut tab = tab;
+                    tab.profile_index = p_index;
+                    tab.profile_slot = p_slot;
+                    moved.push(tab);
+                    took = true;
+                } else {
+                    keep.push(tab);
+                }
+            }
+            win.tabs = keep;
+            if took {
+                sources.push(win.label.clone());
+                if let Some(f) = &win.focused_label {
+                    if !win.tabs.iter().any(|t| &t.label == f) {
+                        win.focused_label = None;
+                    }
+                }
+            }
+        }
+        let moved_labels: Vec<String> = moved.iter().map(|t| t.label.clone()).collect();
+        let mut win = WindowState::new(&label, index);
+        win.group_id = group_id.clone();
+        win.title = group_name.clone();
+        win.active_group_id = group_id.clone();
+        let mut jobs = Vec::new();
+        for (i, mut tab) in moved.into_iter().enumerate() {
+            tab.slot = i as u64 + 1;
+            tab.label = tab_label(&label, tab.slot);
+            win.tabs.push(tab.clone());
+            jobs.push(tab);
+        }
+        guard.windows.push(win);
+        (jobs, moved_labels, sources)
+    };
+    let moved2 = moved_labels.clone();
+    let _ = on_main(&app, move |app| {
+        for l in &moved2 {
+            invalidate_layout_cache(Some(l));
+            if let Some(wv) = app.get_webview(l) {
+                let _ = wv.close();
+            }
+        }
+    });
+    watch_resize(&app, &label);
+    spawn_tabs_staggered(&app, &label, &jobs, index);
+    for source in &source_labels {
+        schedule_relayout(&app, source);
+    }
+    persist(&app);
+    Ok(label)
+}
+
+/// Cambiar el link por defecto (v0.6.15, Herramientas → Ajustes).
+#[tauri::command]
+async fn set_default_url(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    url: String,
+) -> Result<String, String> {
+    let normalized = normalize_url(&url)?.to_string();
+    {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.default_url = normalized.clone();
+    }
+    persist(&app);
+    Ok(normalized)
+}
+
+/// Paneles en ventana aparte (v0.6.15): Herramientas, Grupos y Lista
+/// ya no tapan la cuadrícula ni esconden los bots; cada panel es su
+/// propia ventana, atada a la ventana de bots de origen. Reabrir el
+/// mismo panel solo lo trae al frente.
+#[tauri::command]
+async fn open_panel_window(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    kind: String,
+    source_window_label: String,
+) -> Result<String, String> {
+    let (title, width, height) = match kind.as_str() {
+        "tools" => ("Herramientas", 880.0, 920.0),
+        "groups" => ("Grupos", 780.0, 920.0),
+        "list" => ("Lista de bots", 1020.0, 920.0),
+        _ => return Err("Panel desconocido.".into()),
+    };
+    let source_title = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let win = guard
+            .windows
+            .iter()
+            .find(|w| w.label == source_window_label)
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+        if win.title.is_empty() {
+            if win.label == "main" {
+                "Principal".to_string()
+            } else {
+                win.label.clone()
+            }
+        } else {
+            win.title.clone()
+        }
+    };
+    let safe_source: String = source_window_label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let label = format!("panel-{kind}-{safe_source}");
+    if app.get_window(&label).is_some() {
+        let label2 = label.clone();
+        let _ = on_main(&app, move |app| {
+            if let Some(window) = app.get_window(&label2) {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        });
+        return Ok(label);
+    }
+    let label2 = label.clone();
+    let url = format!("index.html?panel={kind}&source={source_window_label}");
+    let full_title = format!("Muse Hub — {title} · {source_title}");
+    on_main(&app, move |app| {
+        WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App(url.into()))
+            .title(full_title)
+            .inner_size(width, height)
+            .min_inner_size(560.0, 480.0)
+            .build()
+            .map(|_| ())
+            .map_err(|e| format!("No se pudo abrir el panel: {e}"))
+    })??;
+    Ok(label)
 }
 
 /// Grupo guardado (v0.6.6): ventana nueva con URLs/nombres guardados.
@@ -3156,8 +3689,8 @@ fn tab_matches_query(tab: &TabInfo, query: &str) -> bool {
         return true;
     }
     format!(
-        "{} {} {} {} {} {}",
-        tab.slot, tab.name, tab.account, tab.tag, tab.url, tab.label
+        "{} {} {} {} {} {} {}",
+        tab.slot, tab.name, tab.account, tab.tag, tab.group_id, tab.url, tab.label
     )
     .to_lowercase()
     .contains(&q)
@@ -3172,6 +3705,7 @@ fn api_tab_json(window_label: &str, tab: &TabInfo, focused: bool) -> serde_json:
         "account": tab.account,
         "avatar_url": tab.avatar_url,
         "tag": tab.tag,
+        "group_id": tab.group_id,
         "color": tab.color,
         "url": tab.url,
         "zoom": tab.zoom,
@@ -3287,12 +3821,39 @@ fn handle_control_request(app: &AppHandle, token: &str, stream: &mut std::net::T
                 serde_json::json!({
                     "windows": windows.iter().map(|w| serde_json::json!({
                         "label": w.label, "index": w.index, "preset": w.preset,
+                        "group_id": w.group_id, "title": w.title,
+                        "active_group_id": w.active_group_id,
                         "tabs": w.tabs.len(), "focused_label": w.focused_label,
                         "scroll_y": w.scroll_y
                     })).collect::<Vec<_>>()
                 }),
             ),
             Err(e) => api_respond(stream, 500, serde_json::json!({"error": e})),
+        };
+    }
+    if method == "GET" && path == "/v1/groups" {
+        let state = app.state::<Mutex<AppState>>();
+        return match state.lock() {
+            Ok(guard) => api_respond(
+                stream,
+                200,
+                serde_json::json!({
+                    "groups": guard.groups.iter().map(|g| serde_json::json!({
+                        "id": g.id, "name": g.name, "color": g.color,
+                        "total": guard.windows.iter().flat_map(|w| w.tabs.iter())
+                            .filter(|t| t.group_id == g.id).count(),
+                        "window": guard.windows.iter()
+                            .find(|w| w.group_id == g.id)
+                            .map(|w| w.label.clone()).unwrap_or_default(),
+                        "bots": guard.windows.iter().flat_map(|w| {
+                            w.tabs.iter().filter(|t| t.group_id == g.id)
+                                .map(|t| api_tab_json(&w.label, t, false))
+                                .collect::<Vec<_>>()
+                        }).collect::<Vec<_>>()
+                    })).collect::<Vec<_>>()
+                }),
+            ),
+            Err(_) => api_respond(stream, 500, serde_json::json!({"error":"locked"})),
         };
     }
     if method == "GET" && path == "/v1/tabs" {
@@ -3509,8 +4070,33 @@ fn handle_control_request(app: &AppHandle, token: &str, stream: &mut std::net::T
                 Err(_) => None,
             }
         };
-        if !slots.is_empty() && labels.as_ref().map(|l| l.is_empty()).unwrap_or(true) {
-            return api_respond(stream, 404, serde_json::json!({"error":"slots_not_found"}));
+        let group_id = json_body
+            .get("group_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let labels = if group_id.is_empty() {
+            labels
+        } else {
+            match api_snapshot(app) {
+                Ok(windows) => windows.iter().find(|w| w.label == window_label).map(|w| {
+                    w.tabs
+                        .iter()
+                        .filter(|t| t.group_id == group_id)
+                        .map(|t| t.label.clone())
+                        .collect::<Vec<_>>()
+                }),
+                Err(_) => None,
+            }
+        };
+        if (!slots.is_empty() || !group_id.is_empty())
+            && labels.as_ref().map(|l| l.is_empty()).unwrap_or(true)
+        {
+            return api_respond(
+                stream,
+                404,
+                serde_json::json!({"error":"targets_not_found"}),
+            );
         }
         let delay = json_body.get("delay_secs").and_then(|v| v.as_f64());
         return match start_broadcast(app, window_label, message.to_string(), labels, delay) {
@@ -3569,7 +4155,11 @@ pub fn run() {
                         &win.label,
                         WebviewUrl::App("index.html".into()),
                     )
-                    .title(format!("Muse Hub — Grupo {}", win.index))
+                    .title(if win.title.is_empty() {
+                        format!("Muse Hub — Grupo {}", win.index)
+                    } else {
+                        format!("Muse Hub — {}", win.title)
+                    })
                     .inner_size(1400.0, 900.0)
                     .min_inner_size(800.0, 600.0)
                     .build();
@@ -3620,6 +4210,12 @@ pub fn run() {
             set_tab_muted,
             open_tabs_with_urls,
             open_group_urls,
+            set_active_group,
+            assign_tab_group,
+            create_bot_group,
+            open_bot_group,
+            open_panel_window,
+            set_default_url,
             get_control_api,
             set_control_api,
             rotate_control_api_token,
@@ -3644,6 +4240,26 @@ mod tests {
                 assert!(seen.insert(profile_id(index, slot)));
             }
         }
+    }
+
+    #[test]
+    fn group_inference_and_sanitize() {
+        let mut tab = TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into());
+        tab.account = "radiosfbl@gmail.com".into();
+        assert_eq!(infer_group_id(&tab), "radios");
+        tab.account = "musica.mellowd@gmail.com".into();
+        assert_eq!(infer_group_id(&tab), "mellowd");
+        tab.account = "prod.tonakayo@gmail.com".into();
+        assert_eq!(infer_group_id(&tab), "tonakayo");
+        tab.account = "remeda96@gmail.com".into();
+        assert_eq!(infer_group_id(&tab), "");
+        // Grupo manual desconocido se limpia y re-infiere; válido se queda.
+        let mut state = AppState::default();
+        tab.group_id = "no-existe".into();
+        state.windows[0].tabs.push(tab);
+        let clean = sanitize_state(state);
+        assert_eq!(clean.windows[0].tabs[0].group_id, "");
+        assert_eq!(clean.groups.len(), 4);
     }
 
     #[test]
@@ -3674,5 +4290,7 @@ mod tests {
         let back: AppState = serde_json::from_str(&json).unwrap();
         assert_eq!(back.windows[0].tabs.len(), 1);
         assert_eq!(back.next_group, 2);
+        let ids: Vec<&str> = back.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, vec!["tonakayo", "rona", "radios", "mellowd"]);
     }
 }
