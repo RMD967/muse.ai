@@ -519,6 +519,7 @@ body.toolkit-collapsed .control-bar .cat-label,
 body.toolkit-collapsed .control-bar #url,
 body.toolkit-collapsed .control-bar .buttons,
 body.toolkit-collapsed .control-bar .preset-label,
+body.toolkit-collapsed .control-bar .rows-label,
 body.toolkit-collapsed .control-bar .custom-size,
 body.toolkit-collapsed .control-bar .global-zoom,
 body.toolkit-collapsed .control-bar .scroll-buttons,
@@ -792,3 +793,13 @@ body.toolkit-collapsed .control-bar .message {
 }
 body.toolkit-collapsed .control-bar .status { order: 2; margin-left: auto; }
 body.toolkit-collapsed #close-all { display: none !important; }
+
+/* v0.7.5 header de contenedor: las 2 filas caben COMPLETAS en
+   todos los contenedores, igual que el bueno de la captura de
+   Damian. HEADER_HEIGHT 66 - GAP 6 = 60px de elemento; contenido
+   60 - padding 6 - borde 3 = 51 >= filas 24+24 + gap 2 = 50.
+   Antes (58) el elemento era 52 y la fila 2 quedaba recortada/
+   tapada en la mayoría. */
+.tab-header { padding: 3px 6px; gap: 2px; justify-content: flex-start; }
+.tab-header .tab-row { flex: 0 0 24px; height: 24px; }
+.tab-header.compact .tab-nav-row { display: none; }

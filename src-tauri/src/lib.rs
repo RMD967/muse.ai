@@ -65,7 +65,7 @@ fn control_bar_height(collapsed: bool) -> f64 {
 }
 /// v0.7.0 header de SOLO 2 filas: número+nombre+chips de tabs
 /// internas++tab+ventana+zoom / navegación+URL+sesión.
-const HEADER_HEIGHT: f64 = 58.0;
+const HEADER_HEIGHT: f64 = 66.0; // v0.7.5: 2 filas completas (58 recortaba la fila 2); = main.ts
 const MAX_TABS: usize = 50;
 const GAP: f64 = 6.0;
 /// v0.7.1: scrollbar PRINCIPAL de toda la app pegada a la derecha.
@@ -208,6 +208,9 @@ struct WindowState {
     /// 1 = principal; 2.. = grupos. Define el rango de perfiles.
     index: u64,
     preset: String,
+    /// Filas visibles elegidas 2-6 (v0.7.5); 0 = Auto (preset).
+    #[serde(default)]
+    visible_rows: u8,
     /// Grupo dueño de esta ventana (v0.6.15), vacío = principal/mixta.
     #[serde(default)]
     group_id: String,
@@ -248,6 +251,7 @@ impl WindowState {
             label: label.into(),
             index,
             preset: "libre".into(),
+            visible_rows: 0,
             group_id: String::new(),
             title: String::new(),
             active_group_id: String::new(),
@@ -477,6 +481,7 @@ struct LayoutInfo {
     tabs: Vec<TabInfo>,
     focused_label: Option<String>,
     preset: String,
+    visible_rows: u8,
     scroll_y: f64,
     control_bar_height: f64,
     header_height: f64,
@@ -533,6 +538,9 @@ fn sanitize_state(mut state: AppState) -> AppState {
         max_index = max_index.max(win.index);
         if !valid_preset(&win.preset) {
             win.preset = "libre".into();
+        }
+        if !(win.visible_rows == 0 || (2..=6).contains(&win.visible_rows)) {
+            win.visible_rows = 0;
         }
         let mut seen_slots = HashSet::new();
         let mut seen_labels = HashSet::new();
@@ -761,6 +769,7 @@ fn cell_rects(
     width: f64,
     area_height: f64,
     preset: &str,
+    visible_rows: u8,
 ) -> Vec<(f64, f64, f64, f64)> {
     if n == 0 {
         return Vec::new();
@@ -816,7 +825,13 @@ fn cell_rects(
             _ => area_height / rows as f64,
         }
     };
-    let cell_h = preset_h.max(area_height / rows as f64).max(160.0);
+    // v0.7.5: filas visibles 2-6 = alto exacto área/filas (filas
+    // completas, snap perfecto); 0 = Auto según preset. = main.ts.
+    let cell_h = if (2..=6).contains(&visible_rows) {
+        area_height / visible_rows as f64
+    } else {
+        preset_h.max(area_height / rows as f64).max(160.0)
+    };
     let last_row = n - (rows - 1) * cols;
     // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
     // NO se estira; mismo tamaño que las demás y CENTRADA.
@@ -842,8 +857,9 @@ fn content_height(
     width: f64,
     area_height: f64,
     preset: &str,
+    visible_rows: u8,
 ) -> f64 {
-    cell_rects(n, focused, width, area_height, preset)
+    cell_rects(n, focused, width, area_height, preset, visible_rows)
         .iter()
         .map(|r| r.1 + r.3)
         .fold(0.0, f64::max)
@@ -995,14 +1011,36 @@ fn relayout(app: &AppHandle, window_label: &str) {
         .focused_label
         .as_ref()
         .and_then(|label| visible.iter().position(|t| &t.label == label));
-    let rects = cell_rects(visible.len(), focused, grid_width, area_height, &win.preset);
-    let max_scroll = (content_height(visible.len(), focused, grid_width, area_height, &win.preset)
-        - area_height)
+    let rects = cell_rects(
+        visible.len(),
+        focused,
+        grid_width,
+        area_height,
+        &win.preset,
+        win.visible_rows,
+    );
+    // v0.7.5: scroll DISCRETO por fila completa, igual que main.ts:
+    // max encajado a fila (techo) y offset siempre múltiplo de fila,
+    // para que ningún header quede tapado por su webview ni a medias.
+    let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
+    let raw_max = (content_height(
+        visible.len(),
+        focused,
+        grid_width,
+        area_height,
+        &win.preset,
+        win.visible_rows,
+    ) - area_height)
         .max(0.0);
-    let scroll = if focused.is_some() {
+    let max_scroll = if row_h > 0.0 {
+        (raw_max / row_h).ceil() * row_h
+    } else {
+        raw_max
+    };
+    let scroll = if focused.is_some() || row_h <= 0.0 {
         0.0
     } else {
-        win.scroll_y.clamp(0.0, max_scroll)
+        ((win.scroll_y.clamp(0.0, max_scroll) / row_h).round() * row_h).min(max_scroll)
     };
 
     // Búsqueda temporal (v0.6.16): coincidencias al frente sin tocar
@@ -2286,6 +2324,7 @@ async fn get_layout(
             tabs: win.tabs.clone(),
             focused_label: win.focused_label.clone(),
             preset: win.preset.clone(),
+            visible_rows: win.visible_rows,
             scroll_y: win.scroll_y,
             control_bar_height: control_bar_height(win.toolkit_collapsed),
             header_height: HEADER_HEIGHT,
@@ -2329,14 +2368,79 @@ async fn set_preset(
 }
 
 #[tauri::command]
+async fn set_visible_rows(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    rows: u8,
+) -> Result<u8, String> {
+    let rows = if (2..=6).contains(&rows) { rows } else { 0 };
+    with_window(&state, &window_label, |win| {
+        win.visible_rows = rows;
+        win.scroll_y = 0.0;
+    })?;
+    schedule_relayout(&app, &window_label);
+    persist(&app);
+    Ok(rows)
+}
+
+#[tauri::command]
 async fn set_scroll(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
     window_label: String,
     scroll_y: f64,
 ) -> Result<f64, String> {
+    // v0.7.5: encajar a fila completa con la geometría real de la
+    // ventana (misma matemática que relayout/main.ts) y devolver el
+    // offset aplicado: una sola fuente de verdad, sin desfase entre
+    // headers HTML y webviews nativos.
+    let (grid_width, area_height) = match app.get_window(&window_label) {
+        Some(window) => {
+            let inner = window.inner_size().map_err(|e| e.to_string())?;
+            let scale = window.scale_factor().map_err(|e| e.to_string())?;
+            let collapsed = {
+                let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+                guard
+                    .windows
+                    .iter()
+                    .find(|w| w.label == window_label)
+                    .map(|w| w.toolkit_collapsed)
+                    .unwrap_or(false)
+            };
+            (
+                (inner.width as f64 / scale - SCROLLBAR_WIDTH).max(0.0),
+                (inner.height as f64 / scale - control_bar_height(collapsed)).max(0.0),
+            )
+        }
+        None => (0.0, 0.0),
+    };
     let (applied, changed) = with_window(&state, &window_label, |win| {
-        let next = scroll_y.max(0.0);
+        let n = visible_tabs(win).len();
+        let rects = cell_rects(
+            n,
+            None,
+            grid_width,
+            area_height,
+            &win.preset,
+            win.visible_rows,
+        );
+        let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
+        let raw_max = (content_height(
+            n,
+            None,
+            grid_width,
+            area_height,
+            &win.preset,
+            win.visible_rows,
+        ) - area_height)
+            .max(0.0);
+        let next = if row_h > 0.0 && area_height > 0.0 {
+            let max_scroll = (raw_max / row_h).ceil() * row_h;
+            ((scroll_y.clamp(0.0, max_scroll) / row_h).round() * row_h).min(max_scroll)
+        } else {
+            scroll_y.max(0.0)
+        };
         let changed = (win.scroll_y - next).abs() > 0.5;
         win.scroll_y = next;
         (win.scroll_y, changed)
@@ -2379,16 +2483,30 @@ async fn scroll_grid_by(
     let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
     let applied = with_window(&state, &window_label, |win| {
         let n = visible_tabs(win).len();
-        let rects = cell_rects(n, None, grid_width, area_height, &win.preset);
+        let rects = cell_rects(
+            n,
+            None,
+            grid_width,
+            area_height,
+            &win.preset,
+            win.visible_rows,
+        );
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
-        let max_scroll =
-            (content_height(n, None, grid_width, area_height, &win.preset) - area_height).max(0.0);
+        let raw_max = (content_height(
+            n,
+            None,
+            grid_width,
+            area_height,
+            &win.preset,
+            win.visible_rows,
+        ) - area_height)
+            .max(0.0);
         if row_h > 0.0 {
-            win.scroll_y = (win.scroll_y + rows * row_h).clamp(0.0, max_scroll);
-            // Encaje por fila, salvo el fondo exacto.
-            if win.scroll_y < max_scroll {
-                win.scroll_y = ((win.scroll_y / row_h).round() * row_h).min(max_scroll);
-            }
+            // v0.7.5: fondo también encajado a fila completa.
+            let max_scroll = (raw_max / row_h).ceil() * row_h;
+            win.scroll_y =
+                ((win.scroll_y + rows * row_h).clamp(0.0, max_scroll) / row_h).round() * row_h;
+            win.scroll_y = win.scroll_y.min(max_scroll);
         }
         win.scroll_y
     })?;
@@ -5882,6 +6000,7 @@ pub fn run() {
             close_all,
             set_focus,
             set_preset,
+            set_visible_rows,
             set_scroll,
             scroll_grid_by,
             open_external,
@@ -6073,7 +6192,7 @@ mod tests {
         // v0.7.1: 21 en 1900x900 libre = 5 cols; TODOS iguales sin
         // excepción (la última fila de 1 NO se estira: mismo ancho
         // que las demás y centrada), sin hueco abajo.
-        let rects = cell_rects(21, None, 1900.0, 900.0, "libre");
+        let rects = cell_rects(21, None, 1900.0, 900.0, "libre", 0);
         let bottom = rects.iter().map(|r| r.1 + r.3).fold(0.0, f64::max);
         assert!((bottom - 900.0).abs() < 0.01);
         assert!(rects.iter().all(|r| (r.2 - rects[0].2).abs() < 0.01));
@@ -6081,17 +6200,17 @@ mod tests {
         assert!((rects[20].0 - (1900.0 - rects[20].2) / 2.0).abs() < 0.01);
         // Ancho mínimo: 50 en 1900 no baja de MIN_CELL_WIDTH por
         // celda (menos columnas, más filas con scroll).
-        let many = cell_rects(50, None, 1900.0, 900.0, "libre");
+        let many = cell_rects(50, None, 1900.0, 900.0, "libre", 0);
         assert!(many[0].2 >= MIN_CELL_WIDTH);
         assert!(many.iter().all(|r| (r.2 - many[0].2).abs() < 0.01));
         // Preset 1920x1080: cada contenedor ocupa 2x2 celdas base.
         // 21 -> base 5x5, super 3 cols de 600px en 1800 de ancho.
-        let wide = cell_rects(21, None, 1800.0, 900.0, "16:9");
+        let wide = cell_rects(21, None, 1800.0, 900.0, "16:9", 0);
         assert!((wide[0].2 - 600.0).abs() < 0.01);
         assert!((wide[0].3 - 337.5).abs() < 0.01);
         assert!((wide[1].0 - 600.0).abs() < 0.01);
         // Custom 640x360 en 1800: 3 cols, aspecto exacto 16:9.
-        let custom = cell_rects(21, None, 1800.0, 900.0, "custom:640x360");
+        let custom = cell_rects(21, None, 1800.0, 900.0, "custom:640x360", 0);
         assert!((custom[0].2 - 600.0).abs() < 0.01);
         assert!((custom[0].3 - 337.5).abs() < 0.01);
         assert!(valid_preset("custom:640x360"));
@@ -6201,9 +6320,14 @@ mod tests {
     #[test]
     fn grid_and_presets() {
         assert_eq!(grid_dims(50), (8, 7));
-        assert!(content_height(20, None, 1000.0, 800.0, "9:16") > 800.0);
-        let rects = cell_rects(4, Some(1), 1000.0, 800.0, "libre");
+        assert!(content_height(20, None, 1000.0, 800.0, "9:16", 0) > 800.0);
+        let rects = cell_rects(4, Some(1), 1000.0, 800.0, "libre", 0);
         assert_eq!(rects[1], (0.0, 0.0, 720.0, 800.0));
+        // Filas visibles 2-6: alto exacto área/filas en 1080x1920.
+        for rows in 2..=6u8 {
+            let r = cell_rects(24, None, 1064.0, 1800.0, "9:16", rows);
+            assert!((r[0].3 - 1800.0 / rows as f64).abs() < 0.001);
+        }
     }
 
     #[test]

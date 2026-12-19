@@ -26,7 +26,7 @@ if (IS_PANEL) document.body.classList.add('panel-window', `panel-${PANEL_KIND}`)
  * que se sondea tras cada acción, al redimensionar y periódicamente.
  */
 
-const HEADER_HEIGHT = 58; // v0.7.0: header de SOLO 2 filas en todos los contenedores, coincide con lib.rs
+const HEADER_HEIGHT = 66; // v0.7.5: 2 filas COMPLETAS en todos (58 recortaba la fila 2: elemento 52px < filas 24+24+gap+padding+borde); coincide con lib.rs
 const GAP = 6; // debe coincidir con GAP en lib.rs
 // v0.7.1: scrollbar PRINCIPAL de toda la app, pegada a la derecha.
 // Los webviews nativos viven ENCIMA del HTML: sin reservar esta
@@ -129,6 +129,7 @@ interface LayoutInfo {
   tabs: TabInfo[];
   focused_label: string | null;
   preset: string;
+  visible_rows?: number;
   scroll_y: number;
   control_bar_height: number;
   header_height: number;
@@ -159,7 +160,13 @@ const gridAreaEl = document.querySelector('.grid-area') as HTMLElement;
 let scrollY = 0;
 let maxScroll = 0;
 let scrollQueued = false;
-let snapTimer: number | undefined;
+// v0.7.5: el scroll es DISCRETO por fila completa (nunca offsets a
+// medias): el continuo desfasaba headers HTML vs webviews nativos y
+// la fila 2 del header quedaba tapada en la mayoría. Además, un
+// refreshLayout con el scroll_y viejo de Rust ya no pisa el scroll
+// local recién aplicado (carrera que dejaba el desfase permanente).
+let scrollSeq = 0;
+let lastLocalScrollAt = 0;
 /** Alto de fila actual: el scroll encaja por fila (v0.6.18) para que
  * la toolbar de cada contenedor nunca quede cortada arriba; antes la
  * fila parcial de arriba se veía tapada y solo la de abajo se veía bien. */
@@ -171,28 +178,38 @@ function rowHeight(): number {
   const rects = cellRects(tabs.length, -1, width, height, layout?.preset ?? 'libre');
   return rects[0]?.h ?? 0;
 }
-function snapScroll(): void {
+/** Encaja un offset a fila completa; el fondo también es múltiplo
+ * de fila (maxScroll ya viene encajado) para que la última fila se
+ * vea entera, nunca a medias. */
+function snapToRow(value: number): number {
   const rh = rowHeight();
-  if (!rh || maxScroll <= 0) return;
-  const snapped = Math.min(maxScroll, Math.round(scrollY / rh) * rh);
+  const clamped = Math.min(Math.max(0, value), maxScroll);
+  if (!rh || maxScroll <= 0) return clamped;
+  return Math.min(maxScroll, Math.round(clamped / rh) * rh);
+}
+function snapScroll(): void {
+  const snapped = snapToRow(scrollY);
   if (Math.abs(snapped - scrollY) > 1) applyScroll(snapped);
 }
-function scheduleSnap(): void {
-  window.clearTimeout(snapTimer);
-  snapTimer = window.setTimeout(snapScroll, 140);
-}
 function applyScroll(next: number): void {
-  // Suavidad (v0.6.4): la rueda dispara decenas de eventos por segundo;
-  // se junta todo en un solo render + un solo invoke por frame.
-  scrollY = Math.min(Math.max(0, next), maxScroll);
-  if (!scrollQueued) {
-    scrollQueued = true;
-    requestAnimationFrame(() => {
-      scrollQueued = false;
-      positionHeaders();
-      void invoke('set_scroll', { windowLabel: WINDOW_LABEL, scrollY }).catch(() => undefined);
-    });
-  }
+  // v0.7.5: siempre fila completa, aplicado de una vez a headers y
+  // (vía Rust) a webviews con el MISMO offset encajado. Rust
+  // devuelve el offset aplicado y se adopta si no hubo otro scroll
+  // local más nuevo: una sola fuente de verdad, sin desfase.
+  const target = snapToRow(next);
+  if (Math.abs(target - scrollY) < 1 && scrollSeq > 0) return;
+  scrollY = target;
+  lastLocalScrollAt = Date.now();
+  const seq = ++scrollSeq;
+  positionHeaders();
+  void invoke<number>('set_scroll', { windowLabel: WINDOW_LABEL, scrollY: target })
+    .then((applied) => {
+      if (seq === scrollSeq && Math.abs(applied - scrollY) > 1) {
+        scrollY = applied;
+        positionHeaders();
+      }
+    })
+    .catch(() => undefined);
 }
 
 let layout: LayoutInfo | null = null;
@@ -357,7 +374,7 @@ function parseCustomPreset(preset: string): { w: number; h: number } | null {
   return w >= 160 && w <= 3840 && h >= 120 && h <= 2160 ? { w, h } : null;
 }
 
-function cellRects(n: number, focused: number, width: number, height: number, preset: string): CellRect[] {
+function cellRects(n: number, focused: number, width: number, height: number, preset: string, visibleRows = layout?.visible_rows ?? 0): CellRect[] {
   if (n === 0) return [];
   if (focused >= 0 && focused < n && n > 1) {
     const bigW = width * 0.72;
@@ -396,7 +413,11 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
     : preset === '9:16' ? (cellW * 16) / 9
     : preset === '1:1' ? cellW
     : height / rows;
-  const cellH = Math.max(160, presetH, height / rows);
+  // v0.7.5: filas visibles elegibles 2-6 (1080×1920 y presets):
+  // alto exacto área/filas, filas completas sin medias; Auto = preset.
+  const cellH = visibleRows >= 2 && visibleRows <= 6
+    ? height / visibleRows
+    : Math.max(160, presetH, height / rows);
   const lastRow = n - (rows - 1) * cols;
   // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
   // NO se estira (antes esos contenedores salían más anchos que los
@@ -827,8 +848,27 @@ function positionHeaders(): void {
   const focusedIdx = tabs.findIndex((t) => t.label === layout?.focused_label);
   const rects = cellRects(tabs.length, focusedIdx, width, height, layout?.preset ?? 'libre');
   const contentH = rects.reduce((m, r) => Math.max(m, r.y + r.h), 0);
-  maxScroll = focusedIdx >= 0 ? 0 : Math.max(0, contentH - height);
-  if (scrollY > maxScroll) scrollY = maxScroll;
+  // v0.7.5: maxScroll encajado a fila completa (techo): al fondo la
+  // última fila se ve entera alineada arriba, nunca cortada.
+  const rh = rects[0]?.h ?? 0;
+  maxScroll = focusedIdx >= 0 || !rh ? 0
+    : Math.max(0, Math.ceil((contentH - height) / rh) * rh);
+  if (scrollY > maxScroll) {
+    scrollY = maxScroll;
+    // Avisar a Rust del recorte para que webviews y headers sigan
+    // con el mismo offset (sin esto quedaban desfasados al cambiar
+    // tamaño/preset/grupo).
+    lastLocalScrollAt = Date.now();
+    const seq = ++scrollSeq;
+    void invoke<number>('set_scroll', { windowLabel: WINDOW_LABEL, scrollY })
+      .then((applied) => {
+        if (seq === scrollSeq && Math.abs(applied - scrollY) > 1) {
+          scrollY = applied;
+          positionHeaders();
+        }
+      })
+      .catch(() => undefined);
+  }
   const offset = focusedIdx >= 0 ? 0 : scrollY;
   // v0.7.1: scrollbar principal SIEMPRE visible a toda la derecha
   // (pidió Damian); sin scroll el thumb llena todo el alto.
@@ -887,11 +927,11 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   } catch {
     // La barra sigue usable aunque falle la consulta.
   }
-  if (layout && !scrollQueued && !IS_PANEL && Math.abs((layout.scroll_y ?? 0) - scrollY) > 2) {
+  if (layout && !IS_PANEL && Date.now() - lastLocalScrollAt > 1500 && Math.abs((layout.scroll_y ?? 0) - scrollY) > 2) {
     scrollY = layout.scroll_y ?? 0;
     positionHeaders();
   }
-  if (layout) syncPresetControls(layout.preset);
+  if (layout) { syncPresetControls(layout.preset); syncVisibleRows(layout.visible_rows ?? 0); }
   if (layout) syncGlobalZoom(layout.tabs);
   // v0.6.21: estado colapsado/expandido persistido por ventana.
   if (!IS_PANEL && !toolkitSyncing && layout
@@ -910,7 +950,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.search_preview_labels ?? []).join(',')}|${(layout.groups ?? []).map((g) => `${g.id}:${g.name}:${g.color}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}`).join(',')}`
+    ? `${layout.preset}|${layout.visible_rows ?? 0}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.search_preview_labels ?? []).join(',')}|${(layout.groups ?? []).map((g) => `${g.id}:${g.name}:${g.color}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}`).join(',')}`
     : '';
   const editingUrl = document.activeElement?.classList.contains('tab-url')
     || document.activeElement?.classList.contains('tab-pos')
@@ -1012,6 +1052,21 @@ presetEl.addEventListener('change', () => {
   applyPreset(presetEl.value, presetEl.selectedOptions[0]?.textContent ?? presetEl.value);
 });
 document.getElementById('custom-apply')?.addEventListener('click', applyCustomSize);
+// v0.7.5: filas visibles 2-6 (o Auto) por ventana, persistido en Rust.
+const visibleRowsEl = document.getElementById('visible-rows') as HTMLSelectElement | null;
+function syncVisibleRows(rows: number): void {
+  if (visibleRowsEl && document.activeElement !== visibleRowsEl) {
+    visibleRowsEl.value = String(rows >= 2 && rows <= 6 ? rows : 0);
+  }
+}
+visibleRowsEl?.addEventListener('change', () => {
+  const rows = Number(visibleRowsEl.value);
+  scrollY = 0;
+  void invoke('set_visible_rows', { windowLabel: WINDOW_LABEL, rows })
+    .then(() => showMessage(rows ? `Filas visibles: ${rows} completas.` : 'Filas visibles: Auto (preset).', false))
+    .catch((error: unknown) => showMessage(String(error), true))
+    .finally(() => void refreshLayout(true));
+});
 
 // Zoom general (v0.7.2): −/+ en el toolkit mueve TODOS los
 // contenedores de esta ventana un paso de 10% (cada uno conserva su
@@ -1055,14 +1110,24 @@ function scrollGrid(rows: number): void {
 }
 document.getElementById('scroll-up')?.addEventListener('click', () => scrollGrid(-1));
 document.getElementById('scroll-down')?.addEventListener('click', () => scrollGrid(1));
+// v0.7.5: rueda/trackpad acumula y salta de FILA EN FILA completa;
+// jamás deja la cuadrícula a medias ni headers tapados por webviews.
+let wheelAccum = 0;
+let wheelResetTimer: number | undefined;
 gridAreaEl.addEventListener('wheel', (event) => {
   if (maxScroll <= 0) return;
-  // v0.6.7: normalizar deltaMode (líneas/páginas de trackpad/mouse) y
-  // evitar que el gesto también mueva la página de abajo.
   event.preventDefault();
   const unit = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? gridAreaEl.clientHeight : 1;
-  applyScroll(scrollY + event.deltaY * unit);
-  scheduleSnap();
+  wheelAccum += event.deltaY * unit;
+  window.clearTimeout(wheelResetTimer);
+  wheelResetTimer = window.setTimeout(() => { wheelAccum = 0; }, 220);
+  const rh = rowHeight();
+  if (!rh) return;
+  while (Math.abs(wheelAccum) >= 50) {
+    const dir = wheelAccum > 0 ? 1 : -1;
+    wheelAccum -= dir * 50;
+    applyScroll(scrollY + dir * rh);
+  }
 }, { passive: false });
 let dragStartY: number | null = null;
 let dragStartScroll = 0;
