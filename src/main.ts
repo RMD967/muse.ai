@@ -26,7 +26,7 @@ if (IS_PANEL) document.body.classList.add('panel-window', `panel-${PANEL_KIND}`)
  * que se sondea tras cada acción, al redimensionar y periódicamente.
  */
 
-const HEADER_HEIGHT = 64; // v0.6.9: dos filas (controles + URL), coincide con lib.rs
+const HEADER_HEIGHT = 86; // v0.6.19: tres filas (+ tabs internas), coincide con lib.rs
 const CELL_SCROLL_W = 14; // franja scroll individual, coincide con lib.rs // debe coincidir con HEADER_HEIGHT en lib.rs
 const GAP = 6; // debe coincidir con GAP en lib.rs
 
@@ -46,6 +46,24 @@ interface TabInfo {
   suspended?: boolean;
   profile_index?: number;
   profile_slot?: number;
+  inner_tabs?: { id: number; url: string }[];
+  inner_active?: number;
+}
+
+/** Tabs internas (v0.6.19): misma sesión del contenedor. */
+function innerList(tab: TabInfo): { id: number; url: string }[] {
+  return [{ id: 0, url: tab.url }, ...(tab.inner_tabs ?? [])];
+}
+function activeInnerId(tab: TabInfo): number {
+  const id = tab.inner_active ?? 0;
+  return innerList(tab).some((t) => t.id === id) ? id : 0;
+}
+function activeLabel(tab: TabInfo): string {
+  const id = activeInnerId(tab);
+  return id === 0 ? tab.label : `${tab.label}-i${id}`;
+}
+function activeUrl(tab: TabInfo): string {
+  return innerList(tab).find((t) => t.id === activeInnerId(tab))?.url ?? tab.url;
 }
 
 interface TabSessionInfo {
@@ -402,6 +420,8 @@ function renderHeaders(): void {
     row1.className = 'tab-row';
     const row2 = document.createElement('div');
     row2.className = 'tab-row tab-nav-row';
+    const row3 = document.createElement('div');
+    row3.className = 'tab-row tab-inner-row';
     const handle = document.createElement('span');
     handle.className = 'drag-handle';
     handle.textContent = '⠿';
@@ -443,7 +463,7 @@ function renderHeaders(): void {
     });
     row1.appendChild(posInput);
     makeDropTarget(header, tab);
-    row1.appendChild(avatarEl(tab, 'bot-avatar bot-avatar-small'));
+    // v0.6.19: sin círculo de iniciales/pfp en el contenedor; el nombre ya está en el título (pidió Damian). La pfp sigue en Lista.
     const title = document.createElement('span');
     title.className = 'tab-title';
     const account = accountOf(tab);
@@ -526,16 +546,16 @@ function renderHeaders(): void {
     // URL actual editable (Enter navega solo esta pestaña), copiar,
     // abrir en navegador externo y estado de sesión/perfil.
     row2.appendChild(headerButton('←', `Atrás en pestaña ${tab.slot}`, () =>
-      void tabAction('tab_history', { label: tab.label, direction: 'back' }, `Pestaña ${tab.slot}: atrás.`)));
+      void tabAction('tab_history', { label: activeLabel(tab), direction: 'back' }, `Pestaña ${tab.slot}: atrás.`)));
     row2.appendChild(headerButton('→', `Adelante en pestaña ${tab.slot}`, () =>
-      void tabAction('tab_history', { label: tab.label, direction: 'forward' }, `Pestaña ${tab.slot}: adelante.`)));
+      void tabAction('tab_history', { label: activeLabel(tab), direction: 'forward' }, `Pestaña ${tab.slot}: adelante.`)));
     row2.appendChild(headerButton('↻', `Recargar pestaña ${tab.slot}`, () =>
-      void tabAction('refresh_tab', { label: tab.label }, `Pestaña ${tab.slot} recargada.`)));
+      void tabAction('refresh_tab', { label: activeLabel(tab) }, `Pestaña ${tab.slot} recargada.`)));
     const tabUrl = document.createElement('input');
     tabUrl.type = 'text';
     tabUrl.className = 'tab-url';
-    tabUrl.value = tab.url;
-    tabUrl.title = tab.url;
+    tabUrl.value = activeUrl(tab);
+    tabUrl.title = activeUrl(tab);
     tabUrl.spellcheck = false;
     tabUrl.autocomplete = 'off';
     tabUrl.setAttribute('aria-label', `URL de la pestaña ${tab.slot}`);
@@ -546,18 +566,18 @@ function renderHeaders(): void {
         const next = tabUrl.value.trim();
         tabUrl.blur();
         if (next) {
-          void tabAction('navigate_tab', { label: tab.label, url: next },
+          void tabAction('navigate_tab', { label: activeLabel(tab), url: next },
             `Pestaña ${tab.slot} navegando a ${next}`);
         }
       } else if (event.key === 'Escape') {
-        tabUrl.value = tab.url;
+        tabUrl.value = activeUrl(tab);
         tabUrl.blur();
       }
     });
     row2.appendChild(tabUrl);
     const currentUrl = async (): Promise<string> => {
-      try { return await invoke<string>('get_tab_url', { label: tab.label }); }
-      catch { return tab.url; }
+      try { return await invoke<string>('get_tab_url', { label: activeLabel(tab) }); }
+      catch { return activeUrl(tab); }
     };
     row2.appendChild(headerButton('⧉', `Copiar URL de la pestaña ${tab.slot}`, () => {
       void currentUrl().then(async (url) => {
@@ -587,9 +607,34 @@ function renderHeaders(): void {
       const kids = [...row2.children];
       row2.replaceChildren(...[4,5,6,7,8,9,10,0,1,2,3].map((i) => kids[i]));
     }
+    // Fila 3 (v0.6.19): tabs internas, misma sesión. Chip = tab,
+    // ✕ cierra la extra, + abre otra (link por defecto).
+    innerList(tab).forEach((inner, idx) => {
+      const chip = document.createElement('span');
+      chip.className = `inner-chip${inner.id === activeInnerId(tab) ? ' active' : ''}`;
+      const pick = headerButton(String(idx + 1), `Tab ${idx + 1}: ${inner.url}`, () =>
+        void tabAction('select_inner_tab', { label: tab.label, id: inner.id },
+          `Contenedor ${posOf(tab)}: tab ${idx + 1}.`));
+      pick.className = 'inner-chip-pick';
+      chip.appendChild(pick);
+      if (inner.id !== 0) {
+        const close = headerButton('✕', `Cerrar tab ${idx + 1} (la sesión se guarda)`, () =>
+          void tabAction('close_inner_tab', { label: tab.label, id: inner.id },
+            `Tab ${idx + 1} cerrada.`));
+        close.className = 'inner-chip-close';
+        chip.appendChild(close);
+      }
+      row3.appendChild(chip);
+    });
+    const addInner = headerButton('+ tab', 'Nueva tab en este contenedor (misma sesión)', () =>
+      void tabAction('open_inner_tab', { label: tab.label, url: layout?.default_url ?? null },
+        `Nueva tab en contenedor ${posOf(tab)} (misma sesión).`));
+    addInner.className = 'inner-chip-add';
+    row3.appendChild(addInner);
     row1.setAttribute('aria-label', 'Contenedor: número, identidad y vista');
     row2.setAttribute('aria-label', 'Contenedor: navegación, URL y sesión');
-    header.append(row1, row2);
+    row3.setAttribute('aria-label', 'Contenedor: tabs internas, misma sesión');
+    header.append(row1, row2, row3);
 
     // Barra de scroll individual de esta celda (v0.6.0): franja
     // derecha reservada en Rust; arrastrar desplaza solo esta página.
@@ -614,7 +659,7 @@ function renderHeaders(): void {
           deltaQueued = false;
           const delta = pendingDelta;
           pendingDelta = 0;
-          if (delta !== 0) void invoke('scroll_tab', { label: tab.label, deltaY: delta }).catch(() => undefined);
+          if (delta !== 0) void invoke('scroll_tab', { label: activeLabel(tab), deltaY: delta }).catch(() => undefined);
         });
       }
     });
@@ -713,7 +758,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.groups ?? []).map((g) => `${g.id}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}`).join(',')}`
+    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.groups ?? []).map((g) => `${g.id}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}`).join(',')}`
     : '';
   const editingUrl = document.activeElement?.classList.contains('tab-url')
     || document.activeElement?.classList.contains('tab-pos');

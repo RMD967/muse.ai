@@ -46,14 +46,26 @@ use tauri::{
 };
 
 const CONTROL_BAR_HEIGHT: f64 = 150.0;
-/// v0.6.9: dos filas por celda (título/controles + navegación/URL).
-const HEADER_HEIGHT: f64 = 64.0;
+/// v0.6.9 dos filas (título/controles + navegación/URL); v0.6.19
+/// tercera fila: tabs internas del contenedor (misma sesión).
+const HEADER_HEIGHT: f64 = 86.0; // v0.6.19: + fila de tabs internas
 const MAX_TABS: usize = 50;
 const GAP: f64 = 6.0;
 /// Franja derecha de cada celda para su barra de scroll individual.
 const CELL_SCROLL_W: f64 = 14.0;
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 2.0;
+
+/// Tab interna de un contenedor (v0.6.19): webview extra con el
+/// MISMO profile_identifier del contenedor = misma sesión/cookies.
+/// id 0 es la principal (label del contenedor, url en TabInfo.url);
+/// las extra viven en inner_tabs con label "{label}-i{id}".
+#[derive(Clone, Serialize, Deserialize)]
+struct InnerTabInfo {
+    id: u64,
+    #[serde(default)]
+    url: String,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct TabInfo {
@@ -99,6 +111,15 @@ struct TabInfo {
     muted: bool,
     #[serde(default)]
     suspended: bool,
+    /// Tabs internas extra (v0.6.19), sin contar la principal (id 0).
+    #[serde(default)]
+    inner_tabs: Vec<InnerTabInfo>,
+    /// Id de la tab interna activa (0 = principal).
+    #[serde(default)]
+    inner_active: u64,
+    /// Siguiente id interno libre (nunca se reusa: labels únicos).
+    #[serde(default)]
+    inner_next: u64,
 }
 
 impl TabInfo {
@@ -119,7 +140,36 @@ impl TabInfo {
             color: String::new(),
             muted: false,
             suspended: false,
+            inner_tabs: Vec::new(),
+            inner_active: 0,
+            inner_next: 1,
         }
+    }
+    /// Label del webview de una tab interna.
+    fn inner_label(&self, id: u64) -> String {
+        if id == 0 {
+            self.label.clone()
+        } else {
+            format!("{}-i{}", self.label, id)
+        }
+    }
+    /// Label del webview activo (el visible / destino de acciones).
+    fn active_label(&self) -> String {
+        if self.inner_active != 0
+            && self.inner_tabs.iter().any(|t| t.id == self.inner_active)
+        {
+            self.inner_label(self.inner_active)
+        } else {
+            self.label.clone()
+        }
+    }
+    /// Todas las tabs internas: (id, label, url), principal primero.
+    fn all_inners(&self) -> Vec<(u64, String, String)> {
+        let mut out = vec![(0, self.label.clone(), self.url.clone())];
+        for t in &self.inner_tabs {
+            out.push((t.id, self.inner_label(t.id), t.url.clone()));
+        }
+        out
     }
     fn effective_profile(&self, window_index: u64) -> (u64, u64) {
         if self.profile_index > 0 && self.profile_slot > 0 {
@@ -447,6 +497,24 @@ fn sanitize_state(mut state: AppState) -> AppState {
             if !tab.color.starts_with('#') || tab.color.len() > 9 {
                 tab.color.clear();
             }
+            // Tabs internas (v0.6.19): ids únicos >=1, url http(s),
+            // máximo 10 por contenedor, activa válida, next sin reuso.
+            let mut seen_inner = HashSet::new();
+            tab.inner_tabs.retain(|t| {
+                t.id >= 1
+                    && seen_inner.insert(t.id)
+                    && (t.url.starts_with("http://") || t.url.starts_with("https://"))
+            });
+            tab.inner_tabs.truncate(9);
+            if tab.inner_active != 0
+                && !tab.inner_tabs.iter().any(|t| t.id == tab.inner_active)
+            {
+                tab.inner_active = 0;
+            }
+            tab.inner_next = tab
+                .inner_next
+                .max(tab.inner_tabs.iter().map(|t| t.id + 1).max().unwrap_or(1))
+                .max(1);
         }
         normalize_positions(&mut win.tabs);
         win.focused_label = None;
@@ -814,7 +882,26 @@ fn relayout(app: &AppHandle, window_label: &str) {
         preview_order(&win.tabs, &win.search_preview_labels)
     };
     for (tab, (cx, cy, cw, ch)) in ordered.into_iter().zip(rects) {
-        let Some(webview) = app.get_webview(&tab.label) else {
+        // Tabs internas (v0.6.19): solo la activa se posiciona/muestra;
+        // las demás quedan ocultas (siguen vivas, misma sesión).
+        let active = tab.active_label();
+        for (_, inner_label, _) in tab.all_inners() {
+            if inner_label != active {
+                let was_visible = layout_cache()
+                    .lock()
+                    .map(|c| c.get(&inner_label).map(|v| v.4).unwrap_or(true))
+                    .unwrap_or(true);
+                if was_visible {
+                    if let Some(wv) = app.get_webview(&inner_label) {
+                        let _ = wv.hide();
+                    }
+                    if let Ok(mut cache) = layout_cache().lock() {
+                        cache.insert(inner_label, (0, 0, 0, 0, false));
+                    }
+                }
+            }
+        }
+        let Some(webview) = app.get_webview(&active) else {
             continue;
         };
         let cell_top = cy - scroll;
@@ -823,12 +910,12 @@ fn relayout(app: &AppHandle, window_label: &str) {
             // Solo ocultar si antes estaba visible (v0.6.4).
             let was_visible = layout_cache()
                 .lock()
-                .map(|c| c.get(&tab.label).map(|v| v.4).unwrap_or(true))
+                .map(|c| c.get(&active).map(|v| v.4).unwrap_or(true))
                 .unwrap_or(true);
             if was_visible {
                 let _ = webview.hide();
                 if let Ok(mut cache) = layout_cache().lock() {
-                    cache.insert(tab.label.clone(), (0, 0, 0, 0, false));
+                    cache.insert(active.clone(), (0, 0, 0, 0, false));
                 }
             }
             continue;
@@ -862,12 +949,12 @@ fn relayout(app: &AppHandle, window_label: &str) {
         if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 8.0 || h < 8.0 {
             let was_visible = layout_cache()
                 .lock()
-                .map(|c| c.get(&tab.label).map(|v| v.4).unwrap_or(true))
+                .map(|c| c.get(&active).map(|v| v.4).unwrap_or(true))
                 .unwrap_or(true);
             if was_visible {
                 let _ = webview.hide();
                 if let Ok(mut cache) = layout_cache().lock() {
-                    cache.insert(tab.label.clone(), (0, 0, 0, 0, false));
+                    cache.insert(active.clone(), (0, 0, 0, 0, false));
                 }
             }
             continue;
@@ -883,7 +970,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
         );
         let unchanged = layout_cache()
             .lock()
-            .map(|c| c.get(&tab.label) == Some(&key))
+            .map(|c| c.get(&active) == Some(&key))
             .unwrap_or(false);
         if unchanged {
             continue;
@@ -892,7 +979,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
         let _ = webview.set_position(LogicalPosition::new(x, y));
         let _ = webview.set_size(LogicalSize::new(w, h));
         if let Ok(mut cache) = layout_cache().lock() {
-            cache.insert(tab.label.clone(), key);
+            cache.insert(active.clone(), key);
         }
     }
 }
@@ -1203,89 +1290,110 @@ fn popup_response(
     NewWindowResponse::Deny
 }
 
+/// Crea UN webview hijo con el perfil dado (v0.6.19, extraído de
+/// spawn_tabs para reusarlo en tabs internas: mismo profile = misma
+/// sesión/cookies que su contenedor).
+#[allow(clippy::too_many_arguments)]
+fn spawn_one_webview(
+    app: &AppHandle,
+    window: &tauri::Window,
+    window_label: &str,
+    label: &str,
+    raw_url: &str,
+    profile: [u8; 16],
+    zoom: f64,
+    muted: bool,
+    suspended: bool,
+) -> bool {
+    if app.get_webview(label).is_some() {
+        return false;
+    }
+    let Ok(url) = normalize_url(raw_url) else {
+        return false;
+    };
+    let url = if suspended {
+        tauri::Url::parse("about:blank").unwrap_or(url)
+    } else {
+        url
+    };
+    let app_for_link = app.clone();
+    let win_for_link = window_label.to_string();
+    let app_for_nav = app.clone();
+    let win_for_nav = window_label.to_string();
+    let result = window.add_child(
+        WebviewBuilder::new(label, WebviewUrl::External(url))
+            .profile_identifier(profile)
+            // OAuth sin popup (v0.6.11): si la propia pestaña
+            // navega al login/authorize de un servicio compartido
+            // activado, se intercepta y se abre el popup en el
+            // perfil compartido; la pestaña se queda en su Muse.
+            .on_navigation(move |next_url| {
+                let host = next_url.host_str().unwrap_or("");
+                let path = next_url.path().to_ascii_lowercase();
+                let oauth_path = path.contains("/oauth")
+                    || path.contains("/authorize")
+                    || path.contains("/login")
+                    || path.contains("/signin")
+                    || path.contains("/auth");
+                if oauth_path {
+                    if let Some(service) = shared_service_for_host(host) {
+                        if shared_profile_enabled(&app_for_nav, service) {
+                            let _ = create_oauth_popup(
+                                &app_for_nav,
+                                &win_for_nav,
+                                profile,
+                                next_url.clone(),
+                                None,
+                                true,
+                                None,
+                            );
+                            return false;
+                        }
+                    }
+                }
+                true
+            })
+            // Popups / window.open (v0.6.1): selector en la barra.
+            .on_new_window(move |url, features| {
+                popup_response(&app_for_link, &win_for_link, profile, url, features)
+            }),
+        LogicalPosition::new(0.0, CONTROL_BAR_HEIGHT + HEADER_HEIGHT),
+        LogicalSize::new(100.0, 100.0),
+    );
+    if result.is_err() {
+        return false;
+    }
+    // Oculta hasta que relayout la ponga en su celda (v0.6.7).
+    if let Some(wv) = app.get_webview(label) {
+        let _ = wv.hide();
+        if (zoom - 1.0).abs() > f64::EPSILON {
+            let _ = wv.set_zoom(zoom);
+        }
+        if muted {
+            let _ = wv.eval(MUTE_JS);
+        }
+    }
+    invalidate_layout_cache(Some(label));
+    true
+}
+
 fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) -> u32 {
     let Some(window) = app.get_window(window_label) else {
         return 0;
     };
     let mut opened = 0;
     for tab in tabs {
-        if app.get_webview(&tab.label).is_some() {
-            continue;
-        }
-        let Ok(url) = normalize_url(&tab.url) else {
-            continue;
-        };
-        let url = if tab.suspended {
-            tauri::Url::parse("about:blank").unwrap_or(url)
-        } else {
-            url
-        };
         let (p_index, p_slot) = tab.effective_profile(window_index);
         let profile = profile_id(p_index, p_slot);
-        let app_for_link = app.clone();
-        let win_for_link = window_label.to_string();
-        let app_for_nav = app.clone();
-        let win_for_nav = window_label.to_string();
-        let result = window.add_child(
-            WebviewBuilder::new(&tab.label, WebviewUrl::External(url))
-                .profile_identifier(profile)
-                // OAuth sin popup (v0.6.11): si la propia pestaña
-                // navega al login/authorize de un servicio compartido
-                // activado, se intercepta y se abre el popup en el
-                // perfil compartido; la pestaña se queda en su Muse.
-                // Navegación normal al servicio no se toca.
-                .on_navigation(move |next_url| {
-                    let host = next_url.host_str().unwrap_or("");
-                    let path = next_url.path().to_ascii_lowercase();
-                    let oauth_path = path.contains("/oauth")
-                        || path.contains("/authorize")
-                        || path.contains("/login")
-                        || path.contains("/signin")
-                        || path.contains("/auth");
-                    if oauth_path {
-                        if let Some(service) = shared_service_for_host(host) {
-                            if shared_profile_enabled(&app_for_nav, service) {
-                                let _ = create_oauth_popup(
-                                    &app_for_nav,
-                                    &win_for_nav,
-                                    profile,
-                                    next_url.clone(),
-                                    None,
-                                    true,
-                                    None,
-                                );
-                                return false;
-                            }
-                        }
-                    }
-                    true
-                })
-                // Popups / window.open (v0.6.1): no abrir ventana nativa;
-                // preguntar en la barra de control dónde abrir el link
-                // (navegador predeterminado / pestaña existente / nueva).
-                // La navegación interna normal no pasa por aquí.
-                .on_new_window(move |url, features| {
-                    popup_response(&app_for_link, &win_for_link, profile, url, features)
-                }),
-            LogicalPosition::new(0.0, CONTROL_BAR_HEIGHT + HEADER_HEIGHT),
-            LogicalSize::new(100.0, 100.0),
-        );
-        if result.is_ok() {
-            // Oculta hasta que relayout la ponga en su celda (v0.6.7):
-            // si no, nace visible en (0,186) tapando barra/celdas.
-            if let Some(wv) = app.get_webview(&tab.label) {
-                let _ = wv.hide();
-            }
-            // Webview nuevo: su rect real es 100x100, no el cacheado.
-            invalidate_layout_cache(Some(&tab.label));
-            opened += 1;
-            if let Some(wv) = app.get_webview(&tab.label) {
-                if (tab.zoom - 1.0).abs() > f64::EPSILON {
-                    let _ = wv.set_zoom(tab.zoom);
-                }
-                if tab.muted {
-                    let _ = wv.eval(MUTE_JS);
-                }
+        // Principal + tabs internas (v0.6.19), todas con el MISMO
+        // perfil del contenedor: misma sesión en cada tab.
+        for (id, label, url) in tab.all_inners() {
+            if spawn_one_webview(
+                app, &window, window_label, &label, &url, profile, tab.zoom, tab.muted,
+                tab.suspended,
+            ) && id == 0
+            {
+                opened += 1;
             }
         }
     }
@@ -1477,7 +1585,11 @@ async fn open_group_with_tabs(
                 }
             }
         }
-        let moved_labels: Vec<String> = moved.iter().map(|t| t.label.clone()).collect();
+        // Cerrar también las tabs internas viejas (v0.6.19).
+        let moved_labels: Vec<String> = moved
+            .iter()
+            .flat_map(|t| t.all_inners().into_iter().map(|(_, l, _)| l))
+            .collect();
         let mut win = WindowState::new(&label, index);
         let mut jobs = Vec::new();
         for (i, old) in moved.into_iter().enumerate() {
@@ -1499,6 +1611,9 @@ async fn open_group_with_tabs(
                 color: old.color,
                 muted: old.muted,
                 suspended: old.suspended,
+                inner_tabs: old.inner_tabs,
+                inner_active: old.inner_active,
+                inner_next: old.inner_next,
             };
             win.tabs.push(tab.clone());
             jobs.push(tab);
@@ -1603,24 +1718,142 @@ async fn close_tab(
     window_label: String,
     label: String,
 ) -> Result<(), String> {
-    with_window(&state, &window_label, |win| {
+    let inner_labels = with_window(&state, &window_label, |win| {
+        let labels: Vec<String> = win
+            .tabs
+            .iter()
+            .filter(|t| t.label == label)
+            .flat_map(|t| t.all_inners().into_iter().map(|(_, l, _)| l))
+            .collect();
         win.tabs.retain(|t| t.label != label);
         normalize_positions(&mut win.tabs);
         win.search_preview_labels.retain(|l| l != &label);
         if win.focused_label.as_deref() == Some(label.as_str()) {
             win.focused_label = None;
         }
+        labels
     })?;
-    let label2 = label.clone();
     on_main(&app, move |app| {
-        invalidate_layout_cache(Some(&label2));
-        if let Some(webview) = app.get_webview(&label2) {
-            webview
-                .close()
-                .map_err(|e| format!("No se pudo cerrar la pestaña: {e}"))?;
+        for l in &inner_labels {
+            invalidate_layout_cache(Some(l));
+            if let Some(webview) = app.get_webview(l) {
+                let _ = webview.close();
+            }
         }
+    })?;
+    schedule_relayout(&app, &window_label);
+    persist(&app);
+    Ok(())
+}
+
+/// Abrir tab interna en un contenedor (v0.6.19): webview nuevo con
+/// el MISMO perfil del contenedor (misma sesión/cookies), queda
+/// activa. Máximo 10 tabs por contenedor (principal + 9).
+#[tauri::command]
+async fn open_inner_tab(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+    url: Option<String>,
+) -> Result<u64, String> {
+    let (tab, index, id, url_text) = with_window(&state, &window_label, |win| {
+        let tab = win
+            .tabs
+            .iter_mut()
+            .find(|t| t.label == label)
+            .ok_or_else(|| "Ese contenedor ya no existe.".to_string())?;
+        if tab.inner_tabs.len() >= 9 {
+            return Err("Máximo 10 tabs por contenedor.".to_string());
+        }
+        let url_text = match url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            Some(u) => normalize_url(u)?.to_string(),
+            None => tab.url.clone(),
+        };
+        let id = tab.inner_next.max(1);
+        tab.inner_next = id + 1;
+        tab.inner_tabs.push(InnerTabInfo {
+            id,
+            url: url_text.clone(),
+        });
+        tab.inner_active = id;
+        Ok::<_, String>((tab.clone(), win.index, id, url_text))
+    })??;
+    let inner_label = tab.inner_label(id);
+    let (p_index, p_slot) = tab.effective_profile(index);
+    let profile = profile_id(p_index, p_slot);
+    let win_label = window_label.clone();
+    on_main(&app, move |app| {
+        if let Some(window) = app.get_window(&win_label) {
+            spawn_one_webview(
+                &app, &window, &win_label, &inner_label, &url_text, profile, tab.zoom,
+                tab.muted, tab.suspended,
+            );
+        }
+        relayout(&app, &win_label);
+    })?;
+    persist(&app);
+    Ok(id)
+}
+
+/// Cambiar la tab interna activa de un contenedor (v0.6.19).
+#[tauri::command]
+async fn select_inner_tab(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+    id: u64,
+) -> Result<(), String> {
+    with_window(&state, &window_label, |win| {
+        let tab = win
+            .tabs
+            .iter_mut()
+            .find(|t| t.label == label)
+            .ok_or_else(|| "Ese contenedor ya no existe.".to_string())?;
+        if id != 0 && !tab.inner_tabs.iter().any(|t| t.id == id) {
+            return Err("Esa tab ya no existe.".to_string());
+        }
+        tab.inner_active = id;
         Ok::<(), String>(())
     })??;
+    schedule_relayout(&app, &window_label);
+    persist(&app);
+    Ok(())
+}
+
+/// Cerrar una tab interna extra (v0.6.19); la principal no se cierra
+/// por aquí (eso es cerrar el contenedor). La sesión no se borra.
+#[tauri::command]
+async fn close_inner_tab(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+    id: u64,
+) -> Result<(), String> {
+    if id == 0 {
+        return Err("La tab principal se cierra con el contenedor.".to_string());
+    }
+    let inner_label = with_window(&state, &window_label, |win| {
+        let tab = win
+            .tabs
+            .iter_mut()
+            .find(|t| t.label == label)
+            .ok_or_else(|| "Ese contenedor ya no existe.".to_string())?;
+        let inner_label = tab.inner_label(id);
+        tab.inner_tabs.retain(|t| t.id != id);
+        if tab.inner_active == id {
+            tab.inner_active = 0;
+        }
+        Ok::<_, String>(inner_label)
+    })??;
+    on_main(&app, move |app| {
+        invalidate_layout_cache(Some(&inner_label));
+        if let Some(wv) = app.get_webview(&inner_label) {
+            let _ = wv.close();
+        }
+    })?;
     schedule_relayout(&app, &window_label);
     persist(&app);
     Ok(())
@@ -1659,13 +1892,24 @@ async fn set_tab_zoom(
     zoom: f64,
 ) -> Result<f64, String> {
     let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-    let label2 = label.clone();
+    // Zoom a todas las tabs internas del contenedor (v0.6.19).
+    let labels: Vec<String> = with_window(&state, &window_label, |win| {
+        win.tabs
+            .iter()
+            .filter(|t| t.label == label)
+            .flat_map(|t| t.all_inners().into_iter().map(|(_, l, _)| l))
+            .collect()
+    })?;
+    if labels.is_empty() {
+        return Err("Esa pestaña ya no existe.".to_string());
+    }
     on_main(&app, move |app| {
-        app.get_webview(&label2)
-            .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
-            .set_zoom(zoom)
-            .map_err(|e| format!("No se pudo ajustar el zoom: {e}"))
-    })??;
+        for l in &labels {
+            if let Some(wv) = app.get_webview(l) {
+                let _ = wv.set_zoom(zoom);
+            }
+        }
+    })?;
     let _ = with_window(&state, &window_label, |win| {
         if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
             tab.zoom = zoom;
@@ -1690,9 +1934,11 @@ async fn close_all(
         invalidate_layout_cache(None);
         let mut closed = 0;
         for tab in &tabs {
-            if let Some(webview) = app.get_webview(&tab.label) {
-                if webview.close().is_ok() {
-                    closed += 1;
+            for (_, l, _) in tab.all_inners() {
+                if let Some(webview) = app.get_webview(&l) {
+                    if webview.close().is_ok() && l == tab.label {
+                        closed += 1;
+                    }
                 }
             }
         }
@@ -1783,14 +2029,23 @@ async fn get_layout(
             if !sync_urls {
                 break;
             }
-            if let Some(wv) = app.get_webview(&tab.label) {
-                if let Ok(current) = wv.url() {
-                    let current = current.to_string();
-                    if current != tab.url
-                        && (current.starts_with("http://") || current.starts_with("https://"))
-                    {
-                        tab.url = current;
-                        changed = true;
+            for (id, l, _) in tab.all_inners() {
+                if let Some(wv) = app.get_webview(&l) {
+                    if let Ok(current) = wv.url() {
+                        let current = current.to_string();
+                        if current.starts_with("http://") || current.starts_with("https://") {
+                            if id == 0 && current != tab.url {
+                                tab.url = current;
+                                changed = true;
+                            } else if let Some(inner) =
+                                tab.inner_tabs.iter_mut().find(|t| t.id == id)
+                            {
+                                if inner.url != current {
+                                    inner.url = current;
+                                    changed = true;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1889,8 +2144,19 @@ async fn navigate_tab(
             .map_err(|e| format!("No se pudo navegar la pestaña: {e}"))
     })??;
     let _ = with_window(&state, &window_label, |win| {
-        if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
-            tab.url = url_text.clone();
+        for tab in win.tabs.iter_mut() {
+            if tab.label == label {
+                tab.url = url_text.clone();
+            } else {
+                let prefix = format!("{}-i", tab.label);
+                if let Some(inner) = tab
+                    .inner_tabs
+                    .iter_mut()
+                    .find(|t| format!("{prefix}{}", t.id) == label)
+                {
+                    inner.url = url_text.clone();
+                }
+            }
         }
     });
     persist(&app);
@@ -1993,7 +2259,10 @@ async fn set_tabs_visible(
     visible: bool,
 ) -> Result<(), String> {
     let labels: Vec<String> = with_window(&state, &window_label, |win| {
-        win.tabs.iter().map(|t| t.label.clone()).collect()
+        win.tabs
+            .iter()
+            .flat_map(|t| t.all_inners().into_iter().map(|(_, l, _)| l))
+            .collect()
     })?;
     if !visible {
         on_main(&app, move |app| {
@@ -2562,7 +2831,7 @@ fn drip_one(app: &AppHandle, tab: &TabInfo, js: &str, check_js: &str) -> String 
         return format!("Pestaña {}: skip:suspendida", tab.slot);
     }
     let (tx, rx) = std::sync::mpsc::channel::<String>();
-    let label = tab.label.clone();
+    let label = tab.active_label(); // broadcast a la tab activa (v0.6.19)
     let js = js.to_string();
     let injected = on_main(app, move |app| {
         let Some(wv) = app.get_webview(&label) else {
@@ -2697,7 +2966,7 @@ async fn check_tabs_status(
                 out.push(st);
                 continue;
             }
-            let Some(wv) = app.get_webview(&tab.label) else {
+            let Some(wv) = app.get_webview(&tab.active_label()) else {
                 st.detail = "no existe".into();
                 out.push(st);
                 continue;
@@ -2801,7 +3070,7 @@ async fn reload_all(
             if tab.suspended {
                 continue;
             }
-            if let Some(wv) = app.get_webview(&tab.label) {
+            if let Some(wv) = app.get_webview(&tab.active_label()) {
                 if wv.reload().is_ok() {
                     n += 1;
                 }
@@ -2824,7 +3093,7 @@ async fn open_url_all(
     let n = on_main(&app, move |app| {
         let mut n = 0;
         for tab in &tabs {
-            if let Some(wv) = app.get_webview(&tab.label) {
+            if let Some(wv) = app.get_webview(&tab.active_label()) {
                 if wv.navigate(url2.clone()).is_ok() {
                     n += 1;
                 }
@@ -2834,7 +3103,14 @@ async fn open_url_all(
     })?;
     let _ = with_window(&state, &window_label, |win| {
         for tab in win.tabs.iter_mut() {
-            tab.url = url.to_string();
+            // URL nueva en la tab activa de cada contenedor (v0.6.19).
+            if tab.inner_active == 0 {
+                tab.url = url.to_string();
+            } else if let Some(inner) =
+                tab.inner_tabs.iter_mut().find(|t| t.id == tab.inner_active)
+            {
+                inner.url = url.to_string();
+            }
             tab.suspended = false;
         }
     });
@@ -2872,9 +3148,11 @@ async fn close_duplicates(
     if count > 0 {
         on_main(&app, move |app| {
             for tab in &removed {
-                invalidate_layout_cache(Some(&tab.label));
-                if let Some(wv) = app.get_webview(&tab.label) {
-                    let _ = wv.close();
+                for (_, l, _) in tab.all_inners() {
+                    invalidate_layout_cache(Some(&l));
+                    if let Some(wv) = app.get_webview(&l) {
+                        let _ = wv.close();
+                    }
                 }
             }
         })?;
@@ -2911,6 +3189,9 @@ async fn duplicate_tab(
                     color: src.color,
                     muted: src.muted,
                     suspended: false,
+                    inner_tabs: Vec::new(),
+                    inner_active: 0,
+                    inner_next: 1,
                 };
                 win.tabs.push(tab.clone());
                 normalize_positions(&mut win.tabs);
@@ -2959,24 +3240,30 @@ async fn suspend_tab(
     label: String,
     suspend: bool,
 ) -> Result<(), String> {
-    let url = with_window(&state, &window_label, |win| {
-        let mut url = String::new();
+    // Suspender/reanudar todas las tabs internas, cada una vuelve
+    // a su propia URL (v0.6.19).
+    let pairs: Vec<(String, String)> = with_window(&state, &window_label, |win| {
+        let mut pairs = Vec::new();
         if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
             tab.suspended = suspend;
-            url = tab.url.clone();
+            pairs = tab
+                .all_inners()
+                .into_iter()
+                .map(|(_, l, u)| (l, u))
+                .collect();
         }
-        url
+        pairs
     })?;
-    let label2 = label.clone();
     on_main(&app, move |app| {
-        if let Some(wv) = app.get_webview(&label2) {
-            let target = if suspend {
-                tauri::Url::parse("about:blank").map_err(|e| e.to_string())?
-            } else {
-                normalize_url(&url)?
-            };
-            wv.navigate(target)
-                .map_err(|e| format!("No se pudo suspender/reanudar: {e}"))?;
+        for (l, url) in &pairs {
+            if let Some(wv) = app.get_webview(l) {
+                let target = if suspend {
+                    tauri::Url::parse("about:blank").map_err(|e| e.to_string())?
+                } else {
+                    normalize_url(url)?
+                };
+                let _ = wv.navigate(target);
+            }
         }
         Ok::<(), String>(())
     })??;
@@ -3028,15 +3315,20 @@ async fn set_tab_muted(
     label: String,
     muted: bool,
 ) -> Result<(), String> {
-    with_window(&state, &window_label, |win| {
+    // Silencio a todas las tabs internas (v0.6.19).
+    let labels: Vec<String> = with_window(&state, &window_label, |win| {
+        let mut labels = Vec::new();
         if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
             tab.muted = muted;
+            labels = tab.all_inners().into_iter().map(|(_, l, _)| l).collect();
         }
+        labels
     })?;
-    let label2 = label.clone();
     on_main(&app, move |app| {
-        if let Some(wv) = app.get_webview(&label2) {
-            let _ = wv.eval(if muted { MUTE_JS } else { UNMUTE_JS });
+        for l in &labels {
+            if let Some(wv) = app.get_webview(l) {
+                let _ = wv.eval(if muted { MUTE_JS } else { UNMUTE_JS });
+            }
         }
     })?;
     persist(&app);
@@ -4311,6 +4603,9 @@ pub fn run() {
             open_group_with_tabs,
             scroll_tab,
             close_tab,
+            open_inner_tab,
+            select_inner_tab,
+            close_inner_tab,
             refresh_tab,
             clear_tab_data,
             set_tab_zoom,
@@ -4455,6 +4750,28 @@ mod tests {
         assert!(content_height(20, None, 1000.0, 800.0, "9:16") > 800.0);
         let rects = cell_rects(4, Some(1), 1000.0, 800.0, "libre");
         assert_eq!(rects[1], (0.0, 0.0, 720.0, 800.0));
+    }
+
+    #[test]
+    fn inner_tabs_labels_active_and_sanitize() {
+        let mut tab = TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into());
+        tab.inner_tabs = vec![
+            InnerTabInfo { id: 2, url: "https://example.com/".into() },
+            InnerTabInfo { id: 2, url: "https://dup.example/".into() },
+            InnerTabInfo { id: 3, url: "javascript:alert(1)".into() },
+        ];
+        tab.inner_active = 2;
+        tab.inner_next = 1;
+        assert_eq!(tab.active_label(), "tab-1-i2");
+        assert_eq!(tab.all_inners().len(), 4);
+        let mut state = AppState::default();
+        state.windows[0].tabs.push(tab);
+        let clean = sanitize_state(state);
+        let tab = &clean.windows[0].tabs[0];
+        assert_eq!(tab.inner_tabs.len(), 1);
+        assert_eq!(tab.inner_active, 2);
+        assert_eq!(tab.inner_next, 3);
+        assert_eq!(tab.active_label(), "tab-1-i2");
     }
 
     #[test]

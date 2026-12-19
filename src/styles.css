@@ -470,3 +470,28 @@ body.panel-floater { overflow:hidden; background:#191830; }
 body.panel-floater .control-bar { display:flex !important; height:100vh; margin:0; border-radius:0; align-content:center; }
 body.panel-floater .grid-area, body.panel-floater .link-dialog { display:none !important; }
 body.panel-floater #open-floater { display:none; }
+
+/* v0.6.19: mismo layout en TODOS los contenedores (el de la captura de
+   Damian), sin círculo de iniciales/pfp: fila 1 número+nombre+zoom+enfocar,
+   fila 2 navegación+URL+sesión. Filas fijas, sin wrap ni encogimiento
+   desigual; solo el título y la URL absorben el ancho sobrante. */
+.tab-header { justify-content: flex-start; }
+.tab-row { flex: 0 0 auto; flex-wrap: nowrap; width: 100%; }
+.tab-row .tab-title { flex: 1 1 auto; min-width: 0; margin-right: 0; }
+.tab-row .drag-handle, .tab-row input.tab-pos, .tab-row .tab-zoom,
+.tab-row button.tab-btn { flex: 0 0 auto; }
+.tab-nav-row input.tab-url { flex: 1 1 auto; min-width: 0; }
+
+/* v0.6.19: tabs internas por contenedor (misma sesión) */
+.tab-inner-row { gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.tab-inner-row::-webkit-scrollbar { display: none; }
+.inner-chip { display: inline-flex; align-items: center; flex: 0 0 auto;
+  border: 1px solid #3a3760; border-radius: 999px; background: #191830; overflow: hidden; }
+.inner-chip.active { border-color: #a259ff; background: #a259ff; }
+button.inner-chip-pick, button.inner-chip-close, button.inner-chip-add {
+  padding: 1px 7px; font-size: 11px; font-weight: 800; border: 0;
+  background: transparent; color: #d9d4ff; cursor: pointer; flex: 0 0 auto; }
+.inner-chip.active button.inner-chip-pick, .inner-chip.active button.inner-chip-close { color: #fff; }
+button.inner-chip-close { padding: 1px 5px 1px 0; opacity: .75; }
+button.inner-chip-add { border: 1px dashed #a259ff; border-radius: 999px; color: #c9a4ff; }
+.tab-header.compact .tab-inner-row { display: none; }

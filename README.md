@@ -12,6 +12,7 @@ cookies**, como si cada una fuera un navegador distinto.
 - Máximo **50 pestañas** a la vez.
 - **Buscar** sube temporalmente las coincidencias al frente (la primera al primer recuadro); al borrar la búsqueda cada pestaña vuelve a su lugar original.
 - **Categorías separadas (v0.6.18)**: barra Ventana | Mensaje | Grupos; cada contenedor trae su toolbar (identidad/vista + navegación/URL/sesión) con número angosto; **Flotador** abre las opciones en ventana siempre arriba; ↗ abre la ventana separada de cada grupo. El scroll encaja por fila para que ninguna toolbar quede cortada arriba.
+- **Layout parejo (v0.6.19)**: todos los contenedores con el mismo encabezado de dos filas (número+nombre+zoom+enfocar / navegación+URL+sesión), sin círculo de iniciales/pfp en el contenedor (el nombre ya va en el título; la pfp sigue en Lista). **Tabs por contenedor**: fila de chips (1, 2, … + tab) — cada tab es un webview con el mismo perfil del contenedor, o sea **misma sesión/cookies**; solo la activa se ve, broadcast/navegación/URL van a la activa, zoom/silencio/suspender aplican a todas; máximo 10 por contenedor y se restauran al abrir.
 - **Reorganizar**: arrastra el encabezado (⠿) o la fila en Lista, o escribe otro número en el cuadro de número de la pestaña y Enter. El número es el lugar (1..n); la sesión/perfil de cada pestaña no cambia al moverla.
 
 Sirve para probar una app con varias sesiones al mismo tiempo desde un solo
