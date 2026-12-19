@@ -2436,7 +2436,9 @@ fn start_broadcast(
     }
     let tabs: Result<Vec<TabInfo>, String> = {
         let state = app.state::<Mutex<AppState>>();
-        match state.lock() {
+        // Fix v0.6.17 (E0597): guard ligado a variable, no temporal.
+        let locked = state.lock();
+        match &locked {
             Ok(guard) => guard
                 .windows
                 .iter()
@@ -2862,7 +2864,8 @@ async fn close_duplicates(
         }
         win.tabs = keep;
         normalize_positions(&mut win.tabs);
-        win.search_preview_labels.retain(|l| win.tabs.iter().any(|t| &t.label == l));
+        win.search_preview_labels
+            .retain(|l| win.tabs.iter().any(|t| &t.label == l));
         removed
     })?;
     let count = removed.len() as u32;
@@ -3648,9 +3651,13 @@ fn ensure_control_token(app: &AppHandle) -> Result<String, String> {
 }
 
 fn control_api_info(app: &AppHandle) -> ControlApiInfo {
+    // Fix v0.6.17 (E0597): ligar el resultado de `state.lock()` a una
+    // variable; como temporal en el match final del bloque, el guard
+    // prestaba de `state` más allá de su vida (patrón del fix v0.6.13).
     let (enabled, write_enabled) = {
         let state = app.state::<Mutex<AppState>>();
-        match state.lock() {
+        let locked = state.lock();
+        match &locked {
             Ok(guard) => (guard.control_api_enabled, guard.control_api_write_enabled),
             Err(_) => (false, false),
         }
@@ -3947,7 +3954,9 @@ fn handle_control_request(app: &AppHandle, token: &str, stream: &mut std::net::T
     }
     if method == "GET" && path == "/v1/groups" {
         let state = app.state::<Mutex<AppState>>();
-        return match state.lock() {
+        // Fix v0.6.17 (E0597): guard ligado a variable, no temporal.
+        let locked = state.lock();
+        return match &locked {
             Ok(guard) => api_respond(
                 stream,
                 200,
@@ -4356,7 +4365,12 @@ mod tests {
             tabs.iter()
                 .map(|t| (t.label.as_str(), t.slot, t.position))
                 .collect::<Vec<_>>(),
-            vec![("tab-4", 4, 1), ("tab-1", 1, 2), ("tab-2", 2, 3), ("tab-3", 3, 4)]
+            vec![
+                ("tab-4", 4, 1),
+                ("tab-1", 1, 2),
+                ("tab-2", 2, 3),
+                ("tab-3", 3, 4)
+            ]
         );
         // Número fuera de rango se recorta al final.
         assert_eq!(move_tab_in_vec(&mut tabs, "tab-4", 99), Some(4));
