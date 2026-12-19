@@ -441,8 +441,13 @@ document.getElementById('scroll-down')?.addEventListener('click', () =>
   applyScroll(scrollY + gridAreaEl.clientHeight * 0.8),
 );
 gridAreaEl.addEventListener('wheel', (event) => {
-  if (maxScroll > 0) applyScroll(scrollY + event.deltaY);
-}, { passive: true });
+  if (maxScroll <= 0) return;
+  // v0.6.7: normalizar deltaMode (líneas/páginas de trackpad/mouse) y
+  // evitar que el gesto también mueva la página de abajo.
+  event.preventDefault();
+  const unit = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? gridAreaEl.clientHeight : 1;
+  applyScroll(scrollY + event.deltaY * unit);
+}, { passive: false });
 let dragStartY: number | null = null;
 let dragStartScroll = 0;
 thumbEl.addEventListener('pointerdown', (event) => {
@@ -559,27 +564,15 @@ async function checkForUpdates(): Promise<void> {
     const { check } = await import('@tauri-apps/plugin-updater');
     const update = await check();
     if (!update) return;
-    const ok = window.confirm(
-      `Hay una versión nueva de Muse Hub (${update.version}). ¿Actualizar ahora? La app se reinicia.`,
-    );
-    if (!ok) {
-      showMessage(`Actualización ${update.version} disponible para cuando quieras.`, false);
-      return;
-    }
-    showMessage('Descargando actualización…', false);
-    await update.downloadAndInstall();
-    const { relaunch } = await import('@tauri-apps/plugin-process');
-    await relaunch();
+    // v0.6.7: sin window.confirm (no abre en WKWebView/Tauri).
+    showMessage(`Actualización ${update.version} disponible; descárgala de GitHub Releases.`, false);
   } catch {
     // Sin red, sin release o placeholder sin reemplazar: no molestar.
   }
 }
 void checkForUpdates();
 
-
-/** Selector de links externos (v0.6.1): un popup/window.open en una
- * pestaña llega como evento "external-link"; se ocultan los webviews
- * nativos para que el diálogo se vea y Damian elige dónde abrirlo. */
+/** Selector de links externos (v0.6.1). */
 const linkDialog = document.getElementById('link-dialog') as HTMLElement;
 const linkUrlEl = document.getElementById('link-dialog-url') as HTMLElement;
 const linkTabSelect = document.getElementById('link-tab-select') as HTMLSelectElement;
@@ -640,11 +633,7 @@ document.getElementById('link-cancel')?.addEventListener('click', () => {
   void closeLinkDialog();
 });
 
-/** v0.6.6: Enviar a todas/seleccionadas, plantillas, estado, buscar,
- * lista compacta, grupos guardados, programados, historial,
- * exportar/importar, atajos y Restaurar cuadrícula (botón + Esc). */
-const GOOGLE_QUESTION =
-  '¿Estás logueado en tu cuenta de Google en tu navegador Muse? Revisa y dime solo sí/no y qué correo. No cambies nada.';
+/** v0.6.7: Enviar a todas/seleccionadas y herramientas. */
 const broadcastTextEl = document.getElementById('broadcast-text') as HTMLInputElement;
 const broadcastAllEl = document.getElementById('broadcast-all') as HTMLButtonElement;
 const searchTabEl = document.getElementById('search-tab') as HTMLInputElement;
@@ -688,16 +677,13 @@ async function sendBroadcast(labels: string[] | null): Promise<void> {
   await refreshLayout(true, true);
   const tabs = layout?.tabs ?? [];
   const targets = labels ? tabs.filter((t) => labels.includes(t.label)) : tabs;
-  const museCount = targets.filter(isMuseTab).length;
   if (targets.length === 0) {
     showMessage('No hay pestañas para enviar.', true);
     return;
   }
-  const ok = window.confirm(
-    `¿Enviar este mensaje a ${targets.length} pestaña(s)?\n` +
-    `Solo se envía en muse.ai (${museCount} según la URL actual); las demás se saltan.\n\n${text}`,
-  );
-  if (!ok) return;
+  // v0.6.7: SIN window.confirm. En WKWebView/Tauri el confirm nativo
+  // puede no abrir y devolver false en silencio: Damian daba clic en
+  // Enviar a todas y no pasaba nada. El clic ya es la confirmación.
   sending = true;
   broadcastAllEl.disabled = true;
   showMessage(`Enviando a ${targets.length} pestaña(s)…`, false);
@@ -708,7 +694,8 @@ async function sendBroadcast(labels: string[] | null): Promise<void> {
       labels,
     });
     const summary = `Broadcast: ${result.sent}/${result.total} recibieron, ${result.skipped} saltadas.`;
-    showMessage(summary, result.sent === 0);
+    const fails = result.details.filter((d) => !d.includes(': ok:'));
+    showMessage(fails.length ? `${summary} ${fails.slice(0, 3).join(' | ')}` : summary, result.sent === 0);
     const history = loadJson<HistoryItem[]>('musehub-history', []);
     history.unshift({ text, at: Date.now(), result: `${summary} ${result.details.join(' | ')}` });
     saveJson('musehub-history', history.slice(0, 50));
@@ -725,10 +712,6 @@ async function sendBroadcast(labels: string[] | null): Promise<void> {
 broadcastAllEl.addEventListener('click', () => void sendBroadcast(null));
 broadcastTextEl.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') void sendBroadcast(null);
-});
-document.getElementById('broadcast-google')?.addEventListener('click', () => {
-  broadcastTextEl.value = GOOGLE_QUESTION;
-  void sendBroadcast(null);
 });
 
 /** Salir del modo enfocado: botón grande + Esc. */
@@ -847,7 +830,7 @@ function renderTagFilter(): void {
 function renderTemplates(): void {
   const select = document.getElementById('template-select') as HTMLSelectElement;
   const templates = loadJson<string[]>('musehub-templates', []);
-  select.replaceChildren(new Option('¿Google? (predefinida)', GOOGLE_QUESTION));
+  select.replaceChildren(new Option('Elige plantilla…', ''));
   templates.forEach((t, i) => select.appendChild(new Option(t.slice(0, 60), String(i))));
 }
 function renderToolsLists(): void {
@@ -944,7 +927,7 @@ document.getElementById('tools-send-selected')?.addEventListener('click', async 
 document.getElementById('template-use')?.addEventListener('click', () => {
   const select = document.getElementById('template-select') as HTMLSelectElement;
   const templates = loadJson<string[]>('musehub-templates', []);
-  broadcastTextEl.value = select.value === GOOGLE_QUESTION ? GOOGLE_QUESTION : (templates[Number(select.value)] ?? '');
+  broadcastTextEl.value = templates[Number(select.value)] ?? '';
   void closeTools().then(() => broadcastTextEl.focus());
 });
 document.getElementById('template-save')?.addEventListener('click', () => {
@@ -958,7 +941,6 @@ document.getElementById('template-save')?.addEventListener('click', () => {
 });
 document.getElementById('template-delete')?.addEventListener('click', () => {
   const select = document.getElementById('template-select') as HTMLSelectElement;
-  if (select.value === GOOGLE_QUESTION) { showMessage('La predefinida no se borra.', true); return; }
   const templates = loadJson<string[]>('musehub-templates', []);
   templates.splice(Number(select.value), 1);
   saveJson('musehub-templates', templates);
@@ -1104,7 +1086,7 @@ document.getElementById('saved-group-save')?.addEventListener('click', async () 
   showMessage(`Grupo "${name}" guardado.`, false);
 });
 
-/** Atajos: Cmd/Ctrl+B mensaje, K buscar, L lista, G google, Esc salir. */
+/** Atajos: Cmd/Ctrl+B mensaje, K buscar, L lista, Esc salir. */
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (!toolsDialog.hidden) { void closeTools(); return; }
@@ -1117,5 +1099,4 @@ window.addEventListener('keydown', (event) => {
   if (key === 'b') { event.preventDefault(); broadcastTextEl.focus(); }
   if (key === 'k') { event.preventDefault(); searchTabEl.focus(); }
   if (key === 'l') { event.preventDefault(); void toggleList(); }
-  if (key === 'g') { event.preventDefault(); broadcastTextEl.value = GOOGLE_QUESTION; void sendBroadcast(null); }
 });

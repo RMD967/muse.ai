@@ -1,4 +1,4 @@
-//! Muse Hub v0.6.6: cuadrícula de pestañas por ventana, cada pestaña
+//! Muse Hub v0.6.7: cuadrícula de pestañas por ventana, cada pestaña
 //! con cookies propias; grupos = ventanas nuevas independientes;
 //! estado persistido en disco para restaurar al reabrir la app.
 //!
@@ -303,24 +303,34 @@ fn content_height(n: usize, focused: Option<usize>, width: f64, area_height: f64
 /// principal y se juntan ráfagas por ventana.
 fn schedule_relayout(app: &AppHandle, window_label: &str) {
     use std::sync::OnceLock;
-    static PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    let pending = PENDING.get_or_init(|| Mutex::new(HashSet::new()));
+    // label -> dirty: si llega otro scroll/resize mientras uno está en
+    // cola, se marca sucio y se corre OTRA vez al final (v0.6.7). Antes
+    // el coalescido podía perder la última posición y las webviews
+    // quedaban tapando la barra o desalineadas tras soltar el scroll.
+    static PENDING: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let pending = PENDING.get_or_init(|| Mutex::new(HashMap::new()));
     {
         let Ok(mut guard) = pending.lock() else { return };
-        if !guard.insert(window_label.to_string()) {
-            return; // ya hay uno en cola: coalescer
+        if let Some(dirty) = guard.get_mut(window_label) {
+            *dirty = true;
+            return;
         }
+        guard.insert(window_label.to_string(), false);
     }
     let handle = app.clone();
     let label = window_label.to_string();
-    std::thread::spawn(move || {
+    std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(16));
-        if let Ok(mut guard) = pending.lock() {
-            guard.remove(&label);
-        }
         let h = handle.clone();
         let l = label.clone();
         let _ = handle.run_on_main_thread(move || relayout(&h, &l));
+        // Dar tiempo a que el relayout corra antes de revisar dirty.
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        let Ok(mut guard) = pending.lock() else { return };
+        match guard.get(&label) {
+            Some(true) => { guard.insert(label.clone(), false); }
+            _ => { guard.remove(&label); return; }
+        }
     });
 }
 
@@ -418,9 +428,10 @@ fn relayout(app: &AppHandle, window_label: &str) {
         // arriba; si la celda aún no entra por abajo, se oculta (antes
         // el clamp lo pegaba al borde inferior y tapaba otras celdas).
         let header_top = if cell_top < 0.0 { 0.0 } else { cell_top + GAP / 2.0 };
-        let y = CONTROL_BAR_HEIGHT + header_top + HEADER_HEIGHT;
+        // v0.6.7: clamp duro, la webview JAMÁS entra a la barra (150px).
+        let y = (CONTROL_BAR_HEIGHT + header_top + HEADER_HEIGHT).max(CONTROL_BAR_HEIGHT + HEADER_HEIGHT);
         let bottom = (CONTROL_BAR_HEIGHT + cell_bottom - GAP / 2.0)
-            .min(CONTROL_BAR_HEIGHT + area_height);
+            .min(height);
         let x = (cx + GAP / 2.0).max(0.0);
         let right = (cx + cw - GAP / 2.0 - CELL_SCROLL_W).min(width);
         let w = right - x;
@@ -592,6 +603,9 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
             LogicalSize::new(100.0, 100.0),
         );
         if result.is_ok() {
+            // Oculta hasta que relayout la ponga en su celda (v0.6.7):
+            // si no, nace visible en (0,186) tapando barra/celdas.
+            if let Some(wv) = app.get_webview(&tab.label) { let _ = wv.hide(); }
             // Webview nuevo: su rect real es 100x100, no el cacheado.
             invalidate_layout_cache(Some(&tab.label));
             opened += 1;
@@ -1048,14 +1062,21 @@ async fn set_tabs_visible(app: AppHandle, state: State<'_, Mutex<AppState>>, win
     let labels: Vec<String> = with_window(&state, &window_label, |win| {
         win.tabs.iter().map(|t| t.label.clone()).collect()
     })?;
-    on_main(&app, move |app| {
-        invalidate_layout_cache(None);
-        for label in &labels {
-            if let Some(wv) = app.get_webview(label) {
-                if visible { let _ = wv.show(); } else { let _ = wv.hide(); }
+    if !visible {
+        on_main(&app, move |app| {
+            invalidate_layout_cache(None);
+            for label in &labels {
+                if let Some(wv) = app.get_webview(label) {
+                    let _ = wv.hide();
+                }
             }
-        }
-    })?;
+        })?;
+    } else {
+        // v0.6.7: NO show() a todas (las fuera de pantalla reaparecían
+        // en su rect viejo tapando la barra). relayout muestra solo
+        // las visibles, ya recortadas debajo de la barra.
+        invalidate_layout_cache(None);
+    }
     if visible {
         schedule_relayout(&app, &window_label);
     }
@@ -1097,78 +1118,120 @@ struct BroadcastResult {
     details: Vec<String>,
 }
 
-/// JS de broadcast (v0.6.6): solo muse.ai, busca el composer visible,
-/// no sobrescribe texto existente, no duplica el mismo broadcast id,
-/// llena con eventos input (React) y envía con botón send o Enter.
+/// JS de broadcast (v0.6.7): solo muse.ai. Busca el composer real
+/// (textarea/contenteditable/role=textbox con placeholder Message),
+/// inserta con execCommand+eventos, clic al botón send cercano o
+/// Enter, y VERIFICA que el composer se limpió. El estado queda en
+/// window.__museHubBroadcast para que Rust lo confirme en una segunda
+/// pasada (eval_with_callback no espera promesas).
 fn broadcast_js(message: &str, broadcast_id: &str) -> String {
     let msg = serde_json::to_string(message).unwrap_or_else(|_| "\"\"".into());
     let id = serde_json::to_string(broadcast_id).unwrap_or_else(|_| "\"\"".into());
     format!(r#"
 (() => {{
+  const ID = {id};
+  const setState = (state, detail) => {{ window.__museHubBroadcast = {{ id: ID, state, detail: detail || '' }}; return state + (detail ? ':' + detail : ''); }};
   try {{
-    if (!(location.hostname === 'muse.ai' || location.hostname.endsWith('.muse.ai'))) return 'skip:no-muse';
-    if (window.__museHubBroadcastId === {id}) return 'skip:duplicado';
+    if (!(location.hostname === 'muse.ai' || location.hostname.endsWith('.muse.ai'))) return setState('skip', 'no-muse');
+    if (window.__museHubBroadcast && window.__museHubBroadcast.id === ID) return setState('skip', 'duplicado');
     const text = {msg};
     const visible = el => {{
+      if (!el) return false;
       const r = el.getBoundingClientRect();
       const st = getComputedStyle(el);
-      return r.width > 80 && r.height > 18 && st.display !== 'none' && st.visibility !== 'hidden';
+      return r.width > 60 && r.height > 16 && st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
     }};
-    const candidates = [...document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')]
-      .filter(visible)
+    const hintOf = el => [el.getAttribute('placeholder'), el.getAttribute('aria-label'),
+      el.getAttribute('aria-placeholder'), el.getAttribute('data-placeholder'),
+      el.getAttribute('data-testid')].filter(Boolean).join(' ').toLowerCase();
+    const candidates = [...document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""], [role="textbox"]')]
+      .filter(el => visible(el) && !el.disabled && !el.readOnly)
       .map(el => {{
-        const hint = ((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+        const hint = hintOf(el);
         const r = el.getBoundingClientRect();
         let score = r.bottom;
-        if (hint.includes('message') || hint.includes('mensaje')) score += 100000;
+        if (hint.includes('message') || hint.includes('mensaje') || hint.includes('composer') || hint.includes('chat')) score += 100000;
+        if (el.isContentEditable) score += 5000;
         if (el.tagName === 'TEXTAREA') score += 1000;
+        if (hint.includes('search') || hint.includes('buscar')) score -= 200000;
         return {{ el, score }};
       }})
       .sort((a, b) => b.score - a.score);
-    if (!candidates.length) return 'skip:sin-composer';
+    if (!candidates.length) return setState('error', 'sin-composer');
     const el = candidates[0].el;
-    const current = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') ? el.value : (el.innerText || el.textContent || '');
-    if (current.trim() && current.trim() !== text.trim()) return 'skip:composer-ocupado';
-    if (current.trim() === text.trim()) return 'skip:ya-escrito';
+    const readText = () => (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
+      ? el.value : (el.innerText || el.textContent || '');
+    const current = readText().trim();
+    if (current && current !== text.trim()) return setState('skip', 'composer-ocupado');
     el.focus();
-    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {{
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(el, text); else el.value = text;
-      el.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: text }}));
-      el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-    }} else {{
-      const sel = window.getSelection();
-      sel.removeAllRanges();
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      sel.addRange(range);
-      if (!document.execCommand('insertText', false, text)) {{
-        el.textContent = text;
+    el.click();
+    if (current !== text.trim()) {{
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {{
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(el, text); else el.value = text;
+        el.dispatchEvent(new InputEvent('beforeinput', {{ bubbles: true, cancelable: true, inputType: 'insertText', data: text }}));
         el.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: text }}));
+        el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+      }} else {{
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.addRange(range);
+        let inserted = false;
+        try {{ inserted = document.execCommand('insertText', false, text); }} catch (e) {{}}
+        if (!inserted || !readText().includes(text.slice(0, 20))) {{
+          el.textContent = text;
+          el.dispatchEvent(new InputEvent('beforeinput', {{ bubbles: true, cancelable: true, inputType: 'insertText', data: text }}));
+          el.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: text }}));
+        }}
       }}
     }}
-    window.__museHubBroadcastId = {id};
-    const trySend = () => {{
-      const btns = [...document.querySelectorAll('button')].filter(b => !b.disabled && visible(b));
-      const send = btns.find(b => {{
-        const hint = ((b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).toLowerCase();
-        return hint.includes('send') || hint.includes('enviar');
-      }});
-      if (send) {{ send.click(); return true; }}
-      for (const type of ['keydown', 'keypress', 'keyup']) {{
-        el.dispatchEvent(new KeyboardEvent(type, {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }}));
+    if (!readText().includes(text.slice(0, 20))) return setState('error', 'composer-no-acepto-texto');
+    setState('pending', 'escrito');
+    const findSend = () => {{
+      let node = el;
+      for (let depth = 0; depth < 8 && node; depth++, node = node.parentElement) {{
+        const btns = [...node.querySelectorAll('button')].filter(b => !b.disabled && visible(b));
+        const send = btns.find(b => {{
+          const hint = [b.getAttribute('aria-label'), b.title, b.getAttribute('data-testid'), b.textContent]
+            .filter(Boolean).join(' ').toLowerCase();
+          return (hint.includes('send') || hint.includes('enviar')) && !hint.includes('attach');
+        }});
+        if (send) return send;
       }}
-      return false;
+      return null;
     }};
-    if (trySend()) return 'ok:enviado';
-    setTimeout(trySend, 350);
-    return 'ok:encolado';
+    const pressEnter = () => {{
+      for (const type of ['keydown', 'keypress', 'keyup']) {{
+        el.dispatchEvent(new KeyboardEvent(type, {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true }}));
+      }}
+    }};
+    const attempt = (n) => {{
+      if (!readText().trim()) {{ setState('ok', 'enviado'); return; }}
+      const send = findSend();
+      if (send) send.click(); else pressEnter();
+      setTimeout(() => {{
+        if (!readText().trim()) setState('ok', send ? 'enviado-boton' : 'enviado-enter');
+        else if (n < 3) attempt(n + 1);
+        else setState('error', 'no-se-envio-composer-sigue-con-texto');
+      }}, 450);
+    }};
+    setTimeout(() => attempt(0), 150);
+    return 'pending:escrito';
   }} catch (e) {{
-    return 'error:' + String(e && e.message || e);
+    return setState('error', String(e && e.message || e));
   }}
 }})()
 "#)
+}
+
+fn broadcast_check_js(broadcast_id: &str) -> String {
+    let id = serde_json::to_string(broadcast_id).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        "(() => {{ const b = window.__museHubBroadcast; if (!b || b.id !== {id}) return 'error:sin-estado'; return b.state + (b.detail ? ':' + b.detail : ''); }})()"
+    )
 }
 
 fn parse_eval_string(raw: &str) -> String {
@@ -1213,6 +1276,7 @@ async fn broadcast_message(
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0),
         BROADCAST_SEQ.fetch_add(1, Ordering::Relaxed)
     );
+    let target_slots: Vec<(u64, String)> = selected.iter().map(|t| (t.slot, t.label.clone())).collect();
     let js = broadcast_js(&message, &broadcast_id);
     let (tx, rx) = std::sync::mpsc::channel::<(u64, String)>();
     let skipped = on_main(&app, move |app| {
@@ -1250,6 +1314,32 @@ async fn broadcast_message(
     let expected = total - skipped.len();
     let mut details = skipped;
     let mut sent = 0usize;
+    // Segunda pasada (v0.6.7): esperar a que el JS intente enviar y
+    // verificar estado real por pestaña, no solo "encolado".
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    let check_js = broadcast_check_js(&broadcast_id);
+    let (tx2, rx2) = std::sync::mpsc::channel::<(u64, String)>();
+    let pending_slots = target_slots;
+    let _ = on_main(&app, move |app| {
+        for (slot, label) in &pending_slots {
+            if let Some(wv) = app.get_webview(label) {
+                let sender = tx2.clone();
+                let slot = *slot;
+                let _ = wv.eval_with_callback(check_js.clone(), move |raw| {
+                    let _ = sender.send((slot, parse_eval_string(&raw)));
+                });
+            }
+        }
+    });
+    let mut verified: std::collections::HashMap<u64, String> = std::collections::HashMap::new();
+    let vdeadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while verified.len() < expected {
+        let Some(remaining) = vdeadline.checked_duration_since(std::time::Instant::now()) else { break };
+        match rx2.recv_timeout(remaining) {
+            Ok((slot, result)) => { verified.insert(slot, result); }
+            Err(_) => break,
+        }
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     let mut received = 0usize;
     while received < expected {
@@ -1257,12 +1347,11 @@ async fn broadcast_message(
         match rx.recv_timeout(remaining) {
             Ok((slot, result)) => {
                 received += 1;
-                if result.starts_with("ok:") {
+                let final_result = verified.get(&slot).cloned().unwrap_or(result);
+                if final_result.starts_with("ok:") {
                     sent += 1;
-                    details.push(format!("Pestaña {slot}: {result}"));
-                } else {
-                    details.push(format!("Pestaña {slot}: {result}"));
                 }
+                details.push(format!("Pestaña {slot}: {final_result}"));
             }
             Err(_) => break,
         }
@@ -1725,6 +1814,7 @@ mod broadcast_tests {
         let js = broadcast_js("hola \"mundo\"\n</script>", "b1");
         assert!(js.contains("\\\"mundo\\\""));
         assert!(js.contains("sin-composer"));
+        assert!(js.contains("composer-no-acepto-texto"));
         assert!(js.contains("composer-ocupado"));
     }
 }
