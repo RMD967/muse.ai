@@ -2551,11 +2551,12 @@ if (IS_PANEL) {
 /** Toolkit pegado expandible/colapsable (v0.6.21): vive arriba de
  * cada ventana de contenedores, SIN ventana flotante (el flotador
  * de v0.6.20 se trababa con ventanas blancas). Expandido = barra
- * categorizada completa (150px); colapsado = franja mínima (40px)
+ * de 2 filas en desktop (116px; en ventana angosta refluye
+ * a 3 filas con scroll-snap, 2 visibles); colapsado = franja (40px)
  * con marca, contador, aviso y botón ▼ Expandir. El estado se
  * guarda por ventana en Rust (state.json) y Rust reposiciona los
  * webviews nativos debajo de la franja: nunca tapan el toolkit. */
-const TOOLKIT_EXPANDED_H = 150; // coincide con CONTROL_BAR_EXPANDED en lib.rs
+const TOOLKIT_EXPANDED_H = 116; // coincide con CONTROL_BAR_EXPANDED en lib.rs
 const TOOLKIT_COLLAPSED_H = 40; // coincide con CONTROL_BAR_COLLAPSED en lib.rs
 let toolkitCollapsed = false;
 let toolkitSyncing = false;
@@ -2603,6 +2604,33 @@ async function setToolkitCollapsed(collapsed: boolean): Promise<void> {
 document.getElementById('toggle-toolkit')?.addEventListener('click', () => {
   void setToolkitCollapsed(!toolkitCollapsed);
 });
+/** v0.7.4 scroll-snap de la toolbar angosta (iPad/Sidecar ≤1100px):
+ * la barra refluye a 3 filas y se ven 2 completas; la rueda/trackpad
+ * avanza de fila en fila (paso exacto 52px = 46 de fila + 6 de gap),
+ * nunca deja una fila a medias. En desktop (2 filas, sin scroll
+ * interno) y colapsado no hace nada. El CSS scroll-snap cubre el
+ * gesto táctil/momentum; esto cubre la rueda. */
+const TOOL_ROW_PITCH = 52;
+let toolWheelAcc = 0;
+let toolWheelCooldownUntil = 0;
+document.querySelector<HTMLElement>('.control-bar')?.addEventListener('wheel', (event) => {
+  const bar = event.currentTarget as HTMLElement;
+  if (IS_PANEL || toolkitCollapsed || window.innerWidth > 1100) return;
+  if (bar.scrollHeight <= bar.clientHeight + 1) return;
+  event.preventDefault();
+  const now = performance.now();
+  if (now < toolWheelCooldownUntil) return;
+  const unit = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? bar.clientHeight : 1;
+  toolWheelAcc += event.deltaY * unit;
+  if (Math.abs(toolWheelAcc) < 24) return;
+  const dir = toolWheelAcc > 0 ? 1 : -1;
+  toolWheelAcc = 0;
+  toolWheelCooldownUntil = now + 280;
+  const maxTop = bar.scrollHeight - bar.clientHeight;
+  const target = Math.min(maxTop, Math.max(0,
+    Math.round(bar.scrollTop / TOOL_ROW_PITCH) * TOOL_ROW_PITCH + dir * TOOL_ROW_PITCH));
+  bar.scrollTo({ top: target, behavior: 'smooth' });
+}, { passive: false });
 // Primer pintado con el último estado conocido de esta ventana;
 // refreshLayout lo corrige con el estado persistido en Rust.
 if (!IS_PANEL) {

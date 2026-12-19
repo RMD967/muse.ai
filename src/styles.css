@@ -4,7 +4,7 @@
      variable al colapsar/expandir y avisa a Rust
      (set_toolkit_collapsed) para reposicionar los webviews nativos.
      Debe coincidir con CONTROL_BAR_EXPANDED/COLLAPSED en lib.rs. */
-  --control-bar-height: 150px;
+  --control-bar-height: 116px;
 }
 
 * {
@@ -646,3 +646,149 @@ button.tab-add-top { padding: 2px 6px; font-size: 11px; }
 .panel-message { flex: 0 0 auto; }
 .panel-message:empty { display: none; }
 body.panel-window .link-dialog-box { padding-top: 14px; }
+
+
+/* ============================================================
+   v0.7.4 TOOLBAR RESPONSIVA (Damian, captura 2026-12-19):
+   - Desktop: SIEMPRE 2 filas explícitas (.tool-row-1/2), sin
+     flex-wrap. Antes el wrap creaba una fila de en medio solo
+     con "Pestañas: n/50 + Cerrar todas", empujaba Mensaje/Grupos
+     fuera de los 150px y el overflow-y los escondía.
+   - Alto expandido 116px total (6 margen + 6+46+6+46+6):
+     coincide con TOOLKIT_EXPANDED_H (main.ts) y
+     CONTROL_BAR_EXPANDED (lib.rs). La cuadrícula gana 34px.
+   - Ventana angosta (iPad/Sidecar, ≤1100px): las filas se
+     disuelven (display:contents), todo refluye en 3 filas de
+     46px y la barra hace scroll interno con SNAP por fila:
+     se ven 2 de 3 filas COMPLETAS, nunca a medias. El wheel
+     lo refuerza main.ts (un paso de fila por gesto).
+   ============================================================ */
+.control-bar {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  align-content: stretch;
+  gap: 6px;
+  padding: 6px 10px;
+  overflow: hidden;
+}
+.tool-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 46px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.tool-row > * { min-width: 0; }
+.control-bar button { padding: 8px 11px; font-size: 14px; }
+.control-bar input { padding: 8px 11px; font-size: 14px; }
+.control-bar .brand { flex: 0 1 auto; overflow: hidden; }
+.control-bar .brand h1 {
+  font-size: 20px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.control-bar .subtitle {
+  font-size: 11.5px; margin-top: 1px;
+  overflow: hidden; text-overflow: ellipsis;
+}
+#toggle-toolkit { padding: 8px 11px; }
+#url { flex: 1 1 110px; min-width: 70px; }
+.control-bar .buttons { gap: 6px; }
+.preset-label { gap: 6px; font-size: 13px; }
+.preset-label select { padding: 8px 6px; font-size: 13px; }
+.global-zoom { gap: 5px; font-size: 13px; }
+.global-zoom button { padding: 8px 10px; }
+.global-zoom #zoom-all-reset { min-width: 62px; }
+.scroll-buttons button { padding: 8px 10px; }
+.group-controls input { width: 52px; padding: 8px 6px; }
+.control-bar .status { gap: 7px; font-size: 14px; margin-left: auto; }
+#broadcast-text { flex: 1 1 150px; min-width: 90px; }
+#search-tab { flex: 0 1 175px; min-width: 95px; }
+.drip-delay { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; font-size: 13px; flex: 0 0 auto; }
+#broadcast-delay { width: 54px; min-width: 0; flex: 0 0 auto; }
+.search-count { min-width: 0; }
+.search-count:empty { display: none; }
+select.group-select { max-width: 185px; padding: 8px 6px; font-size: 13.5px; }
+.control-bar .message {
+  flex: 1 1 40px; min-width: 0; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.custom-size input { width: 64px; padding: 7px; }
+
+/* Compacto desktop: que las 2 filas quepan sin recortar nada. */
+@media (max-width: 1680px) {
+  .control-bar .subtitle { display: none; }
+  .control-bar .brand h1 { font-size: 18px; }
+}
+@media (max-width: 1480px) {
+  .control-bar .cat-label { display: none; }
+  .preset-word, .zoom-word, .status-word { display: none; }
+  .control-bar button { padding: 8px 9px; font-size: 13.5px; }
+  select.group-select { max-width: 150px; }
+}
+@media (max-width: 1280px) {
+  .control-bar .brand { max-width: 150px; }
+  .control-bar button { padding: 7px 8px; font-size: 13px; }
+  .control-bar input { padding: 7px 9px; font-size: 13px; }
+  .global-zoom #zoom-all-reset { min-width: 54px; }
+  select.group-select { max-width: 128px; }
+  #search-tab { flex-basis: 130px; }
+}
+
+/* Angosta (iPad/Sidecar): 3 filas refluyendo, scroll con snap,
+   2 filas completas visibles. Cada ítem mide 46px de alto para
+   que el paso de fila sea exacto (46 + 6 de gap = 52). */
+@media (max-width: 1100px) {
+  body:not(.toolkit-collapsed) .control-bar {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    align-content: flex-start;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scroll-snap-type: y mandatory;
+    scroll-padding-top: 6px;
+    scrollbar-width: thin;
+    scrollbar-color: #a259ff #232040;
+    overscroll-behavior: contain;
+  }
+  body:not(.toolkit-collapsed) .tool-row { display: contents; }
+  body:not(.toolkit-collapsed) .control-bar > *,
+  body:not(.toolkit-collapsed) .tool-row > * {
+    height: 46px;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+  }
+  body:not(.toolkit-collapsed) .control-bar .brand {
+    display: flex; align-items: center; max-width: 210px;
+  }
+  body:not(.toolkit-collapsed) .control-bar .cat-label { display: none; }
+  #url { flex: 1 1 150px; }
+  #broadcast-text { flex: 1 1 150px; }
+  #search-tab { flex: 1 1 130px; }
+  .control-bar .status { margin-left: 0; }
+  .control-bar .message { flex: 1 1 120px; display: flex; align-items: center; }
+  select.group-select { max-width: 44vw; }
+  .control-bar::-webkit-scrollbar { width: 8px; }
+  .control-bar::-webkit-scrollbar-thumb { background: #a259ff; border-radius: 5px; }
+  .control-bar::-webkit-scrollbar-track { background: #232040; }
+}
+
+/* Colapsado (40px): una sola franja con toggle + marca + aviso +
+   contador. La fila 2 se disuelve y solo sobrevive el aviso. */
+body.toolkit-collapsed .control-bar {
+  flex-direction: row; flex-wrap: nowrap; align-items: center;
+  padding: 3px 10px; gap: 10px; overflow: hidden;
+}
+body.toolkit-collapsed .tool-row-1 {
+  display: contents;
+}
+body.toolkit-collapsed .tool-row-2 { display: contents; }
+body.toolkit-collapsed .tool-row-2 > *:not(.message) { display: none !important; }
+body.toolkit-collapsed .control-bar .message {
+  flex: 1 1 auto; order: 1; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+body.toolkit-collapsed .control-bar .status { order: 2; margin-left: auto; }
+body.toolkit-collapsed #close-all { display: none !important; }

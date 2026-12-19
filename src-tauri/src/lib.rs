@@ -53,7 +53,7 @@ use tauri::{
 /// relayout posiciona los webviews nativos debajo de la franja que
 /// toque, para que nunca tapen el toolkit. Coincide con
 /// --control-bar-height / TOOLKIT_*_H en el frontend.
-const CONTROL_BAR_EXPANDED: f64 = 150.0;
+const CONTROL_BAR_EXPANDED: f64 = 116.0;
 const CONTROL_BAR_COLLAPSED: f64 = 40.0;
 
 fn control_bar_height(collapsed: bool) -> f64 {
@@ -230,7 +230,7 @@ struct WindowState {
     /// vuelve vacío y cada pestaña regresa a su lugar original.
     #[serde(skip)]
     search_preview_labels: Vec<String>,
-    /// Toolkit pegado colapsado (v0.6.21): false = expandido (150px),
+    /// Toolkit pegado colapsado (v0.6.21): false = expandido (116px),
     /// true = franja mínima (40px). Persistido por ventana; estados
     /// viejos sin el campo abren expandidos.
     #[serde(default)]
@@ -981,7 +981,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
     let width = inner.width as f64 / scale;
     let height = inner.height as f64 / scale;
     // Toolkit pegado (v0.6.21): la cuadrícula vive debajo de la
-    // franja expandida (150) o colapsada (40) de ESTA ventana.
+    // franja expandida (116) o colapsada (40) de ESTA ventana.
     let bar_h = control_bar_height(win.toolkit_collapsed);
     // Frames inválidos fuera (fix PR #2): nada de NaN/cero a AppKit.
     if !width.is_finite() || !height.is_finite() || width < 50.0 || height < bar_h + 50.0 {
@@ -4330,7 +4330,7 @@ async fn set_default_url(
 
 /// Toolkit pegado expandible/colapsable (v0.6.21): guarda el estado
 /// por ventana y reposiciona los webviews nativos debajo de la
-/// franja expandida (150px) o colapsada (40px). Sin ventana
+/// franja expandida (116px) o colapsada (40px). Sin ventana
 /// flotante: el flotador de v0.6.20 se trababa.
 #[tauri::command]
 async fn set_toolkit_collapsed(
@@ -6110,8 +6110,8 @@ mod tests {
 
     #[test]
     fn toolkit_bar_height_expand_collapse() {
-        // v0.6.21: pegado expandido 150 / colapsado 40, sin flotante.
-        assert_eq!(control_bar_height(false), 150.0);
+        // v0.6.21: pegado expandido 116 (2 filas; angosta 3 con snap) / colapsado 40, sin flotante.
+        assert_eq!(control_bar_height(false), 116.0);
         assert_eq!(control_bar_height(true), 40.0);
         // Estado viejo sin toolkit_collapsed abre expandido.
         let win: WindowState =

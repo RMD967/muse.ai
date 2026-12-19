@@ -14,77 +14,69 @@
          a la barra pegada. Colapsada queda una franja mínima con
          marca, contador, aviso y el botón para expandir. -->
     <header class="control-bar" aria-label="Opciones de Muse Hub por categoría">
-      <button id="toggle-toolkit" type="button" aria-expanded="true"
-        title="Colapsar el toolkit pegado (Cmd/Ctrl+B o K lo expande y enfoca mensaje/búsqueda)">▲ Colapsar</button>
-      <div class="brand">
-        <h1>Muse Hub</h1>
-        <p class="subtitle">Cada pestaña, sus propias cookies.</p>
+      <!-- v0.7.4: DOS filas explícitas en desktop (nada de flex-wrap
+           creando una tercera fila huérfana con Pestañas/Cerrar y
+           escondiendo el resto). Fila 1 = Ventana + contador/cerrar.
+           Fila 2 = Mensaje/búsqueda + Grupos + aviso. En ventana
+           angosta (iPad/Sidecar, ≤1100px) las filas se disuelven
+           (display:contents) y todo refluye en 3 filas con scroll
+           interno que encaja por fila: se ven 2 de 3 completas,
+           nunca a medias (ver styles.css v0.7.4). -->
+      <div class="tool-row tool-row-1">
+        <button id="toggle-toolkit" type="button" aria-expanded="true"
+          title="Colapsar el toolkit pegado (Cmd/Ctrl+B o K lo expande y enfoca mensaje/búsqueda)">▲ Colapsar</button>
+        <div class="brand">
+          <h1>Muse Hub</h1>
+          <p class="subtitle">Cada pestaña, sus propias cookies.</p>
+        </div>
+        <span class="cat-label" title="Opciones de esta ventana">Ventana</span>
+        <input id="url" type="url" value="https://muse.ai/" spellcheck="false"
+          autocomplete="off" aria-label="URL a abrir" />
+        <div class="buttons">
+          <button class="primary" data-open="1">Abrir pestaña</button>
+          <button data-open="5">+5</button>
+          <button data-open="10">+10</button>
+          <button data-open="20">+20</button>
+        </div>
+        <label class="preset-label">
+          <span class="preset-word">Tamaño</span>
+          <select id="preset" aria-label="Tamaño de celda">
+            <option value="libre">Libre</option>
+            <option value="16:9">1920×1080</option>
+            <option value="9:16">1080×1920</option>
+            <option value="1:1">Cuadrado</option>
+            <option value="custom">Custom…</option>
+          </select>
+        </label>
+        <span id="custom-size" class="custom-size" hidden>
+          <input id="custom-w" type="number" min="160" max="3840" step="10" value="640" aria-label="Ancho custom del contenedor" />
+          ×
+          <input id="custom-h" type="number" min="120" max="2160" step="10" value="360" aria-label="Alto custom del contenedor" />
+          <button id="custom-apply" type="button">Aplicar</button>
+        </span>
+        <!-- Zoom general (v0.7.2): −/+ mueve TODOS los contenedores
+             de esta ventana; clic en el % los deja todos en 100%. -->
+        <div class="global-zoom" role="group" aria-label="Zoom general de todos los contenedores">
+          <span class="zoom-word">Zoom</span>
+          <button id="zoom-all-out" type="button" title="Alejar todos los contenedores de esta ventana (−10%)" aria-label="Alejar todos">−</button>
+          <button id="zoom-all-reset" type="button" title="Zoom de todos los contenedores; clic para dejarlos todos en 100%">100%</button>
+          <button id="zoom-all-in" type="button" title="Acercar todos los contenedores de esta ventana (+10%)" aria-label="Acercar todos">+</button>
+        </div>
+        <div class="scroll-buttons">
+          <button id="scroll-up" title="Subir la cuadrícula" aria-label="Subir la cuadrícula">▲</button>
+          <button id="scroll-down" title="Bajar la cuadrícula" aria-label="Bajar la cuadrícula">▼</button>
+        </div>
+        <div class="group-controls">
+          <input id="group-count" type="number" min="1" max="50" value="4" aria-label="Pestañas del grupo nuevo" />
+          <button id="open-group" title="Abrir un grupo en una ventana nueva, para otra pantalla">Nuevo grupo</button>
+        </div>
+        <button id="return-solo" hidden title="Devolver este contenedor a su ventana de origen y cerrar esta ventana">↩ Regresar a origen</button>
+        <div class="status">
+          <span><span class="status-word">Pestañas: </span><strong id="count">0</strong>/50</span>
+          <button id="close-all" class="danger">Cerrar todas</button>
+        </div>
       </div>
-
-      <span class="cat-label" title="Opciones de esta ventana">Ventana</span>
-      <input
-        id="url"
-        type="url"
-        value="https://muse.ai/"
-        spellcheck="false"
-        autocomplete="off"
-        aria-label="URL a abrir"
-      />
-
-      <div class="buttons">
-        <button class="primary" data-open="1">Abrir pestaña</button>
-        <button data-open="5">+5</button>
-        <button data-open="10">+10</button>
-        <button data-open="20">+20</button>
-      </div>
-
-      <label class="preset-label">
-        Tamaño
-        <select id="preset" aria-label="Tamaño de celda">
-          <option value="libre">Libre</option>
-          <option value="16:9">1920×1080</option>
-          <option value="9:16">1080×1920</option>
-          <option value="1:1">Cuadrado</option>
-          <option value="custom">Custom…</option>
-        </select>
-      </label>
-      <span id="custom-size" class="custom-size" hidden>
-        <input id="custom-w" type="number" min="160" max="3840" step="10" value="640" aria-label="Ancho custom del contenedor" />
-        ×
-        <input id="custom-h" type="number" min="120" max="2160" step="10" value="360" aria-label="Alto custom del contenedor" />
-        <button id="custom-apply" type="button">Aplicar</button>
-      </span>
-
-      <!-- Zoom general (v0.7.2): −/+ mueve TODOS los contenedores de
-           esta ventana un paso (cada uno conserva su diferencia);
-           clic en el % los deja todos en 100%. -->
-      <div class="global-zoom" role="group" aria-label="Zoom general de todos los contenedores">
-        <span>Zoom</span>
-        <button id="zoom-all-out" type="button" title="Alejar todos los contenedores de esta ventana (−10%)" aria-label="Alejar todos">−</button>
-        <button id="zoom-all-reset" type="button" title="Zoom de todos los contenedores; clic para dejarlos todos en 100%">100%</button>
-        <button id="zoom-all-in" type="button" title="Acercar todos los contenedores de esta ventana (+10%)" aria-label="Acercar todos">+</button>
-      </div>
-
-      <div class="scroll-buttons">
-        <button id="scroll-up" title="Subir la cuadrícula" aria-label="Subir la cuadrícula">▲</button>
-        <button id="scroll-down" title="Bajar la cuadrícula" aria-label="Bajar la cuadrícula">▼</button>
-      </div>
-
-      <div class="group-controls">
-        <input id="group-count" type="number" min="1" max="50" value="4" aria-label="Pestañas del grupo nuevo" />
-        <button id="open-group" title="Abrir un grupo en una ventana nueva, para otra pantalla">Nuevo grupo</button>
-      </div>
-
-      <button id="return-solo" hidden title="Devolver este contenedor a su ventana de origen y cerrar esta ventana">↩ Regresar a origen</button>
-      <div class="status">
-        <span>Pestañas: <strong id="count">0</strong>/50</span>
-        <button id="close-all" class="danger">Cerrar todas</button>
-      </div>
-
-      <p id="message" class="message" role="status"></p>
-
-      <!-- Categorías v0.6.18: Ventana | Mensaje/búsqueda | Grupos y ventanas. Las opciones de cada contenedor viven en su propia toolbar. -->
-      <div class="broadcast-bar">
+      <div class="tool-row tool-row-2">
         <span class="cat-label" title="Mensaje y búsqueda en esta ventana">Mensaje</span>
         <input id="broadcast-text" type="text" placeholder="Mensaje para todas las Muse…" autocomplete="off" aria-label="Mensaje para todas" />
         <button id="broadcast-all" class="primary" title="Enviar a todas las pestañas muse.ai de esta ventana">Enviar a todas</button>
@@ -100,6 +92,7 @@
         <button id="open-groups" title="Grupos persistentes en ventana aparte">Grupos</button>
         <button id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
         <button id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>
+        <p id="message" class="message" role="status"></p>
       </div>
     </header>
 
