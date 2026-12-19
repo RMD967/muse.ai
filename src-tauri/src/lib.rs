@@ -1,4 +1,4 @@
-//! Muse Hub v0.6.9: cuadrícula de pestañas por ventana, cada pestaña
+//! Muse Hub v0.6.11: cuadrícula de pestañas por ventana, cada pestaña
 //! con cookies propias; grupos = ventanas nuevas independientes;
 //! estado persistido en disco para restaurar al reabrir la app.
 //!
@@ -15,6 +15,14 @@
 //!   proporcional y la rueda sobre la página sigue funcionando nativa.
 //! - Encabezado fijo (v0.6.0): el frontend lo pega al borde visible de
 //!   la celda (sticky) para que nombre/botones nunca se pierdan.
+//! - Perfiles compartidos OAuth (v0.6.11): los popups de conexión se
+//!   enrutan por host — muse.ai/meta.ai en el perfil de la pestaña
+//!   (cada Muse conserva su sesión) y el servicio externo (GitHub,
+//!   Google, etc., según toggles en Herramientas) en UN perfil
+//!   persistente compartido por las 25/50 pestañas. La config vive en
+//!   state.json; las cookies del perfil compartido persisten tras
+//!   reiniciar igual que las de cada pestaña (profile_identifier
+//!   estable con namespace propio, sin tocar los perfiles por slot).
 //! - Persistencia (v0.6.0): state.json en app_data_dir guarda ventanas,
 //!   pestañas (slot, URL actual, zoom) y preset. Cerrar la app o una
 //!   ventana restaura todo al reabrir; cerrar una pestaña con ✕ o
@@ -110,15 +118,56 @@ impl WindowState {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// Perfil compartido por servicio (v0.6.11): una sola sesión
+/// persistente de ese servicio para los popups OAuth de todas las
+/// pestañas. Solo se guarda la config (activado/no); las cookies
+/// viven en el WKWebsiteDataStore de su profile_identifier estable.
+#[derive(Clone, Serialize, Deserialize)]
+struct SharedProfile {
+    id: String,
+    label: String,
+    login_url: String,
+    enabled: bool,
+}
+
+/// Servicios con perfil compartido disponible. GitHub activado por
+/// defecto (pedido de Damian: las 25 Muses autorizan como RMD967);
+/// el resto apagado hasta que él lo active en Herramientas, porque
+/// compartir Google/Microsoft/etc. significa que TODAS las Muse
+/// conectan la MISMA cuenta de ese servicio.
+fn default_shared_profiles() -> Vec<SharedProfile> {
+    let mk = |id: &str, label: &str, login_url: &str, enabled: bool| SharedProfile {
+        id: id.into(),
+        label: label.into(),
+        login_url: login_url.into(),
+        enabled,
+    };
+    vec![
+        mk("github", "GitHub", "https://github.com/login", true),
+        mk("google", "Google", "https://accounts.google.com/", false),
+        mk("microsoft", "Microsoft", "https://login.microsoftonline.com/", false),
+        mk("ghl", "GoHighLevel / Tonakayo", "https://app.tonakayo.com/", false),
+        mk("facebook", "Facebook / Meta", "https://www.facebook.com/login", false),
+        mk("cloudflare", "Cloudflare", "https://dash.cloudflare.com/login", false),
+        mk("stripe", "Stripe", "https://dashboard.stripe.com/login", false),
+    ]
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct AppState {
     windows: Vec<WindowState>,
     next_group: u64,
+    #[serde(default = "default_shared_profiles")]
+    shared_profiles: Vec<SharedProfile>,
 }
 
 impl Default for AppState {
     fn default() -> Self {
-        Self { windows: vec![WindowState::new("main", 1)], next_group: 2 }
+        Self {
+            windows: vec![WindowState::new("main", 1)],
+            next_group: 2,
+            shared_profiles: default_shared_profiles(),
+        }
     }
 }
 
@@ -191,6 +240,19 @@ fn sanitize_state(mut state: AppState) -> AppState {
         win.scroll_y = 0.0;
     }
     state.next_group = state.next_group.max(max_index + 1).max(2);
+    // Perfiles compartidos (v0.6.11): conservar el toggle guardado por
+    // servicio, agregar servicios nuevos con su default y soltar
+    // ids desconocidos.
+    let saved = std::mem::take(&mut state.shared_profiles);
+    state.shared_profiles = default_shared_profiles()
+        .into_iter()
+        .map(|mut def| {
+            if let Some(old) = saved.iter().find(|p| p.id == def.id) {
+                def.enabled = old.enabled;
+            }
+            def
+        })
+        .collect();
     state
 }
 
@@ -539,8 +601,208 @@ fn is_oauth_popup(url: &tauri::Url) -> bool {
         || path.contains("/authorize")
 }
 
-/// Respuesta a window.open (v0.6.1): OAuth = ventana popup en la app
-/// con el mismo perfil de la pestaña; link normal = selector en la
+/// ¿Qué servicio compartido corresponde a este host? (v0.6.11)
+/// Solo hosts de login/OAuth del servicio; el resto de la navegación
+/// del popup se queda en el perfil donde ya está.
+fn shared_service_for_host(host: &str) -> Option<&'static str> {
+    let host = host.to_ascii_lowercase();
+    if host == "github.com" || host.ends_with(".github.com") {
+        Some("github")
+    } else if host == "accounts.google.com" || host == "myaccount.google.com" {
+        Some("google")
+    } else if host == "login.microsoftonline.com"
+        || host == "login.live.com"
+        || host == "account.microsoft.com"
+    {
+        Some("microsoft")
+    } else if host == "app.tonakayo.com"
+        || host.contains("leadconnector")
+        || host.contains("gohighlevel")
+    {
+        Some("ghl")
+    } else if host == "facebook.com" || host.ends_with(".facebook.com") {
+        Some("facebook")
+    } else if host == "dash.cloudflare.com" || host == "cloudflare.com" {
+        Some("cloudflare")
+    } else if host == "dashboard.stripe.com" || host == "connect.stripe.com" {
+        Some("stripe")
+    } else {
+        None
+    }
+}
+
+fn shared_profile_enabled(app: &AppHandle, service: &str) -> bool {
+    let state = app.state::<Mutex<AppState>>();
+    match state.lock() {
+        Ok(guard) => guard
+            .shared_profiles
+            .iter()
+            .any(|p| p.id == service && p.enabled),
+        Err(_) => false,
+    }
+}
+
+/// profile_identifier estable del perfil compartido de un servicio
+/// (v0.6.11). Namespace propio (seed distinta a profile_id) para que
+/// jamás colisione con el perfil de una pestaña: la sesión Muse de
+/// cada pestaña y la sesión compartida del servicio nunca se mezclan.
+fn shared_profile_id(service: &str) -> [u8; 16] {
+    fn splitmix64(mut x: u64) -> u64 {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    // FNV-1a del id del servicio: estable entre versiones.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in service.bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    const SEED: u64 = 0x5348_4152_4544_7631; // "SHAREDv1"
+    let a = splitmix64(SEED ^ hash);
+    let b = splitmix64(a ^ SEED.rotate_left(23) ^ hash.rotate_left(11));
+    let mut id = [0u8; 16];
+    id[..8].copy_from_slice(&a.to_le_bytes());
+    id[8..].copy_from_slice(&b.to_le_bytes());
+    id
+}
+
+/// En qué perfil debe vivir un popup según la URL (v0.6.11).
+#[derive(Clone, PartialEq)]
+enum PopupProfile {
+    /// Perfil propio de la pestaña que abrió el popup (su Muse).
+    Tab,
+    /// Perfil compartido persistente de ese servicio.
+    Shared(String),
+}
+
+fn desired_popup_profile(app: &AppHandle, url: &tauri::Url, current: &PopupProfile) -> PopupProfile {
+    let host = url.host_str().unwrap_or("");
+    // La parte Muse del flujo SIEMPRE en el perfil de la pestaña:
+    // ahí está la sesión de ESA cuenta Muse que está conectando.
+    if host == "muse.ai"
+        || host.ends_with(".muse.ai")
+        || host == "agent.meta.ai"
+        || host.ends_with(".meta.ai")
+    {
+        return PopupProfile::Tab;
+    }
+    if let Some(service) = shared_service_for_host(host) {
+        if shared_profile_enabled(app, service) {
+            return PopupProfile::Shared(service.to_string());
+        }
+        // Servicio apagado: comportamiento anterior, todo en la pestaña.
+        return PopupProfile::Tab;
+    }
+    // Host neutro (redirect intermedio, about:blank, etc.): no cambiar.
+    current.clone()
+}
+
+fn popup_profile_bytes(kind: &PopupProfile, tab_profile: [u8; 16]) -> [u8; 16] {
+    match kind {
+        PopupProfile::Tab => tab_profile,
+        PopupProfile::Shared(service) => shared_profile_id(service),
+    }
+}
+
+fn popup_title(kind: &PopupProfile) -> String {
+    match kind {
+        PopupProfile::Tab => "Inicio de sesión".to_string(),
+        PopupProfile::Shared(service) => {
+            let label = default_shared_profiles()
+                .into_iter()
+                .find(|p| &p.id == service)
+                .map(|p| p.label)
+                .unwrap_or_else(|| service.clone());
+            format!("Inicio de sesión — {label} (compartido)")
+        }
+    }
+}
+
+/// Crea la ventana popup de OAuth (v0.6.11). Con `route_oauth`, cada
+/// navegación se reevalúa por host: si el flujo pasa de muse.ai al
+/// servicio compartido (o de vuelta al callback), se abre la ventana
+/// de reemplazo en el perfil correcto y esta se cierra. Así el
+/// authorize de GitHub/Google usa la sesión compartida persistente
+/// y el callback de muse.ai vuelve al perfil de esa pestaña, sin
+/// mezclar sesiones Muse entre las 25/50.
+fn create_oauth_popup(
+    app: &AppHandle,
+    window_label: &str,
+    tab_profile: [u8; 16],
+    url: tauri::Url,
+    features: Option<tauri::webview::NewWindowFeatures>,
+    route_oauth: bool,
+    forced_title: Option<String>,
+) -> Option<tauri::WebviewWindow> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static POPUP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let label = format!("popup-{}", POPUP_SEQ.fetch_add(1, Ordering::Relaxed));
+    let kind = if route_oauth {
+        desired_popup_profile(app, &url, &PopupProfile::Tab)
+    } else {
+        // Ventana manual de "iniciar sesión compartida": el llamador
+        // pasa el perfil compartido como tab_profile.
+        PopupProfile::Tab
+    };
+    let profile = popup_profile_bytes(&kind, tab_profile);
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+        .title(forced_title.unwrap_or_else(|| popup_title(&kind)))
+        .inner_size(560.0, 720.0)
+        .profile_identifier(profile);
+    if let Some(features) = features {
+        builder = builder.window_features(features);
+    }
+    if route_oauth {
+        let app_nav = app.clone();
+        let win_nav = window_label.to_string();
+        let label_nav = label.clone();
+        let kind_nav = kind.clone();
+        builder = builder.on_navigation(move |next_url| {
+            if next_url.as_str() == "about:blank" {
+                return true;
+            }
+            let desired = desired_popup_profile(&app_nav, next_url, &kind_nav);
+            if desired == kind_nav {
+                return true;
+            }
+            // Cambio de perfil a mitad del flujo: ventana nueva en el
+            // perfil correcto con la URL destino y cerrar esta.
+            let _ = create_oauth_popup(
+                &app_nav,
+                &win_nav,
+                tab_profile,
+                next_url.clone(),
+                None,
+                true,
+                None,
+            );
+            let app_close = app_nav.clone();
+            let label_close = label_nav.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                let handle = app_close.clone();
+                let _ = app_close.run_on_main_thread(move || {
+                    if let Some(window) = handle.get_webview_window(&label_close) {
+                        let _ = window.close();
+                    }
+                });
+            });
+            false
+        });
+    }
+    let app2 = app.clone();
+    let win2 = window_label.to_string();
+    builder
+        .on_new_window(move |u, f| popup_response(&app2, &win2, tab_profile, u, f))
+        .build()
+        .ok()
+}
+
+/// Respuesta a window.open (v0.6.1; enrutado por perfil v0.6.11):
+/// OAuth = ventana popup en la app; link normal = selector en la
 /// barra de control (navegador / pestaña existente / pestaña nueva).
 fn popup_response(
     app: &AppHandle,
@@ -553,19 +815,7 @@ fn popup_response(
         return NewWindowResponse::Deny;
     }
     if is_oauth_popup(&url) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static POPUP_SEQ: AtomicU64 = AtomicU64::new(1);
-        let label = format!("popup-{}", POPUP_SEQ.fetch_add(1, Ordering::Relaxed));
-        let app2 = app.clone();
-        let win2 = window_label.to_string();
-        let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
-            .title("Inicio de sesión")
-            .inner_size(560.0, 720.0)
-            .profile_identifier(profile)
-            .window_features(features)
-            .on_new_window(move |u, f| popup_response(&app2, &win2, profile, u, f))
-            .build();
-        if let Ok(window) = built {
+        if let Some(window) = create_oauth_popup(app, window_label, profile, url, Some(features), true, None) {
             return NewWindowResponse::Create { window };
         }
     }
@@ -592,9 +842,42 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
         let profile = profile_id(p_index, p_slot);
         let app_for_link = app.clone();
         let win_for_link = window_label.to_string();
+        let app_for_nav = app.clone();
+        let win_for_nav = window_label.to_string();
         let result = window.add_child(
             WebviewBuilder::new(&tab.label, WebviewUrl::External(url))
                 .profile_identifier(profile)
+                // OAuth sin popup (v0.6.11): si la propia pestaña
+                // navega al login/authorize de un servicio compartido
+                // activado, se intercepta y se abre el popup en el
+                // perfil compartido; la pestaña se queda en su Muse.
+                // Navegación normal al servicio no se toca.
+                .on_navigation(move |next_url| {
+                    let host = next_url.host_str().unwrap_or("");
+                    let path = next_url.path().to_ascii_lowercase();
+                    let oauth_path = path.contains("/oauth")
+                        || path.contains("/authorize")
+                        || path.contains("/login")
+                        || path.contains("/signin")
+                        || path.contains("/auth");
+                    if oauth_path {
+                        if let Some(service) = shared_service_for_host(host) {
+                            if shared_profile_enabled(&app_for_nav, service) {
+                                let _ = create_oauth_popup(
+                                    &app_for_nav,
+                                    &win_for_nav,
+                                    profile,
+                                    next_url.clone(),
+                                    None,
+                                    true,
+                                    None,
+                                );
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                })
                 // Popups / window.open (v0.6.1): no abrir ventana nativa;
                 // preguntar en la barra de control dónde abrir el link
                 // (navegador predeterminado / pestaña existente / nueva).
@@ -1162,6 +1445,107 @@ async fn set_tabs_visible(app: AppHandle, state: State<'_, Mutex<AppState>>, win
         })?;
     }
     Ok(())
+}
+
+/// Perfiles compartidos OAuth (v0.6.11): config para Herramientas.
+#[tauri::command]
+async fn get_shared_profiles(state: State<'_, Mutex<AppState>>) -> Result<Vec<SharedProfile>, String> {
+    let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+    Ok(guard.shared_profiles.clone())
+}
+
+#[tauri::command]
+async fn set_shared_profile_enabled(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    id: String,
+    enabled: bool,
+) -> Result<Vec<SharedProfile>, String> {
+    let profiles = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let profile = guard
+            .shared_profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| "Ese servicio no existe.".to_string())?;
+        profile.enabled = enabled;
+        guard.shared_profiles.clone()
+    };
+    persist(&app);
+    Ok(profiles)
+}
+
+/// Abrir la ventana de login del perfil compartido para iniciar
+/// sesión UNA vez; esa sesión la usan los popups OAuth de todas las
+/// pestañas y persiste tras reiniciar la app.
+#[tauri::command]
+async fn open_shared_login(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    id: String,
+) -> Result<String, String> {
+    let profile = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard
+            .shared_profiles
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or_else(|| "Ese servicio no existe.".to_string())?
+    };
+    let url = normalize_url(&profile.login_url)?;
+    let label = profile.label.clone();
+    let title = format!("Inicio de sesión — {label} (compartido)");
+    on_main(&app, move |app| {
+        create_oauth_popup(
+            &app,
+            &window_label,
+            shared_profile_id(&id),
+            url,
+            None,
+            false,
+            Some(title),
+        )
+        .map(|_| format!("Ventana de {label} (compartido) abierta: inicia sesión una vez."))
+        .ok_or_else(|| "No se pudo abrir la ventana de inicio de sesión.".to_string())
+    })?
+}
+
+/// Borrar la sesión compartida de un servicio (cookies/datos de su
+/// perfil). No toca las sesiones de las pestañas Muse.
+#[tauri::command]
+async fn clear_shared_profile(app: AppHandle, id: String) -> Result<String, String> {
+    let known = default_shared_profiles().iter().any(|p| p.id == id);
+    if !known {
+        return Err("Ese servicio no existe.".into());
+    }
+    on_main(&app, move |app| {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CLEAR_SEQ: AtomicU64 = AtomicU64::new(1);
+        let label = format!(
+            "shared-clear-{}",
+            CLEAR_SEQ.fetch_add(1, Ordering::Relaxed)
+        );
+        let window = WebviewWindowBuilder::new(
+            &app,
+            &label,
+            WebviewUrl::External(
+                tauri::Url::parse("about:blank").map_err(|e| e.to_string())?,
+            ),
+        )
+        .title("Limpiando perfil compartido")
+        .inner_size(320.0, 240.0)
+        .visible(false)
+        .profile_identifier(shared_profile_id(&id))
+        .build()
+        .map_err(|e| format!("No se pudo abrir el perfil compartido: {e}"))?;
+        let result = window
+            .clear_all_browsing_data()
+            .map_err(|e| format!("No se pudo borrar la sesión compartida: {e}"));
+        let _ = window.close();
+        result.map(|_| "Sesión compartida borrada.".to_string())
+    })?
 }
 
 /// Silenciar pestaña (v0.6.6): WKWebView no expone mute nativo a Tauri;
@@ -1933,6 +2317,29 @@ mod broadcast_tests {
     }
 
     #[test]
+    fn shared_profiles_stable_and_separate() {
+        // Estable entre reinicios y distinto por servicio.
+        assert_eq!(shared_profile_id("github"), shared_profile_id("github"));
+        assert_ne!(shared_profile_id("github"), shared_profile_id("google"));
+        // Jamás colisiona con perfiles de pestaña (ventana+slot).
+        for index in 1..=4u64 {
+            for slot in 1..=MAX_TABS as u64 {
+                assert_ne!(shared_profile_id("github"), profile_id(index, slot));
+                assert_ne!(shared_profile_id("google"), profile_id(index, slot));
+            }
+        }
+        assert_eq!(shared_service_for_host("github.com"), Some("github"));
+        assert_eq!(shared_service_for_host("accounts.google.com"), Some("google"));
+        assert_eq!(shared_service_for_host("app.tonakayo.com"), Some("ghl"));
+        assert_eq!(shared_service_for_host("muse.ai"), None);
+        assert_eq!(shared_service_for_host("example.com"), None);
+        // GitHub activado por defecto; Google apagado hasta activarlo.
+        let defaults = default_shared_profiles();
+        assert!(defaults.iter().any(|p| p.id == "github" && p.enabled));
+        assert!(defaults.iter().any(|p| p.id == "google" && !p.enabled));
+    }
+
+    #[test]
     fn broadcast_js_escapes_message() {
         let js = broadcast_js("hola \"mundo\"\n</script>", "b1");
         assert!(js.contains("\\\"mundo\\\""));
@@ -1984,6 +2391,10 @@ pub fn run() {
             tab_history,
             get_tab_url,
             tab_session_info,
+            get_shared_profiles,
+            set_shared_profile_enabled,
+            open_shared_login,
+            clear_shared_profile,
             set_tabs_visible,
             broadcast_message,
             broadcast_cancel,

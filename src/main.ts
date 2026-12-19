@@ -1042,12 +1042,78 @@ function renderToolsLists(): void {
     if (!groups.length) groupsEl.textContent = 'Sin grupos guardados.';
   }
 }
+/** Perfiles compartidos OAuth (v0.6.11): una sesión persistente por
+ * servicio (GitHub, Google…) para los popups de todas las pestañas.
+ * Cada Muse conserva su sesión muse.ai; solo se comparte el
+ * servicio activado aquí. La config persiste en state.json (Rust). */
+interface SharedProfile { id: string; label: string; login_url: string; enabled: boolean }
+async function renderSharedProfiles(): Promise<void> {
+  const box = document.getElementById('shared-profiles');
+  if (!box) return;
+  let profiles: SharedProfile[] = [];
+  try {
+    profiles = await invoke<SharedProfile[]>('get_shared_profiles');
+  } catch (e) {
+    box.textContent = `No se pudieron cargar los perfiles compartidos: ${String(e)}`;
+    return;
+  }
+  box.replaceChildren(...profiles.map((profile) => {
+    const row = document.createElement('div');
+    row.className = 'shared-profile-row';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = profile.enabled;
+    check.setAttribute('aria-label', `Compartir sesión de ${profile.label}`);
+    check.addEventListener('change', () => {
+      void invoke<SharedProfile[]>('set_shared_profile_enabled', { id: profile.id, enabled: check.checked })
+        .then(() => {
+          showMessage(check.checked
+            ? `${profile.label} compartido activado: todas las Muse usarán la misma sesión de ${profile.label} en sus popups OAuth.`
+            : `${profile.label} compartido desactivado: cada pestaña vuelve a su propia sesión.`, false);
+          void renderSharedProfiles();
+        })
+        .catch((e: unknown) => { check.checked = !check.checked; showMessage(String(e), true); });
+    });
+    const name = document.createElement('span');
+    name.className = 'shared-name';
+    name.textContent = profile.label;
+    const state = document.createElement('span');
+    state.className = 'shared-state';
+    state.textContent = profile.enabled ? 'compartido' : 'por pestaña';
+    const login = document.createElement('button');
+    login.textContent = 'Iniciar sesión';
+    login.title = `Abrir ${profile.label} en el perfil compartido para iniciar sesión una vez`;
+    login.addEventListener('click', () => {
+      void invoke<string>('open_shared_login', { windowLabel: WINDOW_LABEL, id: profile.id })
+        .then((msg) => showMessage(msg, false))
+        .catch((e: unknown) => showMessage(String(e), true));
+    });
+    const clear = document.createElement('button');
+    clear.textContent = 'Borrar sesión';
+    clear.title = `Borrar cookies/datos del perfil compartido de ${profile.label} (no toca las Muse)`;
+    clear.addEventListener('click', () => {
+      if (clear.dataset.armed !== '1') {
+        clear.dataset.armed = '1';
+        clear.textContent = '¿Seguro? Borrar';
+        return;
+      }
+      clear.dataset.armed = '';
+      clear.textContent = 'Borrar sesión';
+      void invoke<string>('clear_shared_profile', { id: profile.id })
+        .then((msg) => showMessage(`${profile.label}: ${msg}`, false))
+        .catch((e: unknown) => showMessage(String(e), true));
+    });
+    row.append(check, name, state, login, clear);
+    return row;
+  }));
+}
 async function openTools(): Promise<void> {
   await refreshLayout(true, true);
   renderToolsTabs();
   renderTagFilter();
   renderTemplates();
   renderToolsLists();
+  await renderSharedProfiles();
   await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
   toolsDialog.hidden = false;
 }

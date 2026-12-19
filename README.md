@@ -201,3 +201,18 @@ secret `TAURI_SIGNING_PRIVATE_KEY` en GitHub (`createUpdaterArtifacts`
 sigue en false a propósito); suspender = navegar a about:blank
 conservando sesión/perfil; silenciar y detección de sesión caducada/
 terminó son heurísticas JS; programados solo con la app abierta.
+
+## Perfiles compartidos OAuth (v0.6.11)
+
+En **Herramientas → Perfiles compartidos (OAuth)** se activa, por servicio
+(GitHub, Google, Microsoft, GoHighLevel/Tonakayo, Facebook/Meta, Cloudflare,
+Stripe), una **sola sesión persistente compartida** para los popups de
+conexión de todas las pestañas. GitHub viene activado; el resto se activa a
+mano porque compartir un servicio significa que todas las Muse conectan la
+misma cuenta de ese servicio.
+
+El flujo se enruta por host: la parte `muse.ai`/`meta.ai` corre en el
+perfil propio de la pestaña (cada Muse conserva su sesión) y el
+login/authorize del servicio corre en el perfil compartido, que persiste
+tras reiniciar la app. **Iniciar sesión** abre ese perfil para loguearse una
+vez; **Borrar sesión** limpia solo ese perfil compartido.
