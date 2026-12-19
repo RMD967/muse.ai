@@ -328,6 +328,61 @@ fn persist(app: &AppHandle) {
 }
 
 /// Crea los webviews de pestañas ya registradas en el estado.
+
+/// ¿Es un popup de login/OAuth? Esos deben abrirse DENTRO de la app
+/// (misma sesión/perfil de la pestaña) para que el login complete y
+/// no salga "Please enable pop-ups". El resto va al selector.
+fn is_oauth_popup(url: &tauri::Url) -> bool {
+    let host = url.host_str().unwrap_or("");
+    let path = url.path().to_ascii_lowercase();
+    host == "accounts.google.com"
+        || host.ends_with(".google.com") && path.contains("oauth")
+        || host.contains("leadconnector")
+        || host.contains("gohighlevel")
+        || path.contains("/oauth")
+        || path.contains("/authorize")
+        || path.contains("/login")
+        || path.contains("/signin")
+}
+
+/// Respuesta a window.open (v0.6.1): OAuth = ventana popup en la app
+/// con el mismo perfil de la pestaña; link normal = selector en la
+/// barra de control (navegador / pestaña existente / pestaña nueva).
+fn popup_response(
+    app: &AppHandle,
+    window_label: &str,
+    profile: [u8; 16],
+    url: tauri::Url,
+    features: tauri::webview::NewWindowFeatures,
+) -> NewWindowResponse {
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return NewWindowResponse::Deny;
+    }
+    if is_oauth_popup(&url) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static POPUP_SEQ: AtomicU64 = AtomicU64::new(1);
+        let label = format!("popup-{}", POPUP_SEQ.fetch_add(1, Ordering::Relaxed));
+        let app2 = app.clone();
+        let win2 = window_label.to_string();
+        let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
+            .title("Inicio de sesión")
+            .inner_size(560.0, 720.0)
+            .profile_identifier(profile)
+            .window_features(features)
+            .on_new_window(move |u, f| popup_response(&app2, &win2, profile, u, f))
+            .build();
+        if let Ok(window) = built {
+            return NewWindowResponse::Create { window };
+        }
+    }
+    let _ = app.emit_to(
+        window_label,
+        "external-link",
+        serde_json::json!({ "url": url.to_string() }),
+    );
+    NewWindowResponse::Deny
+}
+
 fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) -> u32 {
     let Some(window) = app.get_window(window_label) else { return 0 };
     let mut opened = 0;
@@ -336,24 +391,18 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
             continue;
         }
         let Ok(url) = normalize_url(&tab.url) else { continue };
+        let profile = profile_id(window_index, tab.slot);
         let app_for_link = app.clone();
         let win_for_link = window_label.to_string();
         let result = window.add_child(
             WebviewBuilder::new(&tab.label, WebviewUrl::External(url))
-                .profile_identifier(profile_id(window_index, tab.slot))
+                .profile_identifier(profile)
                 // Popups / window.open (v0.6.1): no abrir ventana nativa;
                 // preguntar en la barra de control dónde abrir el link
                 // (navegador predeterminado / pestaña existente / nueva).
                 // La navegación interna normal no pasa por aquí.
-                .on_new_window(move |url, _features| {
-                    if url.scheme() == "http" || url.scheme() == "https" {
-                        let _ = app_for_link.emit_to(
-                            &win_for_link,
-                            "external-link",
-                            serde_json::json!({ "url": url.to_string() }),
-                        );
-                    }
-                    NewWindowResponse::Deny
+                .on_new_window(move |url, features| {
+                    popup_response(&app_for_link, &win_for_link, profile, url, features)
                 }),
             LogicalPosition::new(0.0, CONTROL_BAR_HEIGHT + HEADER_HEIGHT),
             LogicalSize::new(100.0, 100.0),
