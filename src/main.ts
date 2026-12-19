@@ -32,6 +32,7 @@ const GAP = 6; // debe coincidir con GAP en lib.rs
 
 interface TabInfo {
   slot: number;
+  position?: number;
   label: string;
   zoom: number;
   url: string;
@@ -150,14 +151,16 @@ function showMessage(text: string, isError: boolean): void {
   });
 }
 
+/** Lugar visible 1..n (v0.6.16); slot es identidad/perfil. */
+function posOf(tab: TabInfo): number { return tab.position || tab.slot; }
 function displayName(tab: TabInfo): string {
-  return tab.name?.trim() || tab.account?.trim() || `Pestaña ${tab.slot}`;
+  return tab.name?.trim() || tab.account?.trim() || `Pestaña ${posOf(tab)}`;
 }
 function accountOf(tab: TabInfo): string {
   return tab.account?.trim() || (tab.name?.includes('@') ? tab.name.trim() : '');
 }
 function tabSearchText(tab: TabInfo): string {
-  return `${tab.slot} ${tab.label} ${tab.name ?? ''} ${tab.account ?? ''} ${tab.tag ?? ''} ${tab.group_id ?? ''} ${groupById(tab.group_id)?.name ?? ''} ${tab.url}`.toLowerCase();
+  return `${posOf(tab)} ${tab.slot} ${tab.label} ${tab.name ?? ''} ${tab.account ?? ''} ${tab.tag ?? ''} ${tab.group_id ?? ''} ${groupById(tab.group_id)?.name ?? ''} ${tab.url}`.toLowerCase();
 }
 function tabMatches(tab: TabInfo): boolean {
   return !searchQuery || tabSearchText(tab).includes(searchQuery);
@@ -173,6 +176,60 @@ function activeGroup(): BotGroupInfo | undefined {
 function tabInActiveGroup(tab: TabInfo): boolean {
   const active = layout?.active_group_id ?? '';
   return !active || tab.group_id === active;
+}
+/** Búsqueda temporal (v0.6.16): coincidencias primero (la primera
+ * al primer recuadro), resto en su orden. Sin búsqueda = original,
+ * así al terminar cada pestaña vuelve a su lugar. */
+function previewLabels(): string[] {
+  if (!searchQuery) return [];
+  return (layout?.tabs ?? [])
+    .filter((t) => tabMatches(t) && tabInActiveGroup(t))
+    .map((t) => t.label);
+}
+let previewTimer: number | undefined;
+function syncSearchPreview(): void {
+  window.clearTimeout(previewTimer);
+  previewTimer = window.setTimeout(() => {
+    void invoke('set_search_preview', { windowLabel: WINDOW_LABEL, labels: previewLabels() })
+      .catch(() => undefined);
+  }, 120);
+}
+function clearSearch(): void {
+  searchQuery = '';
+  searchTabEl.value = '';
+  syncSearchPreview();
+  positionHeaders();
+  updateSearchCount();
+}
+/** Reorganizar (v0.6.16): drag o número editable -> move_tab. */
+async function moveTabTo(tab: TabInfo, toPosition: number): Promise<void> {
+  if (!Number.isFinite(toPosition) || toPosition === posOf(tab)) return;
+  if (searchQuery) clearSearch();
+  try {
+    const pos = await invoke<number>('move_tab', {
+      windowLabel: WINDOW_LABEL, label: tab.label, toPosition,
+    });
+    showMessage(`${displayName(tab)} ahora es la pestaña ${pos}.`, false);
+  } catch (error) {
+    showMessage(String(error), true);
+  }
+  await refreshLayout(true);
+}
+let dragTabLabel = '';
+function makeDropTarget(el: HTMLElement, tab: TabInfo): void {
+  el.addEventListener('dragover', (event) => {
+    if (!dragTabLabel || dragTabLabel === tab.label) return;
+    event.preventDefault();
+    el.classList.add('drop-target');
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-target'));
+  el.addEventListener('drop', (event) => {
+    event.preventDefault();
+    el.classList.remove('drop-target');
+    const dragged = (layout?.tabs ?? []).find((t) => t.label === dragTabLabel);
+    dragTabLabel = '';
+    if (dragged) void moveTabTo(dragged, posOf(tab));
+  });
 }
 function initials(tab: TabInfo): string {
   const base = displayName(tab).replace(/@.*$/, '').replace(/[^a-zA-Z0-9 ]/g, ' ').trim();
@@ -323,11 +380,52 @@ function renderHeaders(): void {
     row1.className = 'tab-row';
     const row2 = document.createElement('div');
     row2.className = 'tab-row tab-nav-row';
+    const handle = document.createElement('span');
+    handle.className = 'drag-handle';
+    handle.textContent = '⠿';
+    handle.title = `Arrastra para reorganizar la pestaña ${posOf(tab)}`;
+    handle.setAttribute('aria-label', handle.title);
+    handle.draggable = true;
+    handle.addEventListener('dragstart', (event) => {
+      dragTabLabel = tab.label;
+      event.dataTransfer?.setData('text/plain', tab.label);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+    });
+    handle.addEventListener('dragend', () => { dragTabLabel = ''; });
+    row1.appendChild(handle);
+    const posInput = document.createElement('input');
+    posInput.type = 'number';
+    posInput.className = 'tab-pos';
+    posInput.min = '1';
+    posInput.max = String(tabs.length);
+    posInput.value = String(posOf(tab));
+    posInput.title = `Número de pestaña: escribe otro lugar (1-${tabs.length}) y Enter para moverla`;
+    posInput.setAttribute('aria-label', posInput.title);
+    posInput.addEventListener('click', (event) => event.stopPropagation());
+    posInput.addEventListener('focus', () => posInput.select());
+    posInput.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.key === 'Enter') {
+        const next = Number(posInput.value);
+        posInput.blur();
+        void moveTabTo(tab, next);
+      } else if (event.key === 'Escape') {
+        posInput.value = String(posOf(tab));
+        posInput.blur();
+      }
+    });
+    posInput.addEventListener('blur', () => {
+      const next = Number(posInput.value);
+      if (next && next !== posOf(tab)) void moveTabTo(tab, next);
+      else posInput.value = String(posOf(tab));
+    });
+    row1.appendChild(posInput);
+    makeDropTarget(header, tab);
     row1.appendChild(avatarEl(tab, 'bot-avatar bot-avatar-small'));
     const title = document.createElement('span');
     title.className = 'tab-title';
     const account = accountOf(tab);
-    title.textContent = `${tab.suspended ? '⏸ ' : ''}${tab.slot}. ${displayName(tab)}${account && account !== displayName(tab) ? ` · ${account}` : ''}${groupById(tab.group_id) ? ` · ${groupById(tab.group_id)?.name}` : ''}${tab.tag ? ` · ${tab.tag}` : ''}`;
+    title.textContent = `${tab.suspended ? '⏸ ' : ''}${displayName(tab)}${account && account !== displayName(tab) ? ` · ${account}` : ''}${groupById(tab.group_id) ? ` · ${groupById(tab.group_id)?.name}` : ''}${tab.tag ? ` · ${tab.tag}` : ''}`;
     title.title = `${displayName(tab)}${account ? ` (${account})` : ''} — ${tab.url}`;
     title.setAttribute('aria-label', title.title);
     row1.appendChild(title);
@@ -520,10 +618,16 @@ function positionHeaders(): void {
     thumbEl.style.height = `${thumbH}px`;
     thumbEl.style.top = `${(scrollY / maxScroll) * (height - thumbH)}px`;
   }
+  const preview = focusedIdx >= 0 ? [] : previewLabels();
+  const orderIdx = new Map<string, number>();
+  if (preview.length) {
+    [...preview, ...tabs.filter((t) => !preview.includes(t.label)).map((t) => t.label)]
+      .forEach((label, idx) => orderIdx.set(label, idx));
+  }
   tabs.forEach((tab, i) => {
     const cell = cellCache.get(tab.label);
     if (!cell) return;
-    const base = rects[i];
+    const base = rects[orderIdx.get(tab.label) ?? i];
     const rect = { ...base, y: base.y - offset };
     const visible = rect.y + rect.h > 0 && rect.y < height;
     const hh = headerHeightFor(rect.h);
@@ -577,9 +681,10 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.groups ?? []).map((g) => `${g.id}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}`).join(',')}`
+    ? `${layout.preset}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.groups ?? []).map((g) => `${g.id}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}`).join(',')}`
     : '';
-  const editingUrl = document.activeElement?.classList.contains('tab-url');
+  const editingUrl = document.activeElement?.classList.contains('tab-url')
+    || document.activeElement?.classList.contains('tab-pos');
   if (!editingUrl && (force || sig !== lastLayoutSig)) {
     lastLayoutSig = sig;
     renderHeaders();
@@ -710,7 +815,7 @@ async function openGroupSelectorUnused(): Promise<void> {
     check.value = tab.label;
     check.className = 'group-tab-check';
     const text = document.createElement('span');
-    text.textContent = `${tab.slot}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''}${groupById(tab.group_id) ? ` [${groupById(tab.group_id)?.name}]` : ''} — ${tab.url || ''}`;
+    text.textContent = `${posOf(tab)}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''}${groupById(tab.group_id) ? ` [${groupById(tab.group_id)?.name}]` : ''} — ${tab.url || ''}`;
     text.title = tab.url || '';
     row.append(check, text);
     groupListEl.appendChild(row);
@@ -806,7 +911,7 @@ void listen<{ url: string }>('external-link', async (event) => {
   for (const tab of layout?.tabs ?? []) {
     const option = document.createElement('option');
     option.value = tab.label;
-    option.textContent = `${tab.slot}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''}`;
+    option.textContent = `${posOf(tab)}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''}`;
     linkTabSelect.appendChild(option);
   }
   await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
@@ -991,14 +1096,23 @@ restoreGridEl.addEventListener('click', () => void restoreGrid());
 
 searchTabEl.addEventListener('input', () => {
   searchQuery = searchTabEl.value.trim().toLowerCase();
+  // Temporal: coincidencias al frente, primera al primer recuadro;
+  // al borrar la búsqueda vuelve cada una a su lugar original.
+  if (searchQuery) scrollY = 0;
+  syncSearchPreview();
   positionHeaders();
   updateSearchCount();
   if (listMode) renderListPanel();
 });
 searchTabEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    clearSearch();
+    if (listMode) renderListPanel();
+    return;
+  }
   if (event.key !== 'Enter') return;
-  const tab = (layout?.tabs ?? []).find(tabMatches);
-  if (tab) void tabAction('set_focus', { label: tab.label }, `Pestaña ${tab.slot} enfocada; Esc o Restaurar cuadrícula para salir.`);
+  const tab = (layout?.tabs ?? []).find((t) => tabMatches(t) && tabInActiveGroup(t));
+  if (tab) void tabAction('set_focus', { label: tab.label }, `Pestaña ${posOf(tab)} enfocada; Esc o Restaurar cuadrícula para salir.`);
 });
 
 /** Lista completa accesible (v0.6.14): todos los bots de la ventana
@@ -1041,9 +1155,9 @@ function renderListPanel(): void {
       return statusOf(tab).key === listStatusFilter;
     });
   tabs = [...tabs].sort((a, b) => {
-    if (listSort === 'name') return displayName(a).localeCompare(displayName(b)) || a.slot - b.slot;
-    if (listSort === 'status') return statusOf(a).key.localeCompare(statusOf(b).key) || a.slot - b.slot;
-    return a.slot - b.slot;
+    if (listSort === 'name') return displayName(a).localeCompare(displayName(b)) || posOf(a) - posOf(b);
+    if (listSort === 'status') return statusOf(a).key.localeCompare(statusOf(b).key) || posOf(a) - posOf(b);
+    return posOf(a) - posOf(b);
   });
   titleEl.textContent = `Bots · ${all.length}/50`;
   countEl2.textContent = searchQuery || listStatusFilter
@@ -1058,11 +1172,38 @@ function renderListPanel(): void {
     li.className = 'list-row';
     li.dataset.label = tab.label;
     if (tab.color) li.style.borderColor = tab.color;
+    li.draggable = true;
+    li.title = 'Arrastra para reorganizar';
+    li.addEventListener('dragstart', (event) => {
+      if ((event.target as HTMLElement).closest('button,input,select')) { event.preventDefault(); return; }
+      dragTabLabel = tab.label;
+      event.dataTransfer?.setData('text/plain', tab.label);
+    });
+    li.addEventListener('dragend', () => { dragTabLabel = ''; });
+    makeDropTarget(li, tab);
+    const posInput = document.createElement('input');
+    posInput.type = 'number';
+    posInput.className = 'tab-pos';
+    posInput.min = '1';
+    posInput.max = String(all.length);
+    posInput.value = String(posOf(tab));
+    posInput.title = `Número de pestaña: escribe otro lugar (1-${all.length}) y Enter para moverla`;
+    posInput.setAttribute('aria-label', posInput.title);
+    posInput.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.key === 'Enter') { const n = Number(posInput.value); posInput.blur(); void moveTabTo(tab, n); }
+      else if (event.key === 'Escape') { posInput.value = String(posOf(tab)); posInput.blur(); }
+    });
+    posInput.addEventListener('blur', () => {
+      const n = Number(posInput.value);
+      if (n && n !== posOf(tab)) void moveTabTo(tab, n);
+    });
+    li.appendChild(posInput);
     li.appendChild(avatarEl(tab));
     const main = document.createElement('div');
     main.className = 'list-main';
     const name = document.createElement('strong');
-    name.textContent = `${tab.slot}. ${displayName(tab)}`;
+    name.textContent = displayName(tab);
     const meta = document.createElement('span');
     meta.className = 'list-meta';
     meta.textContent = [
@@ -1795,7 +1936,7 @@ function renderGroupsPanel(): void {
     identity.className = 'tool-identity';
     identity.append(avatarEl(tab, 'bot-avatar bot-avatar-small'));
     const text = document.createElement('span');
-    text.textContent = `${tab.slot}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''}`;
+    text.textContent = `${posOf(tab)}. ${displayName(tab)}${accountOf(tab) ? ` (${accountOf(tab)})` : ''}`;
     text.title = text.textContent;
     identity.appendChild(text);
     const select = document.createElement('select');

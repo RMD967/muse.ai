@@ -447,3 +447,11 @@ body.panel-window .link-dialog { position: static; background: transparent; alig
 body.panel-window .link-dialog-box { width: 100%; max-height: none; min-height: 100vh; border: 0; border-radius: 0; overflow-y: auto; }
 body.panel-list .list-panel { position: static; min-height: 100vh; }
 body.panel-window .message { display: block; }
+
+/* v0.6.16 reorganizar: drag + número editable + destino */
+.drag-handle { cursor: grab; color: #b9a8e8; padding: 0 2px; user-select: none; flex: none; }
+.drag-handle:active { cursor: grabbing; }
+input.tab-pos { width: 38px; flex: none; background: #241b3d; color: #fff; border: 1px solid #4a3a7a; border-radius: 6px; padding: 2px 4px; font: inherit; font-size: 12px; text-align: center; }
+input.tab-pos:focus { border-color: #a259ff; outline: none; }
+.drop-target { outline: 2px solid #ffd166; outline-offset: -2px; }
+.list-row { cursor: grab; }

@@ -10,6 +10,8 @@ cookies**, como si cada una fuera un navegador distinto.
 - Con **4**, en 2x2; con **20**, en 5x4. La cuadrícula se reacomoda sola al
   abrir o cerrar pestañas y al cambiar el tamaño de la ventana.
 - Máximo **50 pestañas** a la vez.
+- **Buscar** sube temporalmente las coincidencias al frente (la primera al primer recuadro); al borrar la búsqueda cada pestaña vuelve a su lugar original.
+- **Reorganizar**: arrastra el encabezado (⠿) o la fila en Lista, o escribe otro número en el cuadro de número de la pestaña y Enter. El número es el lugar (1..n); la sesión/perfil de cada pestaña no cambia al moverla.
 
 Sirve para probar una app con varias sesiones al mismo tiempo desde un solo
 lugar: por ejemplo, iniciar sesión con 20 cuentas distintas en la misma

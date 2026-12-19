@@ -58,6 +58,12 @@ const MAX_ZOOM: f64 = 2.0;
 #[derive(Clone, Serialize, Deserialize)]
 struct TabInfo {
     slot: u64,
+    /// Lugar visible en la cuadrícula (v0.6.16), 1..n contiguo y
+    /// editable/arrastrable. Separado de `slot`: slot+label definen
+    /// el perfil persistente (sesión), position solo ordena. 0 en
+    /// estados viejos = usar slot; sanitize lo normaliza a 1..n.
+    #[serde(default)]
+    position: u64,
     label: String,
     zoom: f64,
     #[serde(default)]
@@ -99,6 +105,7 @@ impl TabInfo {
     fn new(slot: u64, label: String, url: String) -> Self {
         Self {
             slot,
+            position: slot,
             label,
             zoom: 1.0,
             url,
@@ -145,6 +152,12 @@ struct WindowState {
     focused_label: Option<String>,
     #[serde(skip)]
     scroll_y: f64,
+    /// Búsqueda temporal (v0.6.16): labels que coinciden, en orden;
+    /// relayout los pone primero (primer recuadro = primera
+    /// coincidencia) SIN cambiar position. Al limpiar la búsqueda
+    /// vuelve vacío y cada pestaña regresa a su lugar original.
+    #[serde(skip)]
+    search_preview_labels: Vec<String>,
 }
 
 impl WindowState {
@@ -159,11 +172,49 @@ impl WindowState {
             tabs: Vec::new(),
             focused_label: None,
             scroll_y: 0.0,
+            search_preview_labels: Vec::new(),
         }
     }
     fn free_slot(&self) -> Option<u64> {
         (1..=MAX_TABS as u64).find(|s| !self.tabs.iter().any(|t| t.slot == *s))
     }
+}
+
+/// Orden visible (v0.6.16): ordena por position (0 = slot, estados
+/// viejos) y renumera 1..n contiguo. Nunca toca slot/label/perfil:
+/// reorganizar no puede mezclar sesiones.
+fn normalize_positions(tabs: &mut Vec<TabInfo>) {
+    tabs.sort_by_key(|t| (if t.position == 0 { t.slot } else { t.position }, t.slot));
+    for (i, tab) in tabs.iter_mut().enumerate() {
+        tab.position = i as u64 + 1;
+    }
+}
+
+/// Mueve una pestaña al lugar `to_position` (1-based, se recorta a
+/// 1..n) y renumera. Devuelve el lugar final.
+fn move_tab_in_vec(tabs: &mut Vec<TabInfo>, label: &str, to_position: u64) -> Option<u64> {
+    let from = tabs.iter().position(|t| t.label == label)?;
+    let tab = tabs.remove(from);
+    let to = (to_position.max(1) as usize).min(tabs.len() + 1) - 1;
+    tabs.insert(to, tab);
+    for (i, t) in tabs.iter_mut().enumerate() {
+        t.position = i as u64 + 1;
+    }
+    Some(to as u64 + 1)
+}
+
+/// Orden de despliegue con búsqueda temporal: coincidencias primero
+/// (en su orden original), luego el resto. Sin preview = original.
+fn preview_order<'a>(tabs: &'a [TabInfo], preview: &[String]) -> Vec<&'a TabInfo> {
+    if preview.is_empty() {
+        return tabs.iter().collect();
+    }
+    let mut out: Vec<&TabInfo> = preview
+        .iter()
+        .filter_map(|label| tabs.iter().find(|t| &t.label == label))
+        .collect();
+    out.extend(tabs.iter().filter(|t| !preview.contains(&t.label)));
+    out
 }
 
 /// Perfil compartido por servicio (v0.6.11): una sola sesión
@@ -397,7 +448,7 @@ fn sanitize_state(mut state: AppState) -> AppState {
                 tab.color.clear();
             }
         }
-        win.tabs.sort_by_key(|t| t.slot);
+        normalize_positions(&mut win.tabs);
         win.focused_label = None;
         win.scroll_y = 0.0;
     }
@@ -754,7 +805,15 @@ fn relayout(app: &AppHandle, window_label: &str) {
         win.scroll_y.clamp(0.0, max_scroll)
     };
 
-    for (tab, (cx, cy, cw, ch)) in win.tabs.iter().zip(rects) {
+    // Búsqueda temporal (v0.6.16): coincidencias al frente sin tocar
+    // position; con enfoque manda el enfoque. Al limpiar la búsqueda
+    // el preview queda vacío y todo vuelve a su lugar original.
+    let ordered: Vec<&TabInfo> = if focused.is_some() {
+        win.tabs.iter().collect()
+    } else {
+        preview_order(&win.tabs, &win.search_preview_labels)
+    };
+    for (tab, (cx, cy, cw, ch)) in ordered.into_iter().zip(rects) {
         let Some(webview) = app.get_webview(&tab.label) else {
             continue;
         };
@@ -1291,12 +1350,13 @@ async fn open_tabs(
         for _ in 0..to_open {
             let Some(slot) = win.free_slot() else { break };
             let mut tab = TabInfo::new(slot, tab_label(&win.label, slot), url.to_string());
+            tab.position = win.tabs.len() as u64 + 1;
             // Pestaña nueva en ventana de grupo nace en ese grupo.
             tab.group_id = win.group_id.clone();
             win.tabs.push(tab.clone());
             jobs.push(tab);
         }
-        win.tabs.sort_by_key(|t| t.slot);
+        normalize_positions(&mut win.tabs);
         (jobs, win.index)
     })?;
     if jobs.is_empty() {
@@ -1425,6 +1485,7 @@ async fn open_group_with_tabs(
             let (p_index, p_slot) = old.effective_profile(source_index);
             let tab = TabInfo {
                 slot,
+                position: slot,
                 label: tab_label(&label, slot),
                 zoom: old.zoom,
                 url: old.url,
@@ -1456,7 +1517,7 @@ async fn open_group_with_tabs(
             win.tabs.push(tab.clone());
             jobs.push(tab);
         }
-        win.tabs.sort_by_key(|t| t.slot);
+        normalize_positions(&mut win.tabs);
         guard.windows.push(win);
         (jobs, moved_labels)
     };
@@ -1491,6 +1552,50 @@ async fn scroll_tab(app: AppHandle, label: String, delta_y: f64) -> Result<(), S
     })?
 }
 
+/// Reorganizar (v0.6.16): drag o número editable. Solo cambia
+/// position; slot/label/perfil (sesión) quedan intactos.
+#[tauri::command]
+async fn move_tab(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+    to_position: u64,
+) -> Result<u64, String> {
+    let pos = with_window(&state, &window_label, |win| {
+        move_tab_in_vec(&mut win.tabs, &label, to_position)
+    })?
+    .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?;
+    schedule_relayout(&app, &window_label);
+    persist(&app);
+    Ok(pos)
+}
+
+/// Búsqueda temporal (v0.6.16): labels coincidentes van al frente
+/// (primera coincidencia = primer recuadro) mientras dura la
+/// búsqueda. Lista vacía = terminó: cada una vuelve a su lugar.
+#[tauri::command]
+async fn set_search_preview(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    labels: Vec<String>,
+) -> Result<(), String> {
+    with_window(&state, &window_label, |win| {
+        let valid: Vec<String> = labels
+            .into_iter()
+            .filter(|l| win.tabs.iter().any(|t| &t.label == l))
+            .take(MAX_TABS)
+            .collect();
+        win.search_preview_labels = valid;
+        if !win.search_preview_labels.is_empty() {
+            win.scroll_y = 0.0;
+        }
+    })?;
+    schedule_relayout(&app, &window_label);
+    Ok(())
+}
+
 #[tauri::command]
 async fn close_tab(
     app: AppHandle,
@@ -1500,6 +1605,8 @@ async fn close_tab(
 ) -> Result<(), String> {
     with_window(&state, &window_label, |win| {
         win.tabs.retain(|t| t.label != label);
+        normalize_positions(&mut win.tabs);
+        win.search_preview_labels.retain(|l| l != &label);
         if win.focused_label.as_deref() == Some(label.as_str()) {
             win.focused_label = None;
         }
@@ -1576,6 +1683,7 @@ async fn close_all(
 ) -> Result<u32, String> {
     let tabs = with_window(&state, &window_label, |win| {
         win.focused_label = None;
+        win.search_preview_labels.clear();
         std::mem::take(&mut win.tabs)
     })?;
     let closed = on_main(&app, move |app| {
@@ -2753,6 +2861,8 @@ async fn close_duplicates(
             }
         }
         win.tabs = keep;
+        normalize_positions(&mut win.tabs);
+        win.search_preview_labels.retain(|l| win.tabs.iter().any(|t| &t.label == l));
         removed
     })?;
     let count = removed.len() as u32;
@@ -2784,6 +2894,7 @@ async fn duplicate_tab(
             (Some(src), Some(slot)) => {
                 let tab = TabInfo {
                     slot,
+                    position: win.tabs.len() as u64 + 1,
                     label: tab_label(&win.label, slot),
                     zoom: src.zoom,
                     url: src.url,
@@ -2799,7 +2910,7 @@ async fn duplicate_tab(
                     suspended: false,
                 };
                 win.tabs.push(tab.clone());
-                win.tabs.sort_by_key(|t| t.slot);
+                normalize_positions(&mut win.tabs);
                 Ok((tab, win.index))
             }
             (None, _) => Err("Esa pestaña ya no existe.".to_string()),
@@ -2949,13 +3060,14 @@ async fn open_tabs_with_urls(
             };
             let Some(slot) = win.free_slot() else { break };
             let mut tab = TabInfo::new(slot, tab_label(&win.label, slot), url.to_string());
+            tab.position = win.tabs.len() as u64 + 1;
             if let Some(name) = names.get(i) {
                 tab.name = name.chars().take(120).collect();
             }
             win.tabs.push(tab.clone());
             jobs.push(tab);
         }
-        win.tabs.sort_by_key(|t| t.slot);
+        normalize_positions(&mut win.tabs);
         (jobs, win.index)
     })?;
     let opened = jobs.len() as u32;
@@ -3200,6 +3312,7 @@ async fn open_bot_group(
         let mut jobs = Vec::new();
         for (i, mut tab) in moved.into_iter().enumerate() {
             tab.slot = i as u64 + 1;
+            tab.position = tab.slot;
             tab.label = tab_label(&label, tab.slot);
             win.tabs.push(tab.clone());
             jobs.push(tab);
@@ -3689,8 +3802,8 @@ fn tab_matches_query(tab: &TabInfo, query: &str) -> bool {
         return true;
     }
     format!(
-        "{} {} {} {} {} {} {}",
-        tab.slot, tab.name, tab.account, tab.tag, tab.group_id, tab.url, tab.label
+        "{} {} {} {} {} {} {} {}",
+        tab.position, tab.slot, tab.name, tab.account, tab.tag, tab.group_id, tab.url, tab.label
     )
     .to_lowercase()
     .contains(&q)
@@ -3700,6 +3813,7 @@ fn api_tab_json(window_label: &str, tab: &TabInfo, focused: bool) -> serde_json:
     serde_json::json!({
         "window": window_label,
         "slot": tab.slot,
+        "position": tab.position,
         "label": tab.label,
         "name": tab.name,
         "account": tab.account,
@@ -4173,6 +4287,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_tabs,
+            move_tab,
+            set_search_preview,
             open_group,
             open_group_with_tabs,
             scroll_tab,
@@ -4229,6 +4345,44 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn move_tab_renumbers_without_touching_profile() {
+        let mut tabs: Vec<TabInfo> = (1..=4u64)
+            .map(|slot| TabInfo::new(slot, format!("tab-{slot}"), "https://muse.ai/".into()))
+            .collect();
+        assert_eq!(move_tab_in_vec(&mut tabs, "tab-4", 1), Some(1));
+        assert_eq!(
+            tabs.iter()
+                .map(|t| (t.label.as_str(), t.slot, t.position))
+                .collect::<Vec<_>>(),
+            vec![("tab-4", 4, 1), ("tab-1", 1, 2), ("tab-2", 2, 3), ("tab-3", 3, 4)]
+        );
+        // Número fuera de rango se recorta al final.
+        assert_eq!(move_tab_in_vec(&mut tabs, "tab-4", 99), Some(4));
+        assert_eq!(tabs[3].label, "tab-4");
+        assert_eq!(move_tab_in_vec(&mut tabs, "nope", 1), None);
+    }
+
+    #[test]
+    fn preview_order_puts_matches_first_and_restores() {
+        let tabs: Vec<TabInfo> = (1..=4u64)
+            .map(|slot| TabInfo::new(slot, format!("tab-{slot}"), "https://muse.ai/".into()))
+            .collect();
+        let preview = vec!["tab-3".to_string()];
+        let order: Vec<&str> = preview_order(&tabs, &preview)
+            .iter()
+            .map(|t| t.label.as_str())
+            .collect();
+        assert_eq!(order, vec!["tab-3", "tab-1", "tab-2", "tab-4"]);
+        // Sin preview (búsqueda terminada) = orden original intacto.
+        let order: Vec<&str> = preview_order(&tabs, &[])
+            .iter()
+            .map(|t| t.label.as_str())
+            .collect();
+        assert_eq!(order, vec!["tab-1", "tab-2", "tab-3", "tab-4"]);
+        assert!(tabs.iter().all(|t| t.position == t.slot));
+    }
 
     #[test]
     fn profile_ids_stable_and_unique() {
