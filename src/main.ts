@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { listen } from '@tauri-apps/api/event';
 
 const WINDOW_LABEL = getCurrentWindow().label;
 
@@ -415,3 +416,67 @@ async function checkForUpdates(): Promise<void> {
   }
 }
 void checkForUpdates();
+
+
+/** Selector de links externos (v0.6.1): un popup/window.open en una
+ * pestaña llega como evento "external-link"; se ocultan los webviews
+ * nativos para que el diálogo se vea y Damian elige dónde abrirlo. */
+const linkDialog = document.getElementById('link-dialog') as HTMLElement;
+const linkUrlEl = document.getElementById('link-dialog-url') as HTMLElement;
+const linkTabSelect = document.getElementById('link-tab-select') as HTMLSelectElement;
+let pendingLink = '';
+
+async function closeLinkDialog(): Promise<void> {
+  linkDialog.hidden = true;
+  pendingLink = '';
+  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: true }).catch(() => undefined);
+  await refreshLayout();
+}
+
+void listen<{ url: string }>('external-link', async (event) => {
+  pendingLink = event.payload.url;
+  linkUrlEl.textContent = pendingLink;
+  await refreshLayout();
+  linkTabSelect.replaceChildren();
+  for (const tab of layout?.tabs ?? []) {
+    const option = document.createElement('option');
+    option.value = tab.label;
+    option.textContent = `Pestaña ${tab.slot}`;
+    linkTabSelect.appendChild(option);
+  }
+  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
+  linkDialog.hidden = false;
+});
+
+document.getElementById('link-open-browser')?.addEventListener('click', () => {
+  const url = pendingLink;
+  void closeLinkDialog().then(() =>
+    invoke('open_external', { url })
+      .then(() => showMessage('Link abierto en el navegador predeterminado.', false))
+      .catch((error: unknown) => showMessage(String(error), true)),
+  );
+});
+document.getElementById('link-open-tab')?.addEventListener('click', () => {
+  const url = pendingLink;
+  const label = linkTabSelect.value;
+  void closeLinkDialog().then(() =>
+    invoke('navigate_tab', { label, url })
+      .then(() => showMessage('Link abierto en la pestaña elegida.', false))
+      .catch((error: unknown) => showMessage(String(error), true)),
+  );
+});
+document.getElementById('link-open-new')?.addEventListener('click', () => {
+  const url = pendingLink;
+  void closeLinkDialog().then(async () => {
+    try {
+      await invoke('open_tabs', { windowLabel: WINDOW_LABEL, url, count: 1 });
+      showMessage('Link abierto en pestaña nueva de Muse Hub.', false);
+    } catch (error) {
+      showMessage(String(error), true);
+    }
+    await refreshLayout();
+  });
+});
+document.getElementById('link-cancel')?.addEventListener('click', () => {
+  void closeLinkDialog();
+});
