@@ -1,4 +1,4 @@
-//! Muse Hub v0.6.12: cuadrícula de pestañas por ventana, cada pestaña
+//! Muse Hub v0.6.13: cuadrícula de pestañas por ventana, cada pestaña
 //! con cookies propias; grupos = ventanas nuevas independientes;
 //! estado persistido en disco para restaurar al reabrir la app.
 //!
@@ -640,13 +640,13 @@ fn shared_service_for_host(host: &str) -> Option<&'static str> {
 
 fn shared_profile_enabled(app: &AppHandle, service: &str) -> bool {
     let state = app.state::<Mutex<AppState>>();
-    match state.lock() {
-        Ok(guard) => guard
-            .shared_profiles
-            .iter()
-            .any(|p| p.id == service && p.enabled),
-        Err(_) => false,
-    }
+    // Fix v0.6.13 (E0597): ligar el guard a una variable; el temporal
+    // de `state.lock()` en el match de retorno soltaba `state` antes.
+    let Ok(guard) = state.lock() else { return false };
+    guard
+        .shared_profiles
+        .iter()
+        .any(|p| p.id == service && p.enabled)
 }
 
 /// profile_identifier estable del perfil compartido de un servicio
@@ -822,7 +822,7 @@ fn popup_response(
         return NewWindowResponse::Deny;
     }
     if is_oauth_popup(&url) {
-        if let Some(window) = create_oauth_popup(app, window_label, profile, url, Some(features), true, None) {
+        if let Some(window) = create_oauth_popup(app, window_label, profile, url.clone(), Some(features), true, None) {
             return NewWindowResponse::Create { window };
         }
     }
