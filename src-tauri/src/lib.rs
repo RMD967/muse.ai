@@ -67,7 +67,7 @@ fn control_bar_height(collapsed: bool) -> f64 {
 }
 /// v0.7.0 header de SOLO 2 filas: número+nombre+chips de tabs
 /// internas++tab+ventana+zoom / navegación+URL+sesión.
-const HEADER_HEIGHT: f64 = 66.0; // v0.7.5: 2 filas completas (58 recortaba la fila 2); = main.ts
+const HEADER_HEIGHT: f64 = 94.0; // v0.8.3: +28px (captura container 1, 50%: fila 2 tapada; Damian: bajar la ventana un poco mas); = main.ts
 const MAX_TABS: usize = 50;
 const GAP: f64 = 6.0;
 /// v0.7.1: scrollbar PRINCIPAL de toda la app pegada a la derecha.
@@ -1173,19 +1173,28 @@ fn schedule_relayout(app: &AppHandle, window_label: &str) {
     }
     let handle = app.clone();
     let label = window_label.to_string();
-    let _ = app.run_on_main_thread(move || loop {
-        relayout(&handle, &label);
-        let Ok(mut guard) = pending.lock() else {
-            return;
-        };
-        match guard.get(&label) {
-            Some(true) => {
-                guard.insert(label.clone(), false);
-            }
-            _ => {
-                guard.remove(&label);
+    let _ = app.run_on_main_thread(move || {
+        // v0.8.3 anti-crash/fluidez: tope de iteraciones. Si resize/
+        // scroll marcan dirty sin parar, el loop infinito en el hilo
+        // principal congela AppKit (crash percibido). Tras 3 pasadas
+        // se suelta; el siguiente evento/sondeo reprograma.
+        for _ in 0..3 {
+            relayout(&handle, &label);
+            let Ok(mut guard) = pending.lock() else {
                 return;
+            };
+            match guard.get(&label) {
+                Some(true) => {
+                    guard.insert(label.clone(), false);
+                }
+                _ => {
+                    guard.remove(&label);
+                    return;
+                }
             }
+        }
+        if let Ok(mut guard) = pending.lock() {
+            guard.remove(&label);
         }
     });
 }
@@ -1440,6 +1449,24 @@ fn relayout(app: &AppHandle, window_label: &str) {
                 }
             }
             Some((x, y, w, h)) => {
+                // v0.8.3 fluidez: si el rect deseado ya es el aplicado
+                // y visible, no tocar AppKit (show/set_bounds/verify
+                // en cada sondeo de 4s era churn y jank). La caché se
+                // invalida en resize/acciones; ver invalidate calls.
+                let key = (
+                    (x * 2.0).round() as i64,
+                    (y * 2.0).round() as i64,
+                    (w * 2.0).round() as i64,
+                    (h * 2.0).round() as i64,
+                    true,
+                );
+                if layout_cache()
+                    .lock()
+                    .map(|c| c.get(&active) == Some(&key))
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
                 // v0.8.1 SIN salto por caché y bounds ATÓMICOS:
                 // antes, si el rect deseado coincidía con la caché
                 // se saltaba la llamada, pero la caché guardaba lo
@@ -2064,6 +2091,7 @@ fn watch_resize(app: &AppHandle, window_label: &str) {
         let label = window_label.to_string();
         window.on_window_event(move |event| match event {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                invalidate_layout_cache(None);
                 schedule_relayout(&handle, &label);
             }
             WindowEvent::Focused(true) => {
@@ -7046,6 +7074,25 @@ fn api_respond(stream: &mut std::net::TcpStream, status: u16, body: serde_json::
     let _ = stream.flush();
 }
 
+/// v0.8.3: log local de panics/errores en app_data_dir/muse-hub.log
+/// para diagnosticar crashes sin adivinar. Sin claves ni sesiones.
+fn install_panic_log(app: &AppHandle) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("muse-hub.log");
+        std::panic::set_hook(Box::new(move |info| {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = writeln!(f, "panic: {info}");
+            }
+        }));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -7074,6 +7121,7 @@ pub fn run() {
         .manage(Mutex::new(AppState::default()))
         .manage(live::LiveState::default())
         .setup(|app| {
+            install_panic_log(app.handle());
             // Restaurar estado guardado: por defecto SOLO la última
             // ventana usada (v0.7.9, ajuste en Herramientas). Las
             // demás quedan guardadas sin abrir ni cargar pestañas;
@@ -7081,7 +7129,10 @@ pub fn run() {
             let restored = load_state(app.handle());
             let to_open = startup_window_labels(&restored);
             let windows = restored.windows.clone();
-            *app.state::<Mutex<AppState>>().lock().unwrap() = restored;
+            match app.state::<Mutex<AppState>>().lock() {
+                Ok(mut g) => *g = restored,
+                Err(poisoned) => *poisoned.into_inner() = restored,
+            }
             for win in windows.iter().filter(|w| to_open.contains(&w.label)) {
                 if win.label != "main" && app.get_window(&win.label).is_none() {
                     let _ = WebviewWindowBuilder::new(
@@ -7628,6 +7679,21 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn header_reserve_v083_lowers_webview() {
+        // Captura 2026-12-19 container 1 (50%): fila 2 tapada.
+        // Reserva 94 = webview 28px mas abajo que v0.8.2 (66).
+        assert_eq!(HEADER_HEIGHT, 94.0);
+        let mut win = WindowState::new("main", 1);
+        win.tabs = vec![TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into())];
+        for zoom in [0.5, 0.9, 1.0] {
+            win.tabs[0].zoom = zoom;
+            let geom = compute_geometry(&win, 800.0, 900.0).unwrap();
+            let (_, y, _, _) = webview_rect(&geom.cells[0], &geom, 900.0).unwrap();
+            assert!(y >= geom.bar_h + 94.0, "zoom {zoom} y={y}");
         }
     }
 

@@ -26,7 +26,7 @@ if (IS_PANEL) document.body.classList.add('panel-window', `panel-${PANEL_KIND}`)
  * que se sondea tras cada acción, al redimensionar y periódicamente.
  */
 
-const HEADER_HEIGHT = 66; // v0.7.5: 2 filas COMPLETAS en todos (58 recortaba la fila 2: elemento 52px < filas 24+24+gap+padding+borde); coincide con lib.rs
+const HEADER_HEIGHT = 94; // v0.8.3 +28px, = lib.rs // v0.7.5: 2 filas COMPLETAS en todos (58 recortaba la fila 2: elemento 52px < filas 24+24+gap+padding+borde); coincide con lib.rs
 const GAP = 6; // debe coincidir con GAP en lib.rs
 // v0.7.1: scrollbar PRINCIPAL de toda la app, pegada a la derecha.
 // Los webviews nativos viven ENCIMA del HTML: sin reservar esta
@@ -1070,7 +1070,7 @@ function positionHeaders(): void {
       cell.header.classList.toggle('compact', hh < HEADER_HEIGHT);
       // v0.8.1 celda angosta (5-6 columnas): se esconden handle y
       // % de zoom para que el nombre siga completo y legible.
-      cell.header.classList.toggle('narrow', rect.w <= 320);
+      cell.header.classList.toggle('narrow', rect.w <= 420); // v0.8.3 nombre legible en angosto
       cell.header.classList.toggle('narrow2', rect.w < 220);
       // Header centrado en su celda, mismo inset que el webview
       // (GAP/2 por lado): nada se sale ni tapa al vecino. Si la

@@ -929,5 +929,5 @@ body.panel-window { overscroll-behavior: none; }
 /* v0.8.2: header de container en franja reservada (66px en Rust,
    webview nativo 2px debajo de su fondo). Filas fijas que nunca
    se encogen: la fila 2 no puede salirse de la franja. */
-.tab-header { min-height: 60px; justify-content: flex-start; }
+.tab-header { min-height: 88px; justify-content: flex-start; }
 .tab-header .tab-row { flex: 0 0 24px; height: 24px; }
