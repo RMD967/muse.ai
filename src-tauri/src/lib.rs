@@ -354,7 +354,7 @@ fn popup_response(
     profile: [u8; 16],
     url: tauri::Url,
     features: tauri::webview::NewWindowFeatures,
-) -> NewWindowResponse {
+) -> NewWindowResponse<tauri::Wry> {
     if url.scheme() != "http" && url.scheme() != "https" {
         return NewWindowResponse::Deny;
     }
