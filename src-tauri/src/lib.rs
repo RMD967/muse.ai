@@ -34,6 +34,8 @@
 //!   ventana restaura todo al reabrir; cerrar una pestaña con ✕ o
 //!   "Cerrar todas" sí la quita del guardado.
 
+mod live;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
@@ -6937,6 +6939,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(Mutex::new(AppState::default()))
+        .manage(live::LiveState::default())
         .setup(|app| {
             // Restaurar estado guardado: por defecto SOLO la última
             // ventana usada (v0.7.9, ajuste en Herramientas). Las
@@ -7059,6 +7062,14 @@ pub fn run() {
             restore_all_closed,
             approve_queue_command,
             reject_queue_command,
+            live::live_get_profiles,
+            live::live_create_profile,
+            live::live_save_profile,
+            live::live_delete_profile,
+            live::live_ffmpeg_ok,
+            live::live_start,
+            live::live_stop,
+            live::live_status,
             get_layout
         ])
         .run(tauri::generate_context!())

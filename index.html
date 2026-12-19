@@ -103,6 +103,7 @@
         <button id="open-groups" title="Grupos persistentes en ventana aparte">Grupos</button>
         <button id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
         <button id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>
+        <button id="open-live" title="Live: transmite una vez a Kick, Twitch, TikTok, Facebook, YouTube, Instagram y Tonakayo">🔴 Live</button>
         <p id="message" class="message" role="status"></p>
       </div>
     </header>
@@ -258,6 +259,9 @@
           <button id="tools-export">Exportar cuentas</button>
           <label class="tools-import">Importar cuentas<input id="tools-import-file" type="file" accept="application/json" hidden /></label>
         </div>
+        <h3 id="live-title">🔴 Live (multistream)</h3>
+        <p class="tools-small">Transmites una vez y sale en todas tus redes a la vez. Cada Muse tiene su propio perfil de live. Las stream keys se guardan solo en esta computadora (archivo aparte, nunca en el estado de pestañas ni en logs).</p>
+        <div id="live-panel" class="tools-small"></div>
         <h3>Ajustes</h3>
         <label class="tools-check">
           <input id="restore-last-window" type="checkbox" checked />

@@ -2403,12 +2403,360 @@ async function renderHistory(): Promise<void> {
   }
 }
 
+/** Live (v0.8.0, TonaLive integrado): cada Muse/contenedor tiene su
+ * propio perfil de livestream (destinos+keys, fuente, calidad, puerto
+ * local propios) y varios pueden transmitir a la vez. Las keys viajan
+ * solo entre este panel y Rust (live.json 0600 en app-data); nunca a
+ * state.json ni a logs, y nunca se mezclan entre perfiles. */
+interface LiveDestination { id: string; name: string; server: string; key: string; enabled: boolean; note: string }
+type LiveSource =
+  | { kind: 'rtmp_local' }
+  | { kind: 'camera'; video: string; audio: string }
+  | { kind: 'screen'; audio: string }
+  | { kind: 'file'; path: string };
+interface LiveConfig {
+  destinations: LiveDestination[]; source: LiveSource;
+  ingest_port: number; ingest_key: string;
+  width: number; height: number; fps: number; video_kbps: number; audio_kbps: number;
+}
+interface LiveProfile { id: string; name: string; container_label: string; config: LiveConfig }
+interface LiveProfileStatus { profile_id: string; running: boolean; log: string[] }
+interface LiveStatus { ffmpeg_ok: boolean; profiles: LiveProfileStatus[] }
+const LIVE_QUALITIES: Record<string, [number, number, number, number]> = {
+  '1080p30': [1920, 1080, 30, 4500],
+  '1080p60': [1920, 1080, 60, 6000],
+  '720p30': [1280, 720, 30, 3000],
+  'vertical': [1080, 1920, 30, 4500],
+};
+let liveProfiles: LiveProfile[] = [];
+let liveSelectedId = '';
+let livePoll: number | undefined;
+function liveProfile(): LiveProfile | undefined {
+  return liveProfiles.find((p) => p.id === liveSelectedId) ?? liveProfiles[0];
+}
+async function renderLive(): Promise<void> {
+  const box = document.getElementById('live-panel');
+  if (!box) return;
+  try {
+    const all = await invoke<{ profiles: LiveProfile[] }>('live_get_profiles');
+    liveProfiles = all.profiles;
+    if (!liveProfiles.some((p) => p.id === liveSelectedId)) {
+      liveSelectedId = liveProfiles[0]?.id ?? '';
+    }
+  } catch (e) {
+    box.textContent = `No se pudo cargar Live: ${String(e)}`;
+    return;
+  }
+  const profile = liveProfile();
+  if (!profile) return;
+  const cfg = profile.config;
+  box.replaceChildren();
+
+  const purpose = document.createElement('div');
+  purpose.className = 'live-purpose';
+  purpose.textContent = 'Transmites una vez y sale en todas tus redes a la vez. Cada Muse tiene su propio live.';
+  box.appendChild(purpose);
+  const flow = document.createElement('div');
+  flow.className = 'live-flow';
+  flow.textContent = '1 FUENTE (tu video)  →  Muse Hub reparte  →  2 DESTINOS (tus redes)';
+  box.appendChild(flow);
+
+  const warn = document.createElement('div');
+  warn.id = 'live-ffmpeg-warn';
+  warn.className = 'live-warn';
+  warn.hidden = true;
+  warn.textContent = '⚠️ Falta ffmpeg, el motor que reparte el video. En Mac: brew install ffmpeg. Sin ffmpeg no se puede transmitir.';
+  box.appendChild(warn);
+
+  // Selector de perfil + crear desde contenedor.
+  const profileRow = document.createElement('span');
+  profileRow.className = 'tools-row';
+  const profileSel = document.createElement('select');
+  profileSel.setAttribute('aria-label', 'Perfil de live (cada Muse el suyo)');
+  for (const p of liveProfiles) profileSel.appendChild(new Option(`Perfil: ${p.name}`, p.id));
+  profileSel.value = profile.id;
+  profileSel.addEventListener('change', () => { liveSelectedId = profileSel.value; void renderLive(); });
+  const containerSel = document.createElement('select');
+  containerSel.setAttribute('aria-label', 'Crear perfil desde un contenedor');
+  containerSel.appendChild(new Option('Crear perfil desde contenedor…', ''));
+  for (const tab of layout?.tabs ?? []) {
+    const label = tab.name || accountOf(tab) || `Bot ${tab.slot}`;
+    containerSel.appendChild(new Option(label, tab.label));
+  }
+  containerSel.addEventListener('change', () => {
+    const tab = (layout?.tabs ?? []).find((t) => t.label === containerSel.value);
+    if (!tab) return;
+    const name = tab.name || accountOf(tab) || `Bot ${tab.slot}`;
+    void invoke<{ profiles: LiveProfile[] }>('live_create_profile', { name, containerLabel: tab.label })
+      .then((all) => {
+        liveProfiles = all.profiles;
+        liveSelectedId = liveProfiles[liveProfiles.length - 1]?.id ?? '';
+        showMessage(`Perfil Live creado para ${name}, con puerto y keys propios.`, false);
+        return renderLive();
+      })
+      .catch((e: unknown) => showMessage(String(e), true));
+  });
+  const deleteBtn = document.createElement('button');
+  deleteBtn.textContent = 'Borrar perfil';
+  deleteBtn.addEventListener('click', () => {
+    if (deleteBtn.dataset.armed !== '1') {
+      deleteBtn.dataset.armed = '1';
+      deleteBtn.textContent = '¿Seguro? Borrar';
+      return;
+    }
+    void invoke<{ profiles: LiveProfile[] }>('live_delete_profile', { profileId: profile.id })
+      .then((all) => { liveProfiles = all.profiles; liveSelectedId = liveProfiles[0]?.id ?? ''; return renderLive(); })
+      .catch((e: unknown) => showMessage(String(e), true));
+  });
+  profileRow.append(profileSel, containerSel, deleteBtn);
+  box.appendChild(profileRow);
+  const profileNote = document.createElement('div');
+  profileNote.className = 'live-note';
+  profileNote.textContent = 'Puedes tener varios perfiles EN VIVO al mismo tiempo, uno por Muse.';
+  box.appendChild(profileNote);
+
+  // 1) FUENTE
+  const sourceTitle = document.createElement('h4');
+  sourceTitle.className = 'live-section';
+  sourceTitle.textContent = '1 · FUENTE — ¿de dónde sale tu video?';
+  box.appendChild(sourceTitle);
+  const sourceOptions: [LiveSource['kind'], string][] = [
+    ['rtmp_local', 'OBS (recomendado)'],
+    ['camera', 'Cámara + micrófono'],
+    ['screen', 'Pantalla + micrófono'],
+    ['file', 'Archivo en loop'],
+  ];
+  const sourceRow = document.createElement('span');
+  sourceRow.className = 'tools-row';
+  for (const [kind, label] of sourceOptions) {
+    const btn = document.createElement('button');
+    btn.textContent = label;
+    btn.className = cfg.source.kind === kind ? 'primary' : '';
+    btn.setAttribute('aria-pressed', String(cfg.source.kind === kind));
+    btn.addEventListener('click', () => {
+      cfg.source = kind === 'camera' ? { kind, video: '0', audio: '0' }
+        : kind === 'screen' ? { kind, audio: '0' }
+        : kind === 'file' ? { kind, path: '' }
+        : { kind: 'rtmp_local' };
+      void renderLive();
+    });
+    sourceRow.appendChild(btn);
+  }
+  box.appendChild(sourceRow);
+  const sourceExtra = document.createElement('div');
+  sourceExtra.className = 'live-dest';
+  if (cfg.source.kind === 'rtmp_local') {
+    const server = `rtmp://127.0.0.1:${cfg.ingest_port}/live`;
+    const steps = document.createElement('div');
+    steps.className = 'live-note';
+    steps.textContent = `En OBS: Ajustes → Emisión → Servicio: Personalizado. Pega este servidor y esta clave (son solo de este perfil, en tu compu), dale "Iniciar transmisión" en OBS y luego ▶ Iniciar live aquí.`;
+    const copyRow = (label: string, value: string): HTMLElement => {
+      const row = document.createElement('span');
+      row.className = 'tools-row';
+      const input = document.createElement('input');
+      input.type = 'text'; input.value = value; input.readOnly = true; input.spellcheck = false;
+      input.setAttribute('aria-label', label);
+      const copy = document.createElement('button');
+      copy.textContent = `Copiar ${label}`;
+      copy.addEventListener('click', () => {
+        void navigator.clipboard.writeText(value)
+          .then(() => showMessage(`${label} copiado.`, false))
+          .catch(() => { input.select(); showMessage('Cópialo manualmente, está seleccionado.', true); });
+      });
+      row.append(input, copy);
+      return row;
+    };
+    sourceExtra.append(steps, copyRow('servidor', server), copyRow('clave', cfg.ingest_key));
+  } else if (cfg.source.kind === 'camera') {
+    const src = cfg.source;
+    const row = document.createElement('span');
+    row.className = 'tools-row';
+    const video = document.createElement('input');
+    video.type = 'text'; video.value = src.video; video.placeholder = 'Cámara (0 = primera)';
+    video.addEventListener('input', () => { src.video = video.value; });
+    const audio = document.createElement('input');
+    audio.type = 'text'; audio.value = src.audio; audio.placeholder = 'Micrófono (0 = primero)';
+    audio.addEventListener('input', () => { src.audio = audio.value; });
+    row.append(video, audio);
+    sourceExtra.appendChild(row);
+  } else if (cfg.source.kind === 'screen') {
+    const src = cfg.source;
+    const note = document.createElement('div');
+    note.className = 'live-note';
+    note.textContent = 'Comparte tu pantalla completa. En Mac, la primera vez pide permiso de Grabación de pantalla.';
+    const row = document.createElement('span');
+    row.className = 'tools-row';
+    const audio = document.createElement('input');
+    audio.type = 'text'; audio.value = src.audio; audio.placeholder = 'Micrófono (0 = primero)';
+    audio.addEventListener('input', () => { src.audio = audio.value; });
+    row.appendChild(audio);
+    sourceExtra.append(note, row);
+  } else {
+    const src = cfg.source;
+    const row = document.createElement('span');
+    row.className = 'tools-row';
+    const path = document.createElement('input');
+    path.type = 'text'; path.value = src.path; path.placeholder = 'Ruta del archivo de video (ej. /Users/tu/Video.mp4)';
+    path.addEventListener('input', () => { src.path = path.value; });
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = 'video/*';
+    picker.setAttribute('aria-label', 'Elegir archivo de video');
+    picker.addEventListener('change', () => {
+      const file = picker.files?.[0] as (File & { path?: string }) | undefined;
+      if (file?.path) { src.path = file.path; path.value = file.path; }
+      else if (file) showMessage(`Elegiste ${file.name}; pega su ruta completa en el campo para transmitirlo.`, true);
+    });
+    row.append(path, picker);
+    sourceExtra.appendChild(row);
+  }
+  box.appendChild(sourceExtra);
+
+  // Calidad
+  const qualityRow = document.createElement('span');
+  qualityRow.className = 'tools-row';
+  const qualityLabel = document.createElement('span');
+  qualityLabel.textContent = 'Calidad:';
+  const qualitySel = document.createElement('select');
+  qualitySel.setAttribute('aria-label', 'Calidad del live');
+  qualitySel.append(
+    new Option('1080p30', '1080p30'), new Option('1080p60', '1080p60'),
+    new Option('720p', '720p30'), new Option('Vertical 1080×1920', 'vertical'),
+  );
+  const currentQ = Object.entries(LIVE_QUALITIES)
+    .find(([, [w, h, f]]) => w === cfg.width && h === cfg.height && f === cfg.fps);
+  qualitySel.value = currentQ ? currentQ[0] : '1080p30';
+  qualitySel.addEventListener('change', () => {
+    const [w, h, f, kbps] = LIVE_QUALITIES[qualitySel.value];
+    cfg.width = w; cfg.height = h; cfg.fps = f; cfg.video_kbps = kbps;
+  });
+  qualityRow.append(qualityLabel, qualitySel);
+  box.appendChild(qualityRow);
+
+  // 2) DESTINOS
+  const destTitle = document.createElement('h4');
+  destTitle.className = 'live-section';
+  destTitle.textContent = '2 · DESTINOS — ¿a qué redes sale? (activa y pega la key de cada una)';
+  box.appendChild(destTitle);
+  for (const dest of cfg.destinations) {
+    const card = document.createElement('div');
+    card.className = 'live-dest';
+    const head = document.createElement('label');
+    head.className = 'live-dest-head';
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.checked = dest.enabled;
+    toggle.addEventListener('change', () => { dest.enabled = toggle.checked; });
+    head.append(toggle, document.createTextNode(dest.name));
+    const serverRow = document.createElement('span');
+    serverRow.className = 'tools-row';
+    const server = document.createElement('input');
+    server.type = 'text'; server.value = dest.server; server.spellcheck = false;
+    server.placeholder = 'Servidor rtmp://…';
+    server.setAttribute('aria-label', `Servidor de ${dest.name}`);
+    server.addEventListener('input', () => { dest.server = server.value; });
+    serverRow.appendChild(server);
+    const keyRow = document.createElement('span');
+    keyRow.className = 'tools-row';
+    const key = document.createElement('input');
+    key.type = 'password'; key.value = dest.key; key.spellcheck = false;
+    key.placeholder = 'Stream key';
+    key.autocomplete = 'off';
+    key.setAttribute('aria-label', `Stream key de ${dest.name}`);
+    key.addEventListener('input', () => { dest.key = key.value; });
+    const show = document.createElement('button');
+    show.textContent = 'Mostrar';
+    show.addEventListener('click', () => {
+      key.type = key.type === 'password' ? 'text' : 'password';
+      show.textContent = key.type === 'password' ? 'Mostrar' : 'Ocultar';
+    });
+    keyRow.append(key, show);
+    card.append(head, serverRow, keyRow);
+    if (dest.note) {
+      const note = document.createElement('div');
+      note.className = 'live-note';
+      note.textContent = dest.note;
+      card.appendChild(note);
+    }
+    box.appendChild(card);
+  }
+
+  const actions = document.createElement('span');
+  actions.className = 'tools-row';
+  const startBtn = document.createElement('button');
+  startBtn.id = 'live-start';
+  startBtn.className = 'primary';
+  startBtn.textContent = `▶ Iniciar live (${profile.name})`;
+  startBtn.addEventListener('click', () => {
+    void invoke('live_start', { profile })
+      .then(() => { showMessage(`Live de ${profile.name} iniciado.`, false); void pollLive(); })
+      .catch((e: unknown) => showMessage(String(e), true));
+  });
+  const stopBtn = document.createElement('button');
+  stopBtn.id = 'live-stop';
+  stopBtn.className = 'danger';
+  stopBtn.textContent = '■ Detener';
+  stopBtn.addEventListener('click', () => {
+    void invoke('live_stop', { profileId: profile.id })
+      .then(() => { showMessage(`Live de ${profile.name} detenido.`, false); void pollLive(); })
+      .catch((e: unknown) => showMessage(String(e), true));
+  });
+  const saveBtn = document.createElement('button');
+  saveBtn.textContent = 'Guardar perfil';
+  saveBtn.addEventListener('click', () => {
+    void invoke('live_save_profile', { profile })
+      .then(() => showMessage(`Perfil ${profile.name} guardado en esta computadora.`, false))
+      .catch((e: unknown) => showMessage(String(e), true));
+  });
+  const statusEl = document.createElement('span');
+  statusEl.id = 'live-status';
+  statusEl.className = 'live-status';
+  statusEl.textContent = 'Sin transmitir';
+  actions.append(startBtn, stopBtn, saveBtn, statusEl);
+  box.appendChild(actions);
+  const logEl = document.createElement('div');
+  logEl.id = 'live-log';
+  logEl.className = 'live-log';
+  logEl.textContent = 'El log de este perfil aparece aquí (sin stream keys).';
+  box.appendChild(logEl);
+  void pollLive();
+  if (livePoll === undefined) {
+    livePoll = window.setInterval(() => { void pollLive(); }, 2000);
+  }
+}
+async function pollLive(): Promise<void> {
+  const statusEl = document.getElementById('live-status');
+  if (!statusEl) return;
+  let status: LiveStatus;
+  try {
+    status = await invoke<LiveStatus>('live_status');
+  } catch {
+    return;
+  }
+  const mine = status.profiles.find((p) => p.profile_id === liveSelectedId);
+  const othersLive = status.profiles.filter((p) => p.running && p.profile_id !== liveSelectedId).length;
+  statusEl.textContent = mine?.running
+    ? '🔴 EN VIVO'
+    : othersLive ? `Sin transmitir (otros ${othersLive} en vivo)` : 'Sin transmitir';
+  statusEl.classList.toggle('on', Boolean(mine?.running));
+  const warn = document.getElementById('live-ffmpeg-warn');
+  if (warn) warn.hidden = status.ffmpeg_ok;
+  const startBtn = document.getElementById('live-start') as HTMLButtonElement | null;
+  if (startBtn) startBtn.disabled = Boolean(mine?.running) || !status.ffmpeg_ok;
+  const logEl = document.getElementById('live-log');
+  if (logEl && mine && mine.log.length) {
+    const nearBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+    logEl.textContent = mine.log.join('\n');
+    if (nearBottom) logEl.scrollTop = logEl.scrollHeight;
+  }
+}
 async function openTools(): Promise<void> {
   await refreshLayout(true, true);
   renderToolsTabs();
   renderTagFilter();
   renderTemplates();
   renderToolsLists();
+  await renderLive();
   await renderSharedProfiles();
   await renderControlApi();
   await renderCommandQueue();
@@ -2417,6 +2765,12 @@ async function openTools(): Promise<void> {
     await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
   }
   toolsDialog.hidden = false;
+  try {
+    if (sessionStorage.getItem('musehub-open-live') === '1') {
+      sessionStorage.removeItem('musehub-open-live');
+      document.getElementById('live-title')?.scrollIntoView({ block: 'start' });
+    }
+  } catch { /* sin scroll, el panel Live sigue en Herramientas */ }
 }
 async function closeTools(): Promise<void> {
   if (IS_PANEL) { await getCurrentWindow().close(); return; }
@@ -2427,6 +2781,10 @@ async function closeTools(): Promise<void> {
   await refreshLayout(true);
 }
 document.getElementById('open-tools')?.addEventListener('click', () => void openPanel('tools'));
+document.getElementById('open-live')?.addEventListener('click', () => {
+  try { sessionStorage.setItem('musehub-open-live', '1'); } catch { /* panel igual abre */ }
+  void openPanel('tools');
+});
 document.getElementById('tools-close')?.addEventListener('click', () => void closeTools());
 document.getElementById('tools-select-all')?.addEventListener('click', () => {
   toolsDialog.querySelectorAll<HTMLInputElement>('.tool-tab-check').forEach((c) => { c.checked = true; });
