@@ -264,3 +264,26 @@ button.tab-btn {
 }
 .cell-scrollbar:active { cursor:grabbing; }
 .tab-header { z-index:6; }
+
+
+/* Selector de links externos (v0.6.1) */
+.link-dialog {
+  position: fixed; inset: 0; z-index: 50;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(14, 7, 24, 0.82);
+}
+.link-dialog[hidden] { display: none; }
+.link-dialog-box {
+  display: flex; flex-direction: column; gap: 10px;
+  width: min(460px, 90vw); padding: 20px;
+  background: #191830; border: 2px solid #A259FF; border-radius: 14px;
+  color: #fff; font-family: inherit;
+}
+.link-dialog-box h2 { margin: 0; font-size: 18px; }
+.link-dialog-url { margin: 0; word-break: break-all; color: #C9A4FF; font-size: 13px; }
+.link-dialog-box label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.link-dialog-box button, .link-dialog-box select {
+  padding: 10px 12px; border-radius: 8px; border: 1px solid #A259FF;
+  background: #241243; color: #fff; cursor: pointer; font-size: 14px;
+}
+.link-dialog-box button.primary { background: #A259FF; font-weight: 700; }
