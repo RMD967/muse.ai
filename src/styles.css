@@ -455,3 +455,18 @@ input.tab-pos { width: 38px; flex: none; background: #241b3d; color: #fff; borde
 input.tab-pos:focus { border-color: #a259ff; outline: none; }
 .drop-target { outline: 2px solid #ffd166; outline-offset: -2px; }
 .list-row { cursor: grab; }
+
+/* v0.6.18 categorías + flotador + número angosto + toolbar visible */
+.cat-label { flex:0 0 auto; font-size:10px; font-weight:900; letter-spacing:.12em; text-transform:uppercase; color:#c9a4ff; border:1px solid #3a3760; border-radius:999px; padding:3px 7px; background:#191830; }
+.control-bar { border:2px solid #a259ff; border-radius:14px; margin:6px 8px 0; height:calc(var(--control-bar-height) - 6px); box-shadow:0 6px 24px rgba(0,0,0,.45); }
+.grid-area { top:var(--control-bar-height); }
+input.tab-pos { width:26px; min-width:26px; padding:1px 0; font-size:11px; border-radius:5px; -moz-appearance:textfield; appearance:textfield; }
+input.tab-pos::-webkit-outer-spin-button, input.tab-pos::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
+.list-row input.tab-pos { width:26px; }
+.tab-header { z-index:8; }
+.group-window-buttons { display:inline-flex; gap:5px; align-items:center; flex-wrap:nowrap; overflow-x:auto; max-width:340px; scrollbar-width:thin; }
+button.group-window-btn { padding:7px 9px; font-size:12.5px; border-width:2px; border-radius:999px; }
+body.panel-floater { overflow:hidden; background:#191830; }
+body.panel-floater .control-bar { display:flex !important; height:100vh; margin:0; border-radius:0; align-content:center; }
+body.panel-floater .grid-area, body.panel-floater .link-dialog { display:none !important; }
+body.panel-floater #open-floater { display:none; }

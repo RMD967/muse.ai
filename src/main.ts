@@ -8,7 +8,7 @@ const OWN_LABEL = getCurrentWindow().label;
  * sin tapar su cuadrícula ni esconder bots. */
 const PANEL_PARAMS = new URLSearchParams(window.location.search);
 const PANEL_KIND = PANEL_PARAMS.get('panel') ?? '';
-const IS_PANEL = ['tools', 'groups', 'list'].includes(PANEL_KIND);
+const IS_PANEL = ['tools', 'groups', 'list', 'floater'].includes(PANEL_KIND);
 const WINDOW_LABEL = IS_PANEL
   ? (PANEL_PARAMS.get('source') || 'main')
   : OWN_LABEL;
@@ -124,6 +124,28 @@ const gridAreaEl = document.querySelector('.grid-area') as HTMLElement;
 let scrollY = 0;
 let maxScroll = 0;
 let scrollQueued = false;
+let snapTimer: number | undefined;
+/** Alto de fila actual: el scroll encaja por fila (v0.6.18) para que
+ * la toolbar de cada contenedor nunca quede cortada arriba; antes la
+ * fila parcial de arriba se veía tapada y solo la de abajo se veía bien. */
+function rowHeight(): number {
+  const tabs = layout?.tabs ?? [];
+  const width = headersEl.clientWidth || gridAreaEl.clientWidth;
+  const height = headersEl.clientHeight || gridAreaEl.clientHeight;
+  if (!tabs.length || !width || !height) return 0;
+  const rects = cellRects(tabs.length, -1, width, height, layout?.preset ?? 'libre');
+  return rects[0]?.h ?? 0;
+}
+function snapScroll(): void {
+  const rh = rowHeight();
+  if (!rh || maxScroll <= 0) return;
+  const snapped = Math.min(maxScroll, Math.round(scrollY / rh) * rh);
+  if (Math.abs(snapped - scrollY) > 1) applyScroll(snapped);
+}
+function scheduleSnap(): void {
+  window.clearTimeout(snapTimer);
+  snapTimer = window.setTimeout(snapScroll, 140);
+}
 function applyScroll(next: number): void {
   // Suavidad (v0.6.4): la rueda dispara decenas de eventos por segundo;
   // se junta todo en un solo render + un solo invoke por frame.
@@ -468,7 +490,7 @@ function renderHeaders(): void {
           ),
       ),
     );
-    row1.appendChild(
+    row2.appendChild(
       headerButton('⌫', `Borrar cookies y datos de la pestaña ${tab.slot}`, () =>
         void tabAction(
           'clear_tab_data',
@@ -477,19 +499,19 @@ function renderHeaders(): void {
         ),
       ),
     );
-    row1.appendChild(
+    row2.appendChild(
       headerButton(tab.suspended ? '▶' : '⏸', tab.suspended ? 'Reanudar pestaña' : 'Suspender pestaña', () =>
         void tabAction('suspend_tab', { label: tab.label, suspend: !tab.suspended },
           tab.suspended ? `Pestaña ${tab.slot} reanudada.` : `Pestaña ${tab.slot} suspendida.`),
       ),
     );
-    row1.appendChild(
+    row2.appendChild(
       headerButton(tab.muted ? '🔊' : '🔇', tab.muted ? 'Quitar silencio' : 'Silenciar pestaña', () =>
         void tabAction('set_tab_muted', { label: tab.label, muted: !tab.muted },
           tab.muted ? `Pestaña ${tab.slot} con sonido.` : `Pestaña ${tab.slot} silenciada.`),
       ),
     );
-    row1.appendChild(
+    row2.appendChild(
       headerButton('✕', `Cerrar pestaña ${tab.slot} (la sesión se guarda)`, () =>
         void tabAction(
           'close_tab',
@@ -560,6 +582,13 @@ function renderHeaders(): void {
           false))
         .catch((error: unknown) => showMessage(String(error), true));
     }));
+    // Fila 2 ordenada por categoría: navegación/URL primero, sesión al final.
+    if (row2.children.length === 11) {
+      const kids = [...row2.children];
+      row2.replaceChildren(...[4,5,6,7,8,9,10,0,1,2,3].map((i) => kids[i]));
+    }
+    row1.setAttribute('aria-label', 'Contenedor: número, identidad y vista');
+    row2.setAttribute('aria-label', 'Contenedor: navegación, URL y sesión');
     header.append(row1, row2);
 
     // Barra de scroll individual de esta celda (v0.6.0): franja
@@ -669,6 +698,9 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   } catch {
     // La barra sigue usable aunque falle la consulta.
   }
+  if (layout && !scrollQueued && !IS_PANEL && Math.abs((layout.scroll_y ?? 0) - scrollY) > 2) {
+    scrollY = layout.scroll_y ?? 0;
+  }
   if (layout && presetEl.value !== layout.preset) presetEl.value = layout.preset;
   if (layout?.default_url && document.activeElement !== urlInput && !urlInput.dataset.touched) {
     urlInput.value = layout.default_url;
@@ -750,10 +782,10 @@ presetEl.addEventListener('change', () => {
     .finally(() => void refreshLayout());
 });
 document.getElementById('scroll-up')?.addEventListener('click', () =>
-  applyScroll(scrollY - gridAreaEl.clientHeight * 0.8),
+  applyScroll(scrollY - (rowHeight() || gridAreaEl.clientHeight * 0.8)),
 );
 document.getElementById('scroll-down')?.addEventListener('click', () =>
-  applyScroll(scrollY + gridAreaEl.clientHeight * 0.8),
+  applyScroll(scrollY + (rowHeight() || gridAreaEl.clientHeight * 0.8)),
 );
 gridAreaEl.addEventListener('wheel', (event) => {
   if (maxScroll <= 0) return;
@@ -762,6 +794,7 @@ gridAreaEl.addEventListener('wheel', (event) => {
   event.preventDefault();
   const unit = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? gridAreaEl.clientHeight : 1;
   applyScroll(scrollY + event.deltaY * unit);
+  scheduleSnap();
 }, { passive: false });
 let dragStartY: number | null = null;
 let dragStartScroll = 0;
@@ -775,7 +808,7 @@ thumbEl.addEventListener('pointermove', (event) => {
   const track = scrollbarEl.clientHeight - thumbEl.clientHeight;
   if (track > 0) applyScroll(dragStartScroll + ((event.clientY - dragStartY) / track) * maxScroll);
 });
-thumbEl.addEventListener('pointerup', () => { dragStartY = null; });
+thumbEl.addEventListener('pointerup', () => { dragStartY = null; snapScroll(); });
 scrollbarEl.addEventListener('pointerdown', (event) => {
   if (event.target === thumbEl) return;
   const rect = scrollbarEl.getBoundingClientRect();
@@ -1805,12 +1838,13 @@ window.addEventListener('keydown', (event) => {
 });
 
 /** Grupos persistentes + paneles en ventana aparte (v0.6.15). */
-async function openPanel(kind: 'tools' | 'groups' | 'list'): Promise<void> {
+async function openPanel(kind: 'tools' | 'groups' | 'list' | 'floater'): Promise<void> {
   try {
     await invoke('open_panel_window', { kind, sourceWindowLabel: WINDOW_LABEL });
     showMessage(
       kind === 'tools' ? 'Herramientas en ventana aparte.'
         : kind === 'groups' ? 'Grupos en ventana aparte.'
+        : kind === 'floater' ? 'Flotador abierto: opciones siempre arriba.'
         : 'Lista en ventana aparte.',
       false,
     );
@@ -1843,6 +1877,25 @@ function renderGroupChips(): void {
     mkChip('', 'Todos', '#a259ff', tabs.length),
     ...groups().map((g) => mkChip(g.id, g.name, g.color, g.here)),
   );
+  const winBox = document.getElementById('group-window-buttons');
+  if (winBox) {
+    winBox.replaceChildren(...groups().map((g) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'group-window-btn';
+      b.style.borderColor = g.color;
+      b.textContent = `↗ ${g.name}`;
+      b.title = `Abrir la ventana separada de ${g.name} (sus bots, sesión intacta)`;
+      b.setAttribute('aria-label', b.title);
+      b.addEventListener('click', () => {
+        void invoke<string>('open_bot_group', { groupId: g.id })
+          .then(() => showMessage(`Ventana de ${g.name} abierta; perfiles intactos.`, false))
+          .catch((e: unknown) => showMessage(String(e), true))
+          .finally(() => void refreshLayout(true));
+      });
+      return b;
+    }));
+  }
   const active = activeGroup();
   broadcastAllEl.textContent = active ? `Enviar a ${active.name}` : 'Enviar a todas';
   broadcastTextEl.placeholder = active
@@ -1966,6 +2019,7 @@ function renderGroupsPanel(): void {
 }
 
 document.getElementById('open-groups')?.addEventListener('click', () => void openPanel('groups'));
+document.getElementById('open-floater')?.addEventListener('click', () => void openPanel('floater'));
 document.getElementById('groups-close')?.addEventListener('click', () => {
   if (IS_PANEL) void getCurrentWindow().close();
   else groupsDialog.hidden = true;
@@ -1985,14 +2039,15 @@ document.getElementById('new-group-create')?.addEventListener('click', () => {
 
 /** Arranque de panel en ventana aparte: solo su panel, sin cuadrícula. */
 if (IS_PANEL) {
-  document.title = PANEL_KIND === 'tools'
+  document.title = PANEL_KIND === 'floater' ? 'Muse Hub — Flotador' : PANEL_KIND === 'tools'
     ? 'Muse Hub — Herramientas'
     : PANEL_KIND === 'groups'
       ? 'Muse Hub — Grupos'
       : 'Muse Hub — Lista de bots';
   void (async () => {
     await refreshLayout(true, true);
-    if (PANEL_KIND === 'tools') await openTools();
+    if (PANEL_KIND === 'floater') { /* solo la barra categorizada, flotando */ }
+    else if (PANEL_KIND === 'tools') await openTools();
     else if (PANEL_KIND === 'groups') {
       groupsDialog.hidden = false;
       renderGroupsPanel();

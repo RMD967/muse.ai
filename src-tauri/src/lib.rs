@@ -3372,6 +3372,9 @@ async fn open_panel_window(
         "tools" => ("Herramientas", 880.0, 920.0),
         "groups" => ("Grupos", 780.0, 920.0),
         "list" => ("Lista de bots", 1020.0, 920.0),
+        // Flotador (v0.6.18): opciones categorizadas en ventana
+        // pequeña siempre arriba; opera sobre la ventana origen.
+        "floater" => ("Flotador", 1240.0, 240.0),
         _ => return Err("Panel desconocido.".into()),
     };
     let source_title = {
@@ -3416,10 +3419,16 @@ async fn open_panel_window(
     let url = format!("index.html?panel={kind}&source={source_window_label}");
     let full_title = format!("Muse Hub — {title} · {source_title}");
     on_main(&app, move |app| {
-        WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App(url.into()))
+        let mut builder = WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App(url.into()))
             .title(full_title)
             .inner_size(width, height)
-            .min_inner_size(560.0, 480.0)
+            .min_inner_size(560.0, 480.0);
+        if kind == "floater" {
+            builder = builder
+                .min_inner_size(720.0, 190.0)
+                .always_on_top(true);
+        }
+        builder
             .build()
             .map(|_| ())
             .map_err(|e| format!("No se pudo abrir el panel: {e}"))

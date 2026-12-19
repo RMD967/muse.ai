@@ -10,12 +10,13 @@
     <!-- Barra de control: alto fijo de 150px. Rust reserva esta franja y
          acomoda las pestañas (webviews hijos nativos) debajo de ella.
          El alto debe coincidir con CONTROL_BAR_HEIGHT en lib.rs. -->
-    <header class="control-bar">
+    <header class="control-bar" aria-label="Opciones de Muse Hub por categoría">
       <div class="brand">
         <h1>Muse Hub</h1>
         <p class="subtitle">Cada pestaña, sus propias cookies.</p>
       </div>
 
+      <span class="cat-label" title="Opciones de esta ventana">Ventana</span>
       <input
         id="url"
         type="url"
@@ -59,8 +60,9 @@
 
       <p id="message" class="message" role="status"></p>
 
-      <!-- Enviar a todas (v0.6.7) + herramientas -->
+      <!-- Categorías v0.6.18: Ventana | Mensaje/búsqueda | Grupos y ventanas. Las opciones de cada contenedor viven en su propia toolbar. -->
       <div class="broadcast-bar">
+        <span class="cat-label" title="Mensaje y búsqueda en esta ventana">Mensaje</span>
         <input id="broadcast-text" type="text" placeholder="Mensaje para todas las Muse…" autocomplete="off" aria-label="Mensaje para todas" />
         <button id="broadcast-all" class="primary" title="Enviar a todas las pestañas muse.ai de esta ventana">Enviar a todas</button>
         <button id="broadcast-pause" hidden title="Pausar/reanudar envío gota a gota">⏸ Pausar</button>
@@ -69,7 +71,10 @@
         <button id="restore-grid" class="restore-grid" hidden title="Salir del modo enfocado (Esc)">⊞ Restaurar cuadrícula</button>
         <input id="search-tab" type="search" placeholder="Buscar bot, cuenta…" autocomplete="off" aria-label="Buscar bot por nombre, cuenta, etiqueta o URL" />
         <span id="search-count" class="search-count" role="status" aria-live="polite"></span>
+        <span class="cat-label" title="Grupos: clic activa su toolbar; ↗ abre su ventana separada">Grupos</span>
         <span id="group-chips" class="group-chips" role="group" aria-label="Grupos de bots: clic activa la toolbar de ese grupo"></span>
+        <span id="group-window-buttons" class="group-window-buttons" role="group" aria-label="Abrir ventana separada de cada grupo"></span>
+        <button id="open-floater" title="Opciones de Muse Hub en ventana flotante siempre arriba">Flotador</button>
         <button id="open-groups" title="Grupos persistentes en ventana aparte">Grupos</button>
         <button id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
         <button id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>

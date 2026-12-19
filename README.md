@@ -11,6 +11,7 @@ cookies**, como si cada una fuera un navegador distinto.
   abrir o cerrar pestañas y al cambiar el tamaño de la ventana.
 - Máximo **50 pestañas** a la vez.
 - **Buscar** sube temporalmente las coincidencias al frente (la primera al primer recuadro); al borrar la búsqueda cada pestaña vuelve a su lugar original.
+- **Categorías separadas (v0.6.18)**: barra Ventana | Mensaje | Grupos; cada contenedor trae su toolbar (identidad/vista + navegación/URL/sesión) con número angosto; **Flotador** abre las opciones en ventana siempre arriba; ↗ abre la ventana separada de cada grupo. El scroll encaja por fila para que ninguna toolbar quede cortada arriba.
 - **Reorganizar**: arrastra el encabezado (⠿) o la fila en Lista, o escribe otro número en el cuadro de número de la pestaña y Enter. El número es el lugar (1..n); la sesión/perfil de cada pestaña no cambia al moverla.
 
 Sirve para probar una app con varias sesiones al mismo tiempo desde un solo
