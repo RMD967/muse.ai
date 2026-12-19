@@ -1,4 +1,4 @@
-//! Muse Hub v0.6.1: cuadrícula de pestañas por ventana, cada pestaña
+//! Muse Hub v0.6.5: cuadrícula de pestañas por ventana, cada pestaña
 //! con cookies propias; grupos = ventanas nuevas independientes;
 //! estado persistido en disco para restaurar al reabrir la app.
 //!
@@ -46,6 +46,26 @@ struct TabInfo {
     zoom: f64,
     #[serde(default)]
     url: String,
+    /// Perfil original (ventana+slot) cuando la pestaña se movió a un
+    /// grupo (v0.6.5): conserva cookies/sesión aunque cambie de ventana.
+    /// 0 = usar la ventana y slot actuales.
+    #[serde(default)]
+    profile_index: u64,
+    #[serde(default)]
+    profile_slot: u64,
+}
+
+impl TabInfo {
+    fn new(slot: u64, label: String, url: String) -> Self {
+        Self { slot, label, zoom: 1.0, url, profile_index: 0, profile_slot: 0 }
+    }
+    fn effective_profile(&self, window_index: u64) -> (u64, u64) {
+        if self.profile_index > 0 && self.profile_slot > 0 {
+            (self.profile_index, self.profile_slot)
+        } else {
+            (window_index, self.slot)
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -111,21 +131,59 @@ fn state_path(app: &AppHandle) -> Option<std::path::PathBuf> {
 }
 
 fn save_state(app: &AppHandle, state: &AppState) {
+    // Escritura atómica (v0.6.5): si la app crashea a mitad de guardar,
+    // state.json no queda corrupto y no entra en loop de crash al abrir.
     if let Some(path) = state_path(app) {
         if let Ok(json) = serde_json::to_string_pretty(state) {
-            let _ = std::fs::write(path, json);
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
         }
     }
+}
+
+/// Limpia un estado restaurado (v0.6.5): duplicados, slots fuera de
+/// rango, zoom NaN o presets inválidos tumbaban el relayout al abrir.
+fn sanitize_state(mut state: AppState) -> AppState {
+    let mut seen_windows = HashSet::new();
+    state.windows.retain(|w| seen_windows.insert(w.label.clone()));
+    if !state.windows.iter().any(|w| w.label == "main") {
+        state.windows.insert(0, WindowState::new("main", 1));
+    }
+    let mut max_index = 1u64;
+    for win in state.windows.iter_mut() {
+        if win.index == 0 { win.index = max_index + 1; }
+        max_index = max_index.max(win.index);
+        if !matches!(win.preset.as_str(), "16:9" | "9:16" | "1:1") {
+            win.preset = "libre".into();
+        }
+        let mut seen_slots = HashSet::new();
+        let mut seen_labels = HashSet::new();
+        win.tabs.retain(|t| {
+            t.slot >= 1 && t.slot <= MAX_TABS as u64
+                && seen_slots.insert(t.slot)
+                && seen_labels.insert(t.label.clone())
+                && (t.url.starts_with("http://") || t.url.starts_with("https://"))
+        });
+        win.tabs.truncate(MAX_TABS);
+        for tab in win.tabs.iter_mut() {
+            if !tab.zoom.is_finite() { tab.zoom = 1.0; }
+            tab.zoom = tab.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        }
+        win.tabs.sort_by_key(|t| t.slot);
+        win.focused_label = None;
+        win.scroll_y = 0.0;
+    }
+    state.next_group = state.next_group.max(max_index + 1).max(2);
+    state
 }
 
 fn load_state(app: &AppHandle) -> AppState {
     if let Some(path) = state_path(app) {
         if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(mut state) = serde_json::from_str::<AppState>(&text) {
-                if !state.windows.iter().any(|w| w.label == "main") {
-                    state.windows.insert(0, WindowState::new("main", 1));
-                }
-                return state;
+            if let Ok(state) = serde_json::from_str::<AppState>(&text) {
+                return sanitize_state(state);
             }
         }
     }
@@ -252,6 +310,25 @@ fn schedule_relayout(app: &AppHandle, window_label: &str) {
     });
 }
 
+/// Ejecuta trabajo de UI en el hilo principal y espera el resultado
+/// (v0.6.5, anti-crash): los comandos async corren fuera del hilo
+/// principal y AppKit/WKWebView crashea si add_child/close/set_position
+/// se llaman desde otro hilo con muchas pestañas. TODO lo que toca
+/// ventanas/webviews pasa por aquí (o por schedule_relayout).
+fn on_main<T: Send + 'static>(
+    app: &AppHandle,
+    f: impl FnOnce(AppHandle) -> T + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f(handle));
+    })
+    .map_err(|e| format!("No se pudo usar el hilo principal: {e}"))?;
+    rx.recv_timeout(std::time::Duration::from_secs(15))
+        .map_err(|_| "La ventana no respondió; inténtalo otra vez.".to_string())
+}
+
 /// Suavidad (v0.6.4): último rect/visibilidad aplicado a cada webview.
 /// relayout corre en cada scroll/resize; sin esto mandaba
 /// set_position+set_size+show a TODAS las pestañas (25-50 llamadas a
@@ -320,19 +397,31 @@ fn relayout(app: &AppHandle, window_label: &str) {
             }
             continue;
         }
-        let x = cx + GAP / 2.0;
-        // Encabezado fijo: si la celda está parcial arriba, el webview
-        // empieza debajo del encabezado pegado al borde (HEADER_HEIGHT).
-        let header_top = (cell_top + GAP / 2.0).clamp(0.0, (area_height - HEADER_HEIGHT).max(0.0));
-        let mut y = CONTROL_BAR_HEIGHT + header_top + HEADER_HEIGHT;
-        // Ancho menos la franja de scroll individual de la celda.
-        let w = (cw - GAP - CELL_SCROLL_W).max(1.0);
-        let mut h = (CONTROL_BAR_HEIGHT + cell_bottom - GAP / 2.0 - y).max(1.0);
-        if y < CONTROL_BAR_HEIGHT + HEADER_HEIGHT {
-            h = (h - (CONTROL_BAR_HEIGHT + HEADER_HEIGHT - y)).max(1.0);
-            y = CONTROL_BAR_HEIGHT + HEADER_HEIGHT;
-        }
-        if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 1.0 || h < 1.0 {
+        // Recorte a los bordes (v0.6.5): el webview NUNCA tapa la barra
+        // superior ni se sale por derecha/abajo, y su encabezado (HTML,
+        // debajo del webview nativo) siempre queda en la franja libre
+        // encima de él. Encabezado pegado solo si la celda está parcial
+        // arriba; si la celda aún no entra por abajo, se oculta (antes
+        // el clamp lo pegaba al borde inferior y tapaba otras celdas).
+        let header_top = if cell_top < 0.0 { 0.0 } else { cell_top + GAP / 2.0 };
+        let y = CONTROL_BAR_HEIGHT + header_top + HEADER_HEIGHT;
+        let bottom = (CONTROL_BAR_HEIGHT + cell_bottom - GAP / 2.0)
+            .min(CONTROL_BAR_HEIGHT + area_height);
+        let x = (cx + GAP / 2.0).max(0.0);
+        let right = (cx + cw - GAP / 2.0 - CELL_SCROLL_W).min(width);
+        let w = right - x;
+        let h = bottom - y;
+        if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 8.0 || h < 8.0 {
+            let was_visible = layout_cache()
+                .lock()
+                .map(|c| c.get(&tab.label).map(|v| v.4).unwrap_or(true))
+                .unwrap_or(true);
+            if was_visible {
+                let _ = webview.hide();
+                if let Ok(mut cache) = layout_cache().lock() {
+                    cache.insert(tab.label.clone(), (0, 0, 0, 0, false));
+                }
+            }
             continue;
         }
         // Saltar pestañas cuyo rect no cambió (v0.6.4): en un scroll
@@ -444,7 +533,8 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
             continue;
         }
         let Ok(url) = normalize_url(&tab.url) else { continue };
-        let profile = profile_id(window_index, tab.slot);
+        let (p_index, p_slot) = tab.effective_profile(window_index);
+        let profile = profile_id(p_index, p_slot);
         let app_for_link = app.clone();
         let win_for_link = window_label.to_string();
         let result = window.add_child(
@@ -475,12 +565,35 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
     opened
 }
 
+/// Crea pestañas en tandas de 5 (v0.6.5, anti-crash/suavidad): abrir
+/// 25-50 WKWebView de golpe al restaurar o con +20 congela/crashea
+/// AppKit. Cada tanda va al hilo principal con una pausa corta.
+fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) {
+    for (i, chunk) in tabs.chunks(5).enumerate() {
+        let handle = app.clone();
+        let label = window_label.to_string();
+        let chunk: Vec<TabInfo> = chunk.to_vec();
+        std::thread::spawn(move || {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(150 * i as u64));
+            }
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                spawn_tabs(&h, &label, &chunk, window_index);
+            });
+        });
+    }
+    if tabs.is_empty() {
+        schedule_relayout(app, window_label);
+    }
+}
+
 fn watch_resize(app: &AppHandle, window_label: &str) {
     if let Some(window) = app.get_window(window_label) {
         let handle = app.clone();
         let label = window_label.to_string();
         window.on_window_event(move |event| {
-            if let WindowEvent::Resized(_) = event {
+            if matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
                 schedule_relayout(&handle, &label);
             }
         });
@@ -505,12 +618,7 @@ async fn open_tabs(
         let mut jobs = Vec::new();
         for _ in 0..to_open {
             let Some(slot) = win.free_slot() else { break };
-            let tab = TabInfo {
-                slot,
-                label: tab_label(&win.label, slot),
-                zoom: 1.0,
-                url: url.to_string(),
-            };
+            let tab = TabInfo::new(slot, tab_label(&win.label, slot), url.to_string());
             win.tabs.push(tab.clone());
             jobs.push(tab);
         }
@@ -520,14 +628,8 @@ async fn open_tabs(
     if jobs.is_empty() {
         return Err(format!("Ya llegaste al límite de {MAX_TABS} pestañas en esta ventana."));
     }
-    let opened = spawn_tabs(&app, &window_label, &jobs, index);
-    if opened < jobs.len() as u32 {
-        let failed: Vec<String> = jobs.iter().filter(|t| app.get_webview(&t.label).is_none()).map(|t| t.label.clone()).collect();
-        let _ = with_window(&state, &window_label, |win| win.tabs.retain(|t| !failed.contains(&t.label)));
-        if opened == 0 {
-            return Err("No se pudo abrir la pestaña.".into());
-        }
-    }
+    let opened = jobs.len() as u32;
+    spawn_tabs_staggered(&app, &window_label, &jobs, index);
     persist(&app);
     Ok(opened)
 }
@@ -552,21 +654,123 @@ async fn open_group(
         let mut win = WindowState::new(&label, index);
         let mut jobs = Vec::new();
         for slot in 1..=count as u64 {
-            let tab = TabInfo { slot, label: tab_label(&label, slot), zoom: 1.0, url: url.to_string() };
+            let tab = TabInfo::new(slot, tab_label(&label, slot), url.to_string());
             win.tabs.push(tab.clone());
             jobs.push(tab);
         }
         guard.windows.push(win);
         (label, index, jobs)
     };
-    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
-        .title(format!("Muse Hub — Grupo {index}"))
-        .inner_size(1400.0, 900.0)
-        .min_inner_size(800.0, 600.0)
-        .build()
-        .map_err(|e| format!("No se pudo crear la ventana del grupo: {e}"))?;
+    let label2 = label.clone();
+    on_main(&app, move |app| {
+        WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App("index.html".into()))
+            .title(format!("Muse Hub — Grupo {index}"))
+            .inner_size(1400.0, 900.0)
+            .min_inner_size(800.0, 600.0)
+            .build()
+            .map(|_| ())
+            .map_err(|e| format!("No se pudo crear la ventana del grupo: {e}"))
+    })??;
     watch_resize(&app, &label);
-    spawn_tabs(&app, &label, &jobs, index);
+    spawn_tabs_staggered(&app, &label, &jobs, index);
+    persist(&app);
+    Ok(label)
+}
+
+/// Grupo con pestañas existentes elegidas (v0.6.5): Damian escoge cuáles
+/// pestañas de esta ventana se lleva al grupo. Se MUEVEN (salen de aquí)
+/// conservando su perfil original, o sea cookies y sesión intactas.
+/// `count` = pestañas nuevas además de las movidas.
+#[tauri::command]
+async fn open_group_with_tabs(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    source_window_label: String,
+    labels: Vec<String>,
+    url: String,
+    count: u32,
+) -> Result<String, String> {
+    let url = normalize_url(&url)?;
+    // 1) Validar origen y reservar label/índice del grupo.
+    let (label, index, source_index) = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let source = guard.windows.iter().find(|w| w.label == source_window_label)
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+        (format!("grupo-{}", guard.next_group), guard.next_group, source.index)
+    };
+    // 2) Crear la ventana del grupo en el hilo principal.
+    let label2 = label.clone();
+    on_main(&app, move |app| {
+        WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App("index.html".into()))
+            .title(format!("Muse Hub — Grupo {index}"))
+            .inner_size(1400.0, 900.0)
+            .min_inner_size(800.0, 600.0)
+            .build()
+            .map(|_| ())
+            .map_err(|e| format!("No se pudo crear la ventana del grupo: {e}"))
+    })??;
+    // 3) Mover las elegidas en el estado + crear las nuevas.
+    let (jobs, moved_labels) = {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        guard.next_group = guard.next_group.max(index + 1);
+        let mut moved: Vec<TabInfo> = Vec::new();
+        if let Some(source) = guard.windows.iter_mut().find(|w| w.label == source_window_label) {
+            let mut keep = Vec::new();
+            for tab in source.tabs.drain(..) {
+                if labels.contains(&tab.label) && moved.len() < MAX_TABS {
+                    moved.push(tab);
+                } else {
+                    keep.push(tab);
+                }
+            }
+            source.tabs = keep;
+            if let Some(f) = &source.focused_label {
+                if labels.contains(f) { source.focused_label = None; }
+            }
+        }
+        let moved_labels: Vec<String> = moved.iter().map(|t| t.label.clone()).collect();
+        let mut win = WindowState::new(&label, index);
+        let mut jobs = Vec::new();
+        for (i, old) in moved.into_iter().enumerate() {
+            let slot = i as u64 + 1;
+            let (p_index, p_slot) = old.effective_profile(source_index);
+            let tab = TabInfo {
+                slot,
+                label: tab_label(&label, slot),
+                zoom: old.zoom,
+                url: old.url,
+                profile_index: p_index,
+                profile_slot: p_slot,
+            };
+            win.tabs.push(tab.clone());
+            jobs.push(tab);
+        }
+        let extra = if jobs.is_empty() { count.clamp(1, MAX_TABS as u32) } else { count.min(MAX_TABS as u32) };
+        for _ in 0..extra {
+            if win.tabs.len() >= MAX_TABS { break; }
+            let Some(slot) = win.free_slot() else { break };
+            let tab = TabInfo::new(slot, tab_label(&label, slot), url.to_string());
+            win.tabs.push(tab.clone());
+            jobs.push(tab);
+        }
+        win.tabs.sort_by_key(|t| t.slot);
+        guard.windows.push(win);
+        (jobs, moved_labels)
+    };
+    // 4) Cerrar los webviews viejos (hilo principal) y crear los del
+    // grupo con el mismo perfil: la sesión sigue adentro.
+    let moved2 = moved_labels.clone();
+    let _ = on_main(&app, move |app| {
+        for l in &moved2 {
+            invalidate_layout_cache(Some(l));
+            if let Some(wv) = app.get_webview(l) {
+                let _ = wv.close();
+            }
+        }
+    });
+    watch_resize(&app, &label);
+    spawn_tabs_staggered(&app, &label, &jobs, index);
+    schedule_relayout(&app, &source_window_label);
     persist(&app);
     Ok(label)
 }
@@ -575,11 +779,13 @@ async fn open_group(
 /// esa pestaña. delta en píxeles de arrastre; se amplifica x3.
 #[tauri::command]
 async fn scroll_tab(app: AppHandle, label: String, delta_y: f64) -> Result<(), String> {
-    let webview = app.get_webview(&label).ok_or_else(|| "Esa pestaña ya no existe.".to_string())?;
     let dy = (delta_y * 3.0).round();
-    webview
-        .eval(format!("window.scrollBy(0, {dy});"))
-        .map_err(|e| format!("No se pudo desplazar la pestaña: {e}"))
+    on_main(&app, move |app| {
+        app.get_webview(&label)
+            .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
+            .eval(format!("window.scrollBy(0, {dy});"))
+            .map_err(|e| format!("No se pudo desplazar la pestaña: {e}"))
+    })?
 }
 
 #[tauri::command]
@@ -590,38 +796,49 @@ async fn close_tab(app: AppHandle, state: State<'_, Mutex<AppState>>, window_lab
             win.focused_label = None;
         }
     })?;
-    invalidate_layout_cache(Some(&label));
-    if let Some(webview) = app.get_webview(&label) {
-        webview.close().map_err(|e| format!("No se pudo cerrar la pestaña: {e}"))?;
-    }
-    relayout(&app, &window_label);
+    let label2 = label.clone();
+    on_main(&app, move |app| {
+        invalidate_layout_cache(Some(&label2));
+        if let Some(webview) = app.get_webview(&label2) {
+            webview.close().map_err(|e| format!("No se pudo cerrar la pestaña: {e}"))?;
+        }
+        Ok::<(), String>(())
+    })??;
+    schedule_relayout(&app, &window_label);
     persist(&app);
     Ok(())
 }
 
 #[tauri::command]
 async fn refresh_tab(app: AppHandle, label: String) -> Result<(), String> {
-    app.get_webview(&label)
-        .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
-        .reload()
-        .map_err(|e| format!("No se pudo refrescar la pestaña: {e}"))
+    on_main(&app, move |app| {
+        app.get_webview(&label)
+            .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
+            .reload()
+            .map_err(|e| format!("No se pudo refrescar la pestaña: {e}"))
+    })?
 }
 
 #[tauri::command]
 async fn clear_tab_data(app: AppHandle, label: String) -> Result<(), String> {
-    let webview = app.get_webview(&label).ok_or_else(|| "Esa pestaña ya no existe.".to_string())?;
-    webview.clear_all_browsing_data().map_err(|e| format!("No se pudieron borrar los datos: {e}"))?;
-    let _ = webview.reload();
-    Ok(())
+    on_main(&app, move |app| {
+        let webview = app.get_webview(&label).ok_or_else(|| "Esa pestaña ya no existe.".to_string())?;
+        webview.clear_all_browsing_data().map_err(|e| format!("No se pudieron borrar los datos: {e}"))?;
+        let _ = webview.reload();
+        Ok::<(), String>(())
+    })?
 }
 
 #[tauri::command]
 async fn set_tab_zoom(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, label: String, zoom: f64) -> Result<f64, String> {
     let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-    app.get_webview(&label)
-        .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
-        .set_zoom(zoom)
-        .map_err(|e| format!("No se pudo ajustar el zoom: {e}"))?;
+    let label2 = label.clone();
+    on_main(&app, move |app| {
+        app.get_webview(&label2)
+            .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
+            .set_zoom(zoom)
+            .map_err(|e| format!("No se pudo ajustar el zoom: {e}"))
+    })??;
     let _ = with_window(&state, &window_label, |win| {
         if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
             tab.zoom = zoom;
@@ -637,15 +854,18 @@ async fn close_all(app: AppHandle, state: State<'_, Mutex<AppState>>, window_lab
         win.focused_label = None;
         std::mem::take(&mut win.tabs)
     })?;
-    invalidate_layout_cache(None);
-    let mut closed = 0;
-    for tab in tabs {
-        if let Some(webview) = app.get_webview(&tab.label) {
-            if webview.close().is_ok() {
-                closed += 1;
+    let closed = on_main(&app, move |app| {
+        invalidate_layout_cache(None);
+        let mut closed = 0;
+        for tab in &tabs {
+            if let Some(webview) = app.get_webview(&tab.label) {
+                if webview.close().is_ok() {
+                    closed += 1;
+                }
             }
         }
-    }
+        closed
+    })?;
     persist(&app);
     Ok(closed)
 }
@@ -660,13 +880,27 @@ async fn set_focus(app: AppHandle, state: State<'_, Mutex<AppState>>, window_lab
         };
         win.focused_label.clone()
     })?;
-    relayout(&app, &window_label);
+    schedule_relayout(&app, &window_label);
     Ok(focused)
 }
 
 #[tauri::command]
-async fn get_layout(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String) -> Result<LayoutInfo, String> {
-    // Actualiza URLs guardadas con la navegación actual (persistencia).
+async fn get_layout(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, force_url_sync: Option<bool>) -> Result<LayoutInfo, String> {
+    // Actualiza URLs guardadas con la navegación actual (persistencia),
+    // pero no en cada sondeo (v0.6.5): preguntar la URL a 25-50
+    // webviews cada 4 s + escribir disco trababa la app. Máximo cada
+    // 15 s, o forzado al abrir el selector de grupo.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_URL_SYNC: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let sync_urls = force_url_sync.unwrap_or(false)
+        || now.saturating_sub(LAST_URL_SYNC.load(Ordering::Relaxed)) >= 15;
+    if sync_urls {
+        LAST_URL_SYNC.store(now, Ordering::Relaxed);
+    }
     let mut changed = false;
     let layout = {
         let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
@@ -676,6 +910,7 @@ async fn get_layout(app: AppHandle, state: State<'_, Mutex<AppState>>, window_la
             .find(|w| w.label == window_label)
             .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
         for tab in win.tabs.iter_mut() {
+            if !sync_urls { break; }
             if let Some(wv) = app.get_webview(&tab.label) {
                 if let Ok(current) = wv.url() {
                     let current = current.to_string();
@@ -715,7 +950,7 @@ async fn set_preset(app: AppHandle, state: State<'_, Mutex<AppState>>, window_la
         win.preset = preset.clone();
         win.scroll_y = 0.0;
     })?;
-    relayout(&app, &window_label);
+    schedule_relayout(&app, &window_label);
     persist(&app);
     Ok(preset)
 }
@@ -749,10 +984,12 @@ async fn open_external(url: String) -> Result<(), String> {
 #[tauri::command]
 async fn navigate_tab(app: AppHandle, label: String, url: String) -> Result<(), String> {
     let url = normalize_url(&url)?;
-    app.get_webview(&label)
-        .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
-        .navigate(url)
-        .map_err(|e| format!("No se pudo navegar la pestaña: {e}"))
+    on_main(&app, move |app| {
+        app.get_webview(&label)
+            .ok_or_else(|| "Esa pestaña ya no existe.".to_string())?
+            .navigate(url)
+            .map_err(|e| format!("No se pudo navegar la pestaña: {e}"))
+    })?
 }
 
 /// Ocultar/mostrar pestañas para que el diálogo de links se vea
@@ -762,12 +999,14 @@ async fn set_tabs_visible(app: AppHandle, state: State<'_, Mutex<AppState>>, win
     let labels: Vec<String> = with_window(&state, &window_label, |win| {
         win.tabs.iter().map(|t| t.label.clone()).collect()
     })?;
-    invalidate_layout_cache(None);
-    for label in labels {
-        if let Some(wv) = app.get_webview(&label) {
-            if visible { let _ = wv.show(); } else { let _ = wv.hide(); }
+    on_main(&app, move |app| {
+        invalidate_layout_cache(None);
+        for label in &labels {
+            if let Some(wv) = app.get_webview(label) {
+                if visible { let _ = wv.show(); } else { let _ = wv.hide(); }
+            }
         }
-    }
+    })?;
     if visible {
         schedule_relayout(&app, &window_label);
     }
@@ -794,13 +1033,14 @@ pub fn run() {
                         .build();
                 }
                 watch_resize(app.handle(), &win.label);
-                spawn_tabs(app.handle(), &win.label, &win.tabs, win.index);
+                spawn_tabs_staggered(app.handle(), &win.label, &win.tabs, win.index);
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             open_tabs,
             open_group,
+            open_group_with_tabs,
             scroll_tab,
             close_tab,
             refresh_tab,
@@ -854,7 +1094,7 @@ mod tests {
     #[test]
     fn state_roundtrip() {
         let mut state = AppState::default();
-        state.windows[0].tabs.push(TabInfo { slot: 1, label: "tab-1".into(), zoom: 1.0, url: "https://muse.ai/".into() });
+        state.windows[0].tabs.push(TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into()));
         let json = serde_json::to_string(&state).unwrap();
         let back: AppState = serde_json::from_str(&json).unwrap();
         assert_eq!(back.windows[0].tabs.len(), 1);

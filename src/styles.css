@@ -31,6 +31,8 @@ body {
   background: #1e1b3a;
   border-bottom: 1px solid #3a3760;
   overflow: hidden;
+  position: relative;
+  z-index: 10;
 }
 
 .brand {
@@ -132,11 +134,14 @@ button.danger {
   left: 0;
   right: 0;
   bottom: 0;
+  /* v0.6.5: nada de la cuadrícula se sale a tapar la barra superior. */
+  overflow: hidden;
 }
 
 #headers {
   position: absolute;
   inset: 0;
+  overflow: hidden;
 }
 
 .tab-header {
@@ -167,9 +172,10 @@ button.danger {
 }
 
 button.tab-btn {
-  padding: 4px 9px;
+  padding: 4px 7px;
   font-size: 13px;
   border-radius: 7px;
+  flex: 0 0 auto;
 }
 
 .empty {
@@ -287,3 +293,24 @@ button.tab-btn {
   background: #241243; color: #fff; cursor: pointer; font-size: 14px;
 }
 .link-dialog-box button.primary { background: #A259FF; font-weight: 700; }
+
+/* Selector de grupo (v0.6.5) */
+.group-dialog-box { width: min(560px, 94vw); max-height: 92vh; }
+.group-hint { margin: 0; color: #C9A4FF; font-size: 13px; line-height: 1.4; }
+.group-select-buttons { display: flex; gap: 8px; }
+.group-tab-list {
+  display: flex; flex-direction: column; gap: 4px;
+  overflow-y: auto; max-height: 46vh; padding-right: 4px;
+}
+.group-tab-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; border: 1px solid #3a3760; border-radius: 8px;
+  background: #232040; cursor: pointer; font-size: 13.5px;
+}
+.group-tab-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-tab-row input { width: 18px; height: 18px; flex: 0 0 auto; accent-color: #A259FF; }
+.group-empty { color: #b9b4d9; font-size: 13.5px; margin: 4px 0; }
+.group-dialog-box input[type="number"] {
+  padding: 10px 12px; border-radius: 8px; border: 1px solid #A259FF;
+  background: #241243; color: #fff; font-size: 14px;
+}

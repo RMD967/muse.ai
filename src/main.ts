@@ -24,6 +24,7 @@ interface TabInfo {
   slot: number;
   label: string;
   zoom: number;
+  url: string;
 }
 
 interface LayoutInfo {
@@ -180,21 +181,27 @@ function renderHeaders(): void {
     // Borde morado de la celda completa (v0.4.0). Va en la capa de
     // control, debajo del webview nativo: el borde queda en el hueco
     // (GAP) alrededor del webview y por eso se ve completo.
+    // Borde recortado al área visible (v0.6.5): antes el marco se
+    // salía por arriba y tapaba la barra de control al hacer scroll.
     const frame = document.createElement('div');
     frame.className = isFocused ? 'tab-frame focused' : 'tab-frame';
-    frame.style.left = `${rect.x + 1}px`;
-    frame.style.top = `${rect.y + 1}px`;
-    frame.style.width = `${rect.w - 2}px`;
-    frame.style.height = `${rect.h - 2}px`;
+    const fx = Math.max(rect.x + 1, 0);
+    const fy = Math.max(rect.y + 1, 0);
+    frame.style.left = `${fx}px`;
+    frame.style.top = `${fy}px`;
+    frame.style.width = `${Math.max(0, Math.min(rect.x + rect.w - 1, width) - fx)}px`;
+    frame.style.height = `${Math.max(0, Math.min(rect.y + rect.h - 1, height) - fy)}px`;
     frag.appendChild(frame);
 
+    // Encabezado/toolkit encima de cada pestaña (v0.6.5): pegado solo
+    // si la celda está parcial arriba; si aún no entra por abajo no se
+    // dibuja (antes el clamp lo pegaba abajo y quedaba tapado/encimado).
+    if (rect.y >= height - HEADER_HEIGHT) return;
     const header = document.createElement('div');
     header.className = 'tab-header';
-    header.style.left = `${rect.x + GAP / 2}px`;
-    // Encabezado FIJO (v0.6.0): pegado al borde visible de la celda,
-    // nunca se pierde con el scroll general.
-    header.style.top = `${Math.min(Math.max(rect.y + GAP / 2, 0), Math.max(0, height - HEADER_HEIGHT))}px`;
-    header.style.width = `${rect.w - GAP}px`;
+    header.style.left = `${Math.max(rect.x + GAP / 2, 0)}px`;
+    header.style.top = `${rect.y < 0 ? 0 : rect.y + GAP / 2}px`;
+    header.style.width = `${Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0))}px`;
     header.style.height = `${HEADER_HEIGHT - GAP / 2}px`;
 
     const title = document.createElement('span');
@@ -235,7 +242,7 @@ function renderHeaders(): void {
     );
     header.appendChild(
       headerButton(
-        isFocused ? 'Restaurar' : 'Enfocar',
+        isFocused ? '⊞' : '⛶',
         isFocused
           ? 'Volver a la cuadrícula normal'
           : `Hacer grande la pestaña ${tab.slot} y chicas las demás`,
@@ -250,7 +257,7 @@ function renderHeaders(): void {
       ),
     );
     header.appendChild(
-      headerButton('Limpiar', `Borrar cookies y datos de la pestaña ${tab.slot}`, () =>
+      headerButton('⌫', `Borrar cookies y datos de la pestaña ${tab.slot}`, () =>
         void tabAction(
           'clear_tab_data',
           { label: tab.label },
@@ -275,7 +282,7 @@ function renderHeaders(): void {
     cellBar.title = `Scroll de la pestaña ${tab.slot} (arrastra)`;
     const barTop = Math.max(rect.y + HEADER_HEIGHT, 0);
     const barBottom = Math.min(rect.y + rect.h - GAP / 2, height);
-    cellBar.style.left = `${rect.x + rect.w - GAP / 2 - CELL_SCROLL_W}px`;
+    cellBar.style.left = `${Math.min(rect.x + rect.w - GAP / 2 - CELL_SCROLL_W, width - CELL_SCROLL_W)}px`;
     cellBar.style.top = `${barTop}px`;
     cellBar.style.height = `${Math.max(0, barBottom - barTop)}px`;
     let lastY: number | null = null;
@@ -309,9 +316,9 @@ function renderHeaders(): void {
 }
 
 let lastLayoutSig = '';
-async function refreshLayout(force = false): Promise<void> {
+async function refreshLayout(force = false, forceUrlSync = false): Promise<void> {
   try {
-    layout = await invoke<LayoutInfo>('get_layout', { windowLabel: WINDOW_LABEL });
+    layout = await invoke<LayoutInfo>('get_layout', { windowLabel: WINDOW_LABEL, forceUrlSync });
   } catch {
     // La barra sigue usable aunque falle la consulta.
   }
@@ -408,11 +415,80 @@ scrollbarEl.addEventListener('pointerdown', (event) => {
   const rect = scrollbarEl.getBoundingClientRect();
   applyScroll(((event.clientY - rect.top) / rect.height) * maxScroll);
 });
-document.getElementById('open-group')?.addEventListener('click', () => {
-  const count = Number((document.getElementById('group-count') as HTMLInputElement)?.value || 4);
-  void invoke<string>('open_group', { url: urlInput.value, count })
-    .then((label) => showMessage(`Grupo abierto en ventana nueva (${label}) con ${count} pestañas; muévela a otra pantalla.`, false))
-    .catch((error: unknown) => showMessage(String(error), true));
+/** Selector de grupo (v0.6.5): al dar Nuevo grupo pregunta cuáles
+ * pestañas existentes se lleva al grupo (se mueven con su sesión) y
+ * cuántas nuevas abrir además. Los webviews nativos se ocultan para
+ * que el diálogo se vea, igual que el selector de links. */
+const groupDialog = document.getElementById('group-dialog') as HTMLElement;
+const groupListEl = document.getElementById('group-tab-list') as HTMLElement;
+const groupNewCountEl = document.getElementById('group-new-count') as HTMLInputElement;
+
+async function closeGroupDialog(): Promise<void> {
+  groupDialog.hidden = true;
+  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: true }).catch(() => undefined);
+  await refreshLayout(true);
+}
+
+document.getElementById('open-group')?.addEventListener('click', async () => {
+  await refreshLayout(true, true);
+  groupListEl.replaceChildren();
+  const tabs = layout?.tabs ?? [];
+  if (tabs.length === 0) {
+    const p = document.createElement('p');
+    p.className = 'group-empty';
+    p.textContent = 'No hay pestañas en esta ventana; el grupo abrirá solo pestañas nuevas.';
+    groupListEl.appendChild(p);
+  }
+  for (const tab of tabs) {
+    const row = document.createElement('label');
+    row.className = 'group-tab-row';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.value = tab.label;
+    check.className = 'group-tab-check';
+    const text = document.createElement('span');
+    text.textContent = `Pestaña ${tab.slot} — ${tab.url || ''}`;
+    text.title = tab.url || '';
+    row.append(check, text);
+    groupListEl.appendChild(row);
+  }
+  groupNewCountEl.value = tabs.length === 0
+    ? String(Number((document.getElementById('group-count') as HTMLInputElement)?.value || 4))
+    : '0';
+  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
+  groupDialog.hidden = false;
+});
+document.getElementById('group-select-all')?.addEventListener('click', () => {
+  groupListEl.querySelectorAll<HTMLInputElement>('.group-tab-check').forEach((c) => { c.checked = true; });
+});
+document.getElementById('group-select-none')?.addEventListener('click', () => {
+  groupListEl.querySelectorAll<HTMLInputElement>('.group-tab-check').forEach((c) => { c.checked = false; });
+});
+document.getElementById('group-cancel')?.addEventListener('click', () => {
+  void closeGroupDialog();
+});
+document.getElementById('group-confirm')?.addEventListener('click', async () => {
+  const labels = [...groupListEl.querySelectorAll<HTMLInputElement>('.group-tab-check:checked')].map((c) => c.value);
+  const count = Math.max(0, Math.min(50, Number(groupNewCountEl.value || 0)));
+  groupDialog.hidden = true;
+  try {
+    const label = await invoke<string>('open_group_with_tabs', {
+      sourceWindowLabel: WINDOW_LABEL,
+      labels,
+      url: urlInput.value,
+      count,
+    });
+    showMessage(
+      labels.length > 0
+        ? `Grupo abierto (${label}) con ${labels.length} pestaña(s) movida(s) con su sesión${count > 0 ? ` + ${count} nueva(s)` : ''}; muévela a otra pantalla.`
+        : `Grupo abierto en ventana nueva (${label}); muévela a otra pantalla.`,
+      false,
+    );
+  } catch (error) {
+    showMessage(String(error), true);
+  }
+  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: true }).catch(() => undefined);
+  await refreshLayout(true);
 });
 if (WINDOW_LABEL !== 'main') {
   const h1 = document.querySelector('.brand h1');
