@@ -321,6 +321,8 @@ button.tab-btn {
 .broadcast-bar { flex: 1 1 100%; display: flex; gap: 8px; align-items: center; }
 .broadcast-bar #broadcast-text { flex: 1 1 auto; min-width: 180px; }
 .broadcast-bar #search-tab { flex: 0 1 190px; min-width: 120px; }
+.broadcast-bar .drip-delay { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; font-size: 13px; }
+.broadcast-bar #broadcast-delay { width: 58px; }
 button.restore-grid {
   background: #a259ff; border-color: #fff; color: #fff;
   font-size: 17px; font-weight: 900; padding: 12px 20px;

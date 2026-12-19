@@ -641,6 +641,19 @@ const toolsDialog = document.getElementById('tools-dialog') as HTMLElement;
 const listPanelEl = document.getElementById('list-panel') as HTMLElement;
 let sending = false;
 let pendingBroadcastText = '';
+let broadcastPaused = false;
+const broadcastPauseEl = document.getElementById('broadcast-pause') as HTMLButtonElement;
+const broadcastDelayEl = document.getElementById('broadcast-delay') as HTMLInputElement;
+function dripDelaySecs(): number {
+  const v = Number(broadcastDelayEl.value);
+  return Number.isFinite(v) ? Math.min(60, Math.max(0, v)) : 2;
+}
+broadcastDelayEl.value = String(loadJson<number>('musehub-drip-delay', 2));
+broadcastDelayEl.addEventListener('change', () => {
+  broadcastDelayEl.value = String(dripDelaySecs());
+  saveJson('musehub-drip-delay', dripDelaySecs());
+  void invoke('broadcast_set_delay', { delaySecs: dripDelaySecs() }).catch(() => undefined);
+});
 let listMode = false;
 
 function loadJson<T>(key: string, fallback: T): T {
@@ -693,11 +706,15 @@ async function sendBroadcast(labels: string[] | null): Promise<void> {
       windowLabel: WINDOW_LABEL,
       message: text,
       labels,
+      delaySecs: dripDelaySecs(),
     });
     // Gota a gota: esto solo confirma inicio; progreso y resultado
     // final llegan por evento broadcast-progress.
-    showMessage(`Enviando gota a gota a ${result.total} pestaña(s), una cada ~2 s…`, false);
+    showMessage(`Enviando gota a gota a ${result.total} pestaña(s), una cada ${dripDelaySecs()} s…`, false);
     (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden = false;
+    broadcastPaused = false;
+    broadcastPauseEl.textContent = '⏸ Pausar';
+    broadcastPauseEl.hidden = false;
     pendingBroadcastText = text;
   } catch (error) {
     showMessage(String(error), true);
@@ -707,6 +724,12 @@ async function sendBroadcast(labels: string[] | null): Promise<void> {
 }
 
 broadcastAllEl.addEventListener('click', () => void sendBroadcast(null));
+broadcastPauseEl.addEventListener('click', () => {
+  broadcastPaused = !broadcastPaused;
+  broadcastPauseEl.textContent = broadcastPaused ? '▶ Reanudar' : '⏸ Pausar';
+  void invoke('broadcast_pause', { paused: broadcastPaused }).catch(() => undefined);
+  showMessage(broadcastPaused ? 'Envío pausado.' : 'Envío reanudado.', false);
+});
 document.getElementById('broadcast-cancel')?.addEventListener('click', () => {
   void invoke('broadcast_cancel').catch(() => undefined);
   showMessage('Cancelando envío…', false);
@@ -716,12 +739,14 @@ void listen<{ done: number; total: number; sent: number; detail: string; details
   (event) => {
     const p = event.payload;
     if (!p.finished) {
-      showMessage(`Enviando ${p.done}/${p.total} · ${p.sent} ok · ${p.detail}`, false);
+      showMessage(p.detail === 'pausado' ? `Pausado ${p.done}/${p.total} · ${p.sent} ok` : `Enviando ${p.done}/${p.total} · ${p.sent} ok · ${p.detail}`, false);
       return;
     }
     sending = false;
     broadcastAllEl.disabled = false;
     (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden = true;
+    broadcastPauseEl.hidden = true;
+    broadcastPaused = false;
     const summary = p.cancelled
       ? `Broadcast cancelado: ${p.sent}/${p.total} recibieron antes de cancelar.`
       : `Broadcast: ${p.sent}/${p.total} recibieron.`;

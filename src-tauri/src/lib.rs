@@ -1247,6 +1247,26 @@ fn parse_eval_string(raw: &str) -> String {
 /// saltadas con motivo por pestaña.
 static BROADCAST_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static BROADCAST_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BROADCAST_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Tiempo entre pestañas del drip, en ms (v0.6.8, ajustable en vivo).
+static BROADCAST_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2000);
+
+fn clamp_delay_ms(delay_secs: f64) -> u64 {
+    if !delay_secs.is_finite() { return 2000; }
+    (delay_secs.clamp(0.0, 60.0) * 1000.0) as u64
+}
+
+#[tauri::command]
+async fn broadcast_pause(paused: bool) -> Result<(), String> {
+    BROADCAST_PAUSED.store(paused, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+async fn broadcast_set_delay(delay_secs: f64) -> Result<(), String> {
+    BROADCAST_DELAY_MS.store(clamp_delay_ms(delay_secs), std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
 
 #[tauri::command]
 async fn broadcast_cancel() -> Result<(), String> {
@@ -1265,6 +1285,7 @@ async fn broadcast_message(
     window_label: String,
     message: String,
     labels: Option<Vec<String>>,
+    delay_secs: Option<f64>,
 ) -> Result<BroadcastResult, String> {
     let message = message.trim().to_string();
     if message.is_empty() { return Err("Escribe el mensaje primero.".into()); }
@@ -1273,6 +1294,10 @@ async fn broadcast_message(
         return Err("Ya hay un envío en curso; cancélalo o espera a que termine.".into());
     }
     BROADCAST_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    BROADCAST_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+    if let Some(secs) = delay_secs {
+        BROADCAST_DELAY_MS.store(clamp_delay_ms(secs), std::sync::atomic::Ordering::Relaxed);
+    }
     let tabs: Vec<TabInfo> = with_window(&state, &window_label, |win| win.tabs.clone())?;
     let selected: Vec<TabInfo> = match &labels {
         Some(list) if !list.is_empty() => tabs.into_iter().filter(|t| list.contains(&t.label)).collect(),
@@ -1296,6 +1321,18 @@ async fn broadcast_message(
         let mut details: Vec<String> = Vec::new();
         let mut cancelled = false;
         for (i, tab) in selected.iter().enumerate() {
+            // Pausa (v0.6.8): espera sin enviar; cancelar sigue funcionando.
+            let mut announced_pause = false;
+            while BROADCAST_PAUSED.load(Ordering::Relaxed) && !BROADCAST_CANCEL.load(Ordering::Relaxed) {
+                if !announced_pause {
+                    announced_pause = true;
+                    let _ = handle.emit_to(&window_label, "broadcast-progress", serde_json::json!({
+                        "done": i, "total": total, "sent": sent,
+                        "detail": "pausado", "finished": false, "cancelled": false,
+                    }));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             if BROADCAST_CANCEL.load(Ordering::Relaxed) { cancelled = true; break; }
             let detail = drip_one(&handle, tab, &js, &check_js);
             if detail.contains(": ok:") { sent += 1; }
@@ -1304,10 +1341,16 @@ async fn broadcast_message(
                 "done": i + 1, "total": total, "sent": sent,
                 "detail": detail, "finished": false, "cancelled": false,
             }));
-            // Gota a gota: pausa entre pestañas, revisando cancelación.
-            for _ in 0..12 {
-                if BROADCAST_CANCEL.load(Ordering::Relaxed) { break; }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            // Gota a gota: tiempo intermedio configurable en vivo
+            // (v0.6.8); pausar congela la cuenta, cancelar corta.
+            if i + 1 < total {
+                let mut waited_ms: u64 = 0;
+                loop {
+                    if BROADCAST_CANCEL.load(Ordering::Relaxed) { break; }
+                    if waited_ms >= BROADCAST_DELAY_MS.load(Ordering::Relaxed) { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if !BROADCAST_PAUSED.load(Ordering::Relaxed) { waited_ms += 100; }
+                }
             }
         }
         BROADCAST_RUNNING.store(false, Ordering::Relaxed);
@@ -1860,6 +1903,8 @@ pub fn run() {
             set_tabs_visible,
             broadcast_message,
             broadcast_cancel,
+            broadcast_pause,
+            broadcast_set_delay,
             check_tabs_status,
             reload_all,
             open_url_all,
