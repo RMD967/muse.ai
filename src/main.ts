@@ -1343,6 +1343,32 @@ document.getElementById('link-open-new')?.addEventListener('click', () => {
     await refreshLayout();
   });
 });
+document.getElementById('link-copy')?.addEventListener('click', () => {
+  // v0.7.6: nomás copiar el link ajeno, sin abrirlo en ningún lado.
+  const url = pendingLink;
+  if (!url) return;
+  void (async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      // Fallback WKWebView: textarea temporal + execCommand.
+      const ta = document.createElement('textarea');
+      ta.value = url;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (!ok) {
+        showMessage(`No pude copiar; el link es: ${url}`, true);
+        return;
+      }
+    }
+    await closeLinkDialog();
+    showMessage('Link copiado.', false);
+  })();
+});
 document.getElementById('link-cancel')?.addEventListener('click', () => {
   void closeLinkDialog();
 });
