@@ -138,6 +138,7 @@ interface GridGeometry {
 interface LayoutInfo {
   tabs: TabInfo[];
   focused_label: string | null;
+  cards_mode?: boolean;
   preset: string;
   columns?: number;
   rows?: number;
@@ -1130,6 +1131,39 @@ function positionHeaders(): void {
   });
 }
 
+
+/** v0.9.0 vista cuadriculada reconocimiento: tarjeta por bot con
+ * logo/avatar propio, nombre, grupo y estado; clic enfoca/abre.
+ * También es la pila derecha del enfoque (antes 25 webviews
+ * apiladas vacías). Botón Vista normal regresa. */
+function renderCards(): void {
+  const el = document.getElementById('cards-overlay') as HTMLElement | null;
+  const back = document.getElementById('back-normal') as HTMLElement | null;
+  if (!el || IS_PANEL) return;
+  const tabs = visibleTabs();
+  const focused = layout?.focused_label;
+  const side = !!focused && !layout?.cards_mode;
+  const show = !!layout?.cards_mode || side;
+  el.hidden = !show;
+  if (back) back.hidden = !layout?.cards_mode;
+  if (!show) { el.replaceChildren(); return; }
+  el.classList.toggle('side', side);
+  const list = side ? tabs.filter((t) => t.label !== focused) : tabs;
+  const grid = document.createElement('div'); grid.className = 'cards-grid';
+  for (const tab of list) {
+    const card = document.createElement('button'); card.type = 'button'; card.className = 'bot-card';
+    if (tab.color) card.style.borderColor = tab.color;
+    const name = document.createElement('b'); name.textContent = `${posOf(tab)}. ${displayName(tab)}`;
+    const meta = document.createElement('small');
+    meta.textContent = [groupById(tab.group_id)?.name, accountOf(tab)].filter(Boolean).join(' · ') || 'Sin grupo';
+    const estado = document.createElement('span'); estado.className = 'estado';
+    estado.textContent = tab.suspended ? '⏸ Suspendida' : '● Activa';
+    card.append(avatarEl(tab), name, meta, estado);
+    card.addEventListener('click', () => void tabAction('set_focus', { label: tab.label }, `${displayName(tab)} enfocado; ↩ Todas las tabs para regresar.`));
+    grid.appendChild(card);
+  }
+  el.replaceChildren(grid);
+}
 let lastLayoutSig = '';
 async function refreshLayout(force = false, forceUrlSync = false): Promise<void> {
   try {
@@ -1161,7 +1195,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
   // Antes se redibujaban todas las pestañas cada 1.5 s aunque estuviera
   // quieto: con muchas pestañas eso se sentía como trabones periódicos.
   const sig = layout
-    ? `${layout.preset}|${layout.columns ?? 0}|${layout.restore_last_window_only ? 1 : 0}|${layout.focused_label ?? ''}|${layout.active_group_id ?? ''}|${(layout.search_preview_labels ?? []).join(',')}|${(layout.groups ?? []).map((g) => `${g.id}:${g.name}:${g.color}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}:${t.notes?.length ?? 0}/${t.notes?.[t.notes.length - 1]?.id ?? 0}`).join(',')}`
+    ? `${layout.preset}|${layout.columns ?? 0}|${layout.restore_last_window_only ? 1 : 0}|${layout.focused_label ?? ''}|${layout.cards_mode ? 1 : 0}|${layout.active_group_id ?? ''}|${(layout.search_preview_labels ?? []).join(',')}|${(layout.groups ?? []).map((g) => `${g.id}:${g.name}:${g.color}:${g.here}/${g.total}`).join(',')}|${layout.tabs.map((t) => `${t.label}:${t.position ?? t.slot}:${t.zoom}:${t.url}:${t.name ?? ''}:${t.account ?? ''}:${t.avatar_url ?? ''}:${t.tag ?? ''}:${t.group_id ?? ''}:${t.color ?? ''}:${t.muted ? 1 : 0}:${t.suspended ? 1 : 0}:${t.inner_active ?? 0}:${(t.inner_tabs ?? []).map((x) => `${x.id}=${x.url}`).join('/')}:${t.notes?.length ?? 0}/${t.notes?.[t.notes.length - 1]?.id ?? 0}`).join(',')}`
     : '';
   const editingUrl = document.activeElement?.classList.contains('tab-url')
     || document.activeElement?.classList.contains('tab-pos')
@@ -1172,6 +1206,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     if (listMode) renderListPanel();
   }
   updateSearchCount();
+  renderCards();
   renderGroupChips();
   if (IS_PANEL && PANEL_KIND === 'groups') renderGroupsPanel();
 }
@@ -1874,6 +1909,7 @@ document.getElementById('back-all-tabs')?.addEventListener('click', () => {
   clearSearch(); scrollY = 0;
   void (async () => {
     try {
+      if (layout?.cards_mode) await invoke('set_cards_mode', { windowLabel: WINDOW_LABEL, enabled: false });
       if (layout?.focused_label) await invoke('set_focus', { windowLabel: WINDOW_LABEL, label: null });
       if (layout?.active_group_id) await invoke('set_active_group', { windowLabel: WINDOW_LABEL, groupId: '' });
       await invoke('set_scroll', { windowLabel: WINDOW_LABEL, scrollY: 0 }).catch(() => undefined);
@@ -1883,6 +1919,16 @@ document.getElementById('back-all-tabs')?.addEventListener('click', () => {
   })();
 });
 
+
+document.getElementById('toggle-cards')?.addEventListener('click', () => {
+  void invoke('set_cards_mode', { windowLabel: WINDOW_LABEL, enabled: !layout?.cards_mode })
+    .then(() => refreshLayout(true)).catch((e) => showMessage(String(e), true));
+});
+document.getElementById('back-normal')?.addEventListener('click', () => {
+  void invoke('set_cards_mode', { windowLabel: WINDOW_LABEL, enabled: false })
+    .then(() => { showMessage('Vista normal.', false); return refreshLayout(true); })
+    .catch((e) => showMessage(String(e), true));
+});
 searchTabEl.addEventListener('input', () => {
   searchQuery = searchTabEl.value.trim().toLowerCase();
   // Temporal: coincidencias al frente, primera al primer recuadro;

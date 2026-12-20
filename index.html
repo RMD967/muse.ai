@@ -94,6 +94,8 @@
         <select id="group-select" class="group-select" aria-label="Grupo activo: Todos o un grupo (la cuadrícula muestra solo ese grupo y el envío va solo a ese grupo)"></select>
         <select id="group-window-select" class="group-select" aria-label="Abrir la ventana separada de un grupo"></select>
         <button id="open-groups" title="Grupos persistentes en ventana aparte">Grupos</button>
+        <button id="toggle-cards" title="Vista cuadriculada: cada bot con su logo/avatar para reconocerlo">⊞ Tarjetas</button>
+        <button id="back-normal" hidden title="Regresar a la vista normal de contenedores">↩ Vista normal</button>
         <button id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
         <button id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>
         <button id="open-live" title="Live: transmite una vez a Kick, Twitch, TikTok, Facebook, YouTube, Instagram y Tonakayo">🔴 Live</button>
@@ -106,6 +108,7 @@
          cuando no hay ninguna pestaña abierta. -->
     <main class="grid-area">
       <div id="headers"></div>
+      <section id="cards-overlay" hidden aria-label="Vista cuadriculada de bots"></section>
       <section id="list-panel" class="list-panel" hidden aria-label="Lista completa de bots" tabindex="0">
         <div class="list-toolbar">
           <div>

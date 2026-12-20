@@ -252,6 +252,9 @@ struct WindowState {
     tabs: Vec<TabInfo>,
     #[serde(skip)]
     focused_label: Option<String>,
+    /// v0.9.0 vista tarjetas reconocimiento: webviews ocultos.
+    #[serde(skip)]
+    cards_mode: bool,
     #[serde(skip)]
     scroll_y: f64,
     /// Búsqueda temporal (v0.6.16): labels que coinciden, en orden;
@@ -292,6 +295,7 @@ impl WindowState {
             active_group_id: String::new(),
             tabs: Vec::new(),
             focused_label: None,
+            cards_mode: false,
             scroll_y: 0.0,
             search_preview_labels: Vec::new(),
             toolkit_collapsed: false,
@@ -715,6 +719,7 @@ struct GridGeometry {
 struct LayoutInfo {
     tabs: Vec<TabInfo>,
     focused_label: Option<String>,
+    cards_mode: bool,
     preset: String,
     columns: u8,
     rows: u8,
@@ -1542,7 +1547,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
     let Some(geom) = compute_geometry(&win, width, height) else {
         return;
     };
-    let sig = format!("{}|{}|{}|{:?}|{:?}|{}x{}", win.columns, win.rows, win.preset, win.focused_label, win.active_group_id, width.round(), height.round());
+    let sig = format!("{}|{}|{}|{:?}|{}|{:?}|{}x{}", win.columns, win.rows, win.preset, win.focused_label, win.cards_mode, win.active_group_id, width.round(), height.round());
     let atomic = relayout_atomic_needed(window_label, &sig);
     let mut to_show: Vec<String> = Vec::new();
     if atomic {
@@ -1581,6 +1586,14 @@ fn relayout(app: &AppHandle, window_label: &str) {
             Some((label, extra)) if *label == cell.label => *extra,
             _ => 0.0,
         };
+        // v0.9.0: vista tarjetas y pila lateral del enfoque NO
+        // muestran webviews (26 apiladas vacías a la derecha);
+        // el frontend pinta tarjetas con avatar/nombre/grupo.
+        if win.cards_mode || cell.focused_side {
+            let _ = webview.hide();
+            if let Ok(mut cache) = layout_cache().lock() { cache.insert(active.clone(), (0,0,0,0,false)); }
+            continue;
+        }
         match webview_rect_overlay(cell, &geom, height, extra_top) {
             None => {
                 let _ = webview.hide();
@@ -2991,12 +3004,19 @@ async fn set_focus(
             Some(l) if win.tabs.iter().any(|t| t.label == l) => Some(l),
             _ => None,
         };
+        if win.focused_label.is_some() { win.cards_mode = false; }
         win.focused_label.clone()
     })?;
     schedule_relayout(&app, &window_label);
     Ok(focused)
 }
 
+#[tauri::command]
+async fn set_cards_mode(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, enabled: bool) -> Result<bool, String> {
+    let v = with_window(&state, &window_label, |win| { win.cards_mode = enabled; if enabled { win.focused_label = None; } win.cards_mode })?;
+    schedule_relayout(&app, &window_label);
+    Ok(v)
+}
 #[tauri::command]
 async fn get_layout(
     app: AppHandle,
@@ -3087,6 +3107,7 @@ async fn get_layout(
         LayoutInfo {
             tabs: win.tabs.clone(),
             focused_label: win.focused_label.clone(),
+            cards_mode: win.cards_mode,
             preset: win.preset.clone(),
             columns: win.columns,
             rows: win.rows,
@@ -7529,6 +7550,7 @@ pub fn run() {
             set_all_tabs_zoom,
             close_all,
             set_focus,
+            set_cards_mode,
             set_preset,
             set_columns,
             set_grid,

@@ -963,3 +963,15 @@ body.panel-window .link-dialog, body.panel-window .list-panel, body.panel-window
 #panel-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 #panel-toast.error { background: #c9184a; }
 button:active, .tools-import:active { transform: scale(.97); }
+
+/* v0.9.0 vista cuadriculada reconocimiento + pila enfoque */
+#cards-overlay{position:absolute;inset:0;z-index:9;overflow-y:auto;background:#191830;padding:14px;box-sizing:border-box}
+#cards-overlay.side{left:72%;border-left:3px solid #a259ff;padding:10px}
+.cards-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+#cards-overlay.side .cards-grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
+.bot-card{display:flex;flex-direction:column;align-items:center;gap:6px;padding:16px 10px;background:#232040;border:2px solid #a259ff;border-radius:16px;color:#fff;cursor:pointer;text-align:center;font:inherit}
+.bot-card:hover{background:#2b2752}
+.bot-card .bot-avatar{width:72px;height:72px;font-size:24px}
+.bot-card b{font-size:15px;overflow-wrap:anywhere}
+.bot-card small{color:#c9a4ff}
+.bot-card .estado{font-size:12px;font-weight:800}
