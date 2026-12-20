@@ -3959,7 +3959,7 @@ fn clamp_delay_ms(delay_secs: f64) -> u64 {
     if !delay_secs.is_finite() {
         return 2000;
     }
-    (delay_secs.clamp(0.0, 60.0) * 1000.0) as u64
+    (delay_secs.clamp(0.5, 60.0) * 1000.0) as u64 // v0.9.4 mínimo 500ms: 0 saturaba
 }
 
 #[tauri::command]
@@ -4391,27 +4391,69 @@ async fn check_tabs_status(
     Ok(statuses)
 }
 
+/// v0.9.4 anti-crash: acciones masivas ESCALONADAS, una webview
+/// por vez con pausa según cantidad. Antes recargar/abrir URL en
+/// 25 a la vez en el hilo principal saturaba memoria y crasheaba
+/// haciendo mucho al mismo tiempo. Una sola acción masiva a la vez.
+fn bulk_pause_ms(total: usize) -> u64 { if total > 25 { 450 } else if total > 10 { 300 } else { 150 } }
+fn bulk_staggered(app: &AppHandle, jobs: Vec<(String, Option<String>)>, what: &str) -> Result<u32, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BULK_BUSY: AtomicBool = AtomicBool::new(false);
+    if jobs.is_empty() { return Ok(0); }
+    if BULK_BUSY.swap(true, Ordering::SeqCst) {
+        return Err("Ya hay una acción masiva en curso; espera a que termine.".into());
+    }
+    let n = jobs.len() as u32;
+    let handle = app.clone();
+    let what = what.to_string();
+    std::thread::spawn(move || {
+        hub_log(&handle, &format!("bulk {what} inicio n={}", jobs.len()));
+        let pause = bulk_pause_ms(jobs.len());
+        for (label, url) in &jobs {
+            let label = label.clone(); let url = url.clone();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = on_main(&handle, move |app| {
+                    if let Some(wv) = app.get_webview(&label) {
+                        match &url {
+                            Some(u) => { if let Ok(parsed) = tauri::Url::parse(u) { let _ = wv.navigate(parsed); } }
+                            None => { let _ = wv.reload(); }
+                        }
+                    }
+                });
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(pause));
+        }
+        BULK_BUSY.store(false, Ordering::SeqCst);
+        hub_log(&handle, &format!("bulk {what} fin"));
+    });
+    Ok(n)
+}
+
 #[tauri::command]
 async fn reload_all(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
     window_label: String,
 ) -> Result<u32, String> {
-    let tabs: Vec<TabInfo> = with_window(&state, &window_label, |win| win.tabs.clone())?;
-    on_main(&app, move |app| {
-        let mut n = 0;
-        for tab in &tabs {
-            if tab.suspended {
-                continue;
-            }
-            if let Some(wv) = app.get_webview(&tab.active_label()) {
-                if wv.reload().is_ok() {
-                    n += 1;
-                }
-            }
-        }
-        n
-    })
+    let jobs: Vec<(String, Option<String>)> = with_window(&state, &window_label, |win| {
+        win.tabs.iter().filter(|t| !t.suspended).map(|t| (t.active_label(), None)).collect()
+    })?;
+    bulk_staggered(&app, jobs, "recargar")
+}
+
+/// v0.9.4 Reiniciar todas: navega cada pestaña a su URL guardada,
+/// una por una (sesión intacta), para destrabar sin cerrar nada.
+#[tauri::command]
+async fn restart_all_tabs(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+) -> Result<u32, String> {
+    let jobs: Vec<(String, Option<String>)> = with_window(&state, &window_label, |win| {
+        win.tabs.iter().filter(|t| !t.suspended)
+            .map(|t| (t.active_label(), Some(t.all_inners().into_iter().find(|(id,_,_)| *id == t.inner_active).map(|(_,_,u)| u).unwrap_or_else(|| t.url.clone())))).collect()
+    })?;
+    bulk_staggered(&app, jobs, "reiniciar")
 }
 
 #[tauri::command]
@@ -4423,18 +4465,9 @@ async fn open_url_all(
 ) -> Result<u32, String> {
     let url = normalize_url(&url)?;
     let tabs: Vec<TabInfo> = with_window(&state, &window_label, |win| win.tabs.clone())?;
-    let url2 = url.clone();
-    let n = on_main(&app, move |app| {
-        let mut n = 0;
-        for tab in &tabs {
-            if let Some(wv) = app.get_webview(&tab.active_label()) {
-                if wv.navigate(url2.clone()).is_ok() {
-                    n += 1;
-                }
-            }
-        }
-        n
-    })?;
+    let jobs: Vec<(String, Option<String>)> = tabs.iter()
+        .map(|t| (t.active_label(), Some(url.to_string()))).collect();
+    let n = bulk_staggered(&app, jobs, "abrir-url-todas")?;
     let _ = with_window(&state, &window_label, |win| {
         for tab in win.tabs.iter_mut() {
             // URL nueva en la tab activa de cada contenedor (v0.6.19).
@@ -4585,7 +4618,7 @@ async fn set_control_bar_height(
 ) -> Result<f64, String> {
     if !height.is_finite() { return Err("Alto inválido.".into()); }
     let applied = with_window(&state, &window_label, |win| {
-        let next = height.clamp(36.0, 420.0);
+        let next = height.clamp(36.0, if win.toolkit_collapsed { 46.0 } else { 116.0 }); // v0.9.4 máximo 2 filas
         let changed = (win.bar_h_measured - next).abs() > 1.0;
         win.bar_h_measured = next;
         (next, changed)
@@ -7708,6 +7741,7 @@ pub fn run() {
             broadcast_set_delay,
             check_tabs_status,
             reload_all,
+            restart_all_tabs,
             open_url_all,
             close_duplicates,
             duplicate_tab,
@@ -8294,6 +8328,10 @@ mod tests {
         assert_eq!(spawn_pause_ms(5), 450);
         assert_eq!(spawn_pause_ms(25), 700);
         assert_eq!(spawn_pause_ms(50), 900);
+        assert_eq!(bulk_pause_ms(5), 150);
+        assert_eq!(bulk_pause_ms(25), 300);
+        assert_eq!(bulk_pause_ms(50), 450);
+        assert_eq!(clamp_delay_ms(0.0), 500);
         // Stress geometría 50 bots: 1000 relayouts simulados.
         for _ in 0..1000 {
             let r = cell_rects_grid(50, None, 1800.0, 800.0, "libre", 6, 2);

@@ -1549,7 +1549,9 @@ window.addEventListener('resize', () => {
     // resize/fullscreen/cambio de pantalla (antes el desfase
     // quedaba permanente).
     void refreshLayout();
-    void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
+    window.clearTimeout((window as unknown as {__rz?: number}).__rz);
+    (window as unknown as {__rz?: number}).__rz = window.setTimeout(() =>
+      void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined), 180);
   });
 });
 void refreshLayout();
@@ -1567,7 +1569,7 @@ window.setInterval(() => {
       void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
     }
   }
-}, 8000); // v0.9.3 sondeo 8s: menos churn con 25-50 webviews
+}, 12000); // v0.9.4 sondeo 12s: menos churn haciendo mucho a la vez
 
 /** Actualizador (v0.4.0): revisa GitHub Releases al arrancar. Si el
  * endpoint/llave todavía son placeholders, falla en silencio. */
@@ -3421,7 +3423,15 @@ async function toolsAction(command: string, args: Record<string, unknown>, confi
   renderToolsTabs();
 }
 document.getElementById('tools-reload-all')?.addEventListener('click', () =>
-  void toolsAction('reload_all', {}, null, (n) => `${n} pestaña(s) recargadas.`, document.getElementById('tools-reload-all') as HTMLButtonElement));
+  void toolsAction('reload_all', {}, null, (n) => `Recargando ${n} pestaña(s) escalonado…`, document.getElementById('tools-reload-all') as HTMLButtonElement));
+// v0.9.4 acciones rápidas en franja colapsada.
+document.getElementById('quick-restart')?.addEventListener('click', () =>
+  void toolsAction('restart_all_tabs', {}, null, (n) => `Reiniciando ${n} pestaña(s) una por una…`, document.getElementById('quick-restart') as HTMLButtonElement));
+document.getElementById('quick-reload')?.addEventListener('click', () =>
+  void toolsAction('reload_all', {}, null, (n) => `Recargando ${n} pestaña(s) escalonado…`, document.getElementById('quick-reload') as HTMLButtonElement));
+for (const [q, t] of [['quick-cards','toggle-cards'],['quick-list','toggle-list'],['quick-tools','open-tools'],['quick-live','open-live']] as const) {
+  document.getElementById(q)?.addEventListener('click', () => document.getElementById(t)?.click());
+}
 document.getElementById('tools-open-url-all')?.addEventListener('click', () =>
   void toolsAction('open_url_all', { url: urlInput.value },
     `¿Abrir ${urlInput.value} en TODAS las pestañas de esta ventana? Se pierde la página actual de cada una.`,
@@ -3818,7 +3828,7 @@ if (IS_PANEL) {
       await toggleList(true);
     }
   })();
-  window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 5000);
+  window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 8000);
 }
 
 

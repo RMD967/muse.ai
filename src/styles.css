@@ -1023,3 +1023,28 @@ body.panel-window .list-panel,body.panel-window .link-dialog,body.panel-window .
 .roadmap-day{display:block;width:100%;text-align:left;background:none;border:none;border-left:4px solid #a259ff;cursor:pointer;font:inherit}
 .roadmap-title{display:block;width:100%;text-align:left;background:none;border:none;color:#fff;font-weight:800;cursor:pointer;padding:2px 0;overflow-wrap:anywhere}
 .roadmap-day-body{margin-left:2px}
+
+/* v0.9.4 toolbar MÁXIMO 2 filas (Damian: expandido eran 4) +
+   colapsado con acciones rápidas. Sin wrap: todo encoge/oculta
+   secundario según ancho, nunca crea fila 3 ni huecos. */
+.quick-actions{display:none}
+body:not(.toolkit-collapsed) .control-bar{height:104px!important;max-height:104px;overflow:hidden;gap:6px;padding:6px 10px}
+body:not(.toolkit-collapsed) .tool-row{flex-wrap:nowrap!important;flex:0 0 46px!important;row-gap:0;overflow:hidden}
+body:not(.toolkit-collapsed) .tool-row>*{flex:0 1 auto;min-width:0}
+body:not(.toolkit-collapsed) .control-bar button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body:not(.toolkit-collapsed) #url{flex:1 1 90px;min-width:60px}
+body:not(.toolkit-collapsed) #broadcast-text{flex:2 1 130px;min-width:80px}
+body:not(.toolkit-collapsed) #search-tab{flex:1 1 90px;min-width:64px}
+body:not(.toolkit-collapsed) .group-select{flex:0 1 120px;min-width:70px}
+body:not(.toolkit-collapsed) .message{flex:1 1 30px;min-width:0}
+@media (max-width:1500px){body:not(.toolkit-collapsed) .cat-label,body:not(.toolkit-collapsed) .subtitle,body:not(.toolkit-collapsed) .preset-word,body:not(.toolkit-collapsed) .zoom-word,body:not(.toolkit-collapsed) .status-word{display:none}}
+@media (max-width:1250px){body:not(.toolkit-collapsed) .brand,body:not(.toolkit-collapsed) #group-window-select{display:none}body:not(.toolkit-collapsed) .control-bar button{padding:7px 8px;font-size:13px}}
+@media (max-width:1050px){body:not(.toolkit-collapsed) [data-open="10"],body:not(.toolkit-collapsed) [data-open="20"],body:not(.toolkit-collapsed) #open-groups{display:none}}
+@media (max-width:880px){body:not(.toolkit-collapsed) #search-tab,body:not(.toolkit-collapsed) .drip-delay{display:none}body:not(.toolkit-collapsed) #open-live{padding:7px 6px}}
+/* Colapsado: franja útil, no vacía. */
+body.toolkit-collapsed .quick-actions{display:flex;gap:6px;align-items:center;flex:1 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none}
+body.toolkit-collapsed .quick-actions::-webkit-scrollbar{display:none}
+body.toolkit-collapsed .quick-actions button{flex:0 0 auto;padding:4px 10px;font-size:13px;white-space:nowrap}
+body.toolkit-collapsed #quick-live{color:#ff8fa0;border:1px solid #7a2b3a;background:#2a1626;font-weight:800}
+body.toolkit-collapsed .control-bar .message{flex:0 1 220px;min-width:0}
+@media (max-width:900px){body.toolkit-collapsed .brand,body.toolkit-collapsed .control-bar .message{display:none}}
