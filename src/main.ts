@@ -281,6 +281,17 @@ function showMessage(text: string, isError: boolean): void {
     el.textContent = text;
     el.classList.toggle('error', isError);
   });
+  // v0.8.9: feedback SIEMPRE visible en paneles (antes el aviso
+  // quedaba arriba, fuera de vista al hacer scroll: parecía que
+  // los botones no servían).
+  if (IS_PANEL && text) {
+    let toast = document.getElementById('panel-toast');
+    if (!toast) { toast = document.createElement('div'); toast.id = 'panel-toast'; toast.setAttribute('role','status'); document.body.appendChild(toast); }
+    toast.textContent = text;
+    toast.className = isError ? 'error show' : 'show';
+    window.clearTimeout((toast as HTMLElement & {_t?: number})._t);
+    (toast as HTMLElement & {_t?: number})._t = window.setTimeout(() => toast?.classList.remove('show'), 6000);
+  }
 }
 
 /** Lugar visible 1..n (v0.6.16); slot es identidad/perfil. */
@@ -2038,8 +2049,9 @@ async function renderListHistory(): Promise<void> {
   let info: HistoryInfo;
   try { info = await invoke<HistoryInfo>('get_history'); }
   catch { box.textContent = ''; return; }
-  const q = listSearch.trim().toLowerCase();
-  const match = (s: string) => !q || s.toLowerCase().includes(q);
+  // v0.8.9: el buscador filtra BOTS, no esconde el historial
+  // (buscar 'Musi' dejaba 0 y sin botones: parecía no interactivo).
+  const match = (_s: string) => true;
   const nodes: HTMLElement[] = [];
   const head = document.createElement('h3');
   head.className = 'list-history-head';
@@ -2077,7 +2089,7 @@ async function renderListHistory(): Promise<void> {
   }
   if (nodes.length === 1) {
     const p = document.createElement('p'); p.className = 'list-empty';
-    p.textContent = 'Sin historial que coincida.';
+    p.textContent = 'Sin historial todavía.';
     nodes.push(p);
   }
   box.replaceChildren(...nodes);
@@ -2834,7 +2846,7 @@ async function renderLive(refetch = true): Promise<void> {
   profileSel.setAttribute('aria-label', 'Perfil de live (cada Muse el suyo)');
   for (const p of liveProfiles) profileSel.appendChild(new Option(`Perfil: ${p.name}`, p.id));
   profileSel.value = profile.id;
-  profileSel.addEventListener('change', () => { liveSelectedId = profileSel.value; void renderLive(false); });
+  profileSel.addEventListener('change', () => { liveSelectedId = profileSel.value; showMessage(`Perfil Live: ${profileSel.selectedOptions[0]?.textContent ?? ''}`, false); void renderLive(false); });
   const containerSel = document.createElement('select');
   containerSel.setAttribute('aria-label', 'Crear perfil desde un contenedor');
   containerSel.appendChild(new Option('Crear perfil desde contenedor…', ''));
@@ -2897,6 +2909,8 @@ async function renderLive(refetch = true): Promise<void> {
         : kind === 'screen' ? { kind, audio: '0' }
         : kind === 'file' ? { kind, path: '' }
         : { kind: 'rtmp_local' };
+      showMessage(`Fuente: ${label}. Guardando…`, false);
+      void invoke('live_save_profile', { profile }).then(() => showMessage(`Fuente guardada: ${label}.`, false)).catch((e: unknown) => showMessage(String(e), true));
       void renderLive(false);
     });
     sourceRow.appendChild(btn);
@@ -2991,6 +3005,7 @@ async function renderLive(refetch = true): Promise<void> {
   qualitySel.addEventListener('change', () => {
     const [w, h, f, kbps] = LIVE_QUALITIES[qualitySel.value];
     cfg.width = w; cfg.height = h; cfg.fps = f; cfg.video_kbps = kbps;
+    void invoke('live_save_profile', { profile }).then(() => showMessage(`Calidad guardada: ${qualitySel.value}.`, false)).catch((e: unknown) => showMessage(String(e), true));
   });
   qualityRow.append(qualityLabel, qualitySel);
   box.appendChild(qualityRow);
@@ -3008,7 +3023,7 @@ async function renderLive(refetch = true): Promise<void> {
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
     toggle.checked = dest.enabled;
-    toggle.addEventListener('change', () => { dest.enabled = toggle.checked; });
+    toggle.addEventListener('change', () => { dest.enabled = toggle.checked; showMessage(`${dest.name} ${dest.enabled ? 'activado' : 'desactivado'}; guarda el perfil para conservarlo.`, false); });
     head.append(toggle, document.createTextNode(dest.name));
     const serverRow = document.createElement('span');
     serverRow.className = 'tools-row';
@@ -3240,8 +3255,18 @@ document.getElementById('tools-status')?.addEventListener('click', () => void re
 // v0.6.7 (50 pestañas): sin polling automático de estado (serían 50 eval);
 // el panel de estado es manual desde Herramientas.
 
-async function toolsAction(command: string, args: Record<string, unknown>, confirmText: string | null, done: (n: number) => string): Promise<void> {
-  if (confirmText && !window.confirm(confirmText)) return;
+const armedTools = new Map<string, number>();
+async function toolsAction(command: string, args: Record<string, unknown>, confirmText: string | null, done: (n: number) => string, btn?: HTMLButtonElement): Promise<void> {
+  // v0.8.9: window.confirm NO abre en WKWebView/Tauri (botones
+  // muertos). Confirmación en 2 clics con feedback visible.
+  if (confirmText && armedTools.get(command) !== 1) {
+    armedTools.set(command, 1);
+    if (btn) { const old = btn.textContent; btn.textContent = '¿Seguro? Clic otra vez'; btn.classList.add('danger'); setTimeout(() => { armedTools.delete(command); btn.textContent = old; btn.classList.remove('danger'); }, 6000); }
+    showMessage(`${confirmText} Da clic otra vez para confirmar.`, true);
+    return;
+  }
+  armedTools.delete(command);
+  showMessage('Trabajando…', false);
   try {
     const n = await invoke<number>(command, { windowLabel: WINDOW_LABEL, ...args });
     showMessage(done(n), false);
@@ -3252,18 +3277,18 @@ async function toolsAction(command: string, args: Record<string, unknown>, confi
   renderToolsTabs();
 }
 document.getElementById('tools-reload-all')?.addEventListener('click', () =>
-  void toolsAction('reload_all', {}, null, (n) => `${n} pestaña(s) recargadas.`));
+  void toolsAction('reload_all', {}, null, (n) => `${n} pestaña(s) recargadas.`, document.getElementById('tools-reload-all') as HTMLButtonElement));
 document.getElementById('tools-open-url-all')?.addEventListener('click', () =>
   void toolsAction('open_url_all', { url: urlInput.value },
     `¿Abrir ${urlInput.value} en TODAS las pestañas de esta ventana? Se pierde la página actual de cada una.`,
-    (n) => `URL abierta en ${n} pestaña(s).`));
+    (n) => `URL abierta en ${n} pestaña(s).`, document.getElementById('tools-open-url-all') as HTMLButtonElement));
 document.getElementById('tools-suspend-inactive')?.addEventListener('click', () =>
   void toolsAction('suspend_inactive', {}, '¿Suspender todas menos la enfocada/primera? Las sesiones se conservan.',
-    (n) => `${n} pestaña(s) suspendidas.`));
+    (n) => `${n} pestaña(s) suspendidas.`, document.getElementById('tools-suspend-inactive') as HTMLButtonElement));
 document.getElementById('tools-close-duplicates')?.addEventListener('click', () =>
   void toolsAction('close_duplicates', {},
     '¿Cerrar duplicadas (misma URL + mismo nombre/correo)? Nunca cierra por URL sola.',
-    (n) => n ? `${n} duplicada(s) cerradas.` : 'Sin duplicadas.'));
+    (n) => n ? `${n} duplicada(s) cerradas.` : 'Sin duplicadas.', document.getElementById('tools-close-duplicates') as HTMLButtonElement));
 document.getElementById('tools-export')?.addEventListener('click', async () => {
   await refreshLayout(true, true);
   const data = {
@@ -3534,7 +3559,7 @@ function renderGroupsPanel(): void {
     del.textContent = 'Borrar';
     del.title = 'Borrar este grupo para siempre (sus bots quedan sin grupo, sesión intacta)';
     del.addEventListener('click', () => {
-      if (!window.confirm(`¿Borrar el grupo "${g.name}"? Sus ${g.total} bot(s) quedan sin grupo (no se pierde ninguna sesión) y no reaparece al reabrir.`)) return;
+      if (del.dataset.armed !== '1') { del.dataset.armed='1'; del.textContent='¿Seguro? Borrar'; showMessage(`¿Borrar el grupo "${g.name}"? Sus bots quedan sin grupo, sesión intacta. Clic otra vez.`, true); return; }
       void invoke<number>('delete_bot_group', { groupId: g.id })
         .then(async (unassigned) => {
           showMessage(`Grupo "${g.name}" borrado; ${unassigned} bot(s) sin grupo.`, false);

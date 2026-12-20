@@ -951,3 +951,15 @@ body.panel-tabs .grid-area { position: static; height: 100vh; overflow-y: auto; 
    dimensión, aparecen ya alineados con webviews. */
 .grid-area.relayout-pending #headers { opacity: 0; }
 #columns, #rows { padding-left: 4px; padding-right: 2px; text-align: center; }
+
+/* v0.8.9 CAUSA botones muertos en Herramientas/Grupos/Live:
+   .grid-area absoluta (transparente) tapaba el diálogo static
+   del panel e interceptaba clics. Fuera en tools/groups. */
+body.panel-tools .grid-area, body.panel-groups .grid-area { display: none !important; }
+body.panel-window .link-dialog, body.panel-window .list-panel, body.panel-window .tabs-panel { position: relative; z-index: 5; pointer-events: auto; }
+#list-history .list-row { cursor: default; }
+#list-history button { cursor: pointer; pointer-events: auto; padding: 10px 16px; font-weight: 800; flex: 0 0 auto; }
+#panel-toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%) translateY(20px); z-index: 999; max-width: min(92vw, 720px); padding: 12px 18px; border-radius: 12px; background: #A259FF; color: #fff; font-weight: 800; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s; box-shadow: 0 10px 30px rgba(0,0,0,.5); text-align: center; }
+#panel-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+#panel-toast.error { background: #c9184a; }
+button:active, .tools-import:active { transform: scale(.97); }
