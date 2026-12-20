@@ -936,3 +936,13 @@ body.panel-window { overscroll-behavior: none; }
    se encogen: la fila 2 no puede salirse de la franja. */
 .tab-header { min-height: 88px; justify-content: flex-start; }
 .tab-header .tab-row { flex: 0 0 24px; height: 24px; }
+
+/* v0.8.5 Lista: scroll REAL (antes grid-area overflow hidden
+   recortaba la lista y no se podía bajar), buscador e historial. */
+body.panel-list .grid-area { position: static; height: 100vh; overflow: hidden; }
+body.panel-list .list-panel { position: relative; height: 100%; min-height: 0; overflow-y: auto; }
+.list-toolbar input[type="search"] { min-width: 220px; padding: 9px; }
+.list-history-head { margin: 22px 0 10px; font-size: 18px; color: #fff; }
+body.panel-tabs .grid-area { position: static; height: 100vh; overflow-y: auto; }
+.tabs-panel { padding: 14px; }
+.tabs-menu-panel { position: static; width: 100%; max-width: none; max-height: none; }

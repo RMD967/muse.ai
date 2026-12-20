@@ -120,6 +120,9 @@
             <p id="list-count" role="status" aria-live="polite"></p>
             <p class="panel-message message" role="status"></p>
           </div>
+          <label>Buscar
+            <input id="list-search" type="search" placeholder="Nombre, cuenta, grupo, URL…" aria-label="Buscar bots e historial">
+          </label>
           <label>Orden
             <select id="list-sort" aria-label="Ordenar lista de bots">
               <option value="slot">Slot</option>
@@ -148,7 +151,9 @@
         </div>
         <ul id="list-items" class="list-items"></ul>
         <p id="list-empty" class="list-empty" hidden>Sin bots que coincidan con la búsqueda/filtro.</p>
+        <div id="list-history"></div>
       </section>
+      <section id="tabs-panel" class="tabs-panel" hidden aria-label="Tabs del contenedor"></section>
       <div id="scrollbar"><div id="scroll-thumb"></div></div>
       <p class="empty" id="empty">
         <span>

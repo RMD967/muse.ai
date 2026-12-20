@@ -1121,7 +1121,13 @@ fn cell_rects(
     // v0.7.9: con Columnas el alto lo da el preset (1080x1920 =
     // contenedor vertical) o llena el área en Libre; scroll por
     // fila completa. = main.ts.
-    let cell_h = preset_h.max(area_height / rows as f64).max(160.0);
+    // v0.8.5: la fila visible llena TODO el alto disponible: un
+    // preset vertical (1080x1920) ya no deja el webview corto con
+    // hueco abajo; se topa al área y el scroll va por fila.
+    // Filas que caben según preset; se estiran a llenar el área
+    // exacta (667px en área 866 dejaba 199px de hueco abajo).
+    let visible_rows = ((area_height / preset_h.max(1.0)).floor() as usize).clamp(1, rows);
+    let cell_h = (area_height / visible_rows as f64).max(160.0_f64.min(area_height));
     let last_row = n - (rows - 1) * cols;
     // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
     // NO se estira; mismo tamaño que las demás y CENTRADA.
@@ -2041,6 +2047,10 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
         // Principal + tabs internas (v0.6.19), todas con el MISMO
         // perfil del contenedor: misma sesión en cada tab.
         for (id, label, url) in tab.all_inners() {
+            // v0.8.5 stress: tabs internas inactivas nacen en blanco
+            // (about:blank) y cargan al seleccionarlas; no 10 páginas
+            // por contenedor compitiendo al abrir muchas cosas.
+            let dormant = tab.suspended || id != tab.inner_active;
             if spawn_one_webview(
                 app,
                 &window,
@@ -2050,7 +2060,7 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
                 profile,
                 tab.zoom,
                 tab.muted,
-                tab.suspended,
+                dormant,
             ) && id == 0
             {
                 opened += 1;
@@ -2065,23 +2075,38 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
 /// 25-50 WKWebView de golpe al restaurar o con +20 congela/crashea
 /// AppKit. Cada tanda va al hilo principal con una pausa corta.
 fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) {
-    for (i, chunk) in tabs.chunks(3).enumerate() {
-        let handle = app.clone();
-        let label = window_label.to_string();
-        let chunk: Vec<TabInfo> = chunk.to_vec();
-        std::thread::spawn(move || {
-            if i > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(300 * i as u64));
-            }
-            let h = handle.clone();
-            let _ = handle.run_on_main_thread(move || {
-                spawn_tabs(&h, &label, &chunk, window_index);
-            });
-        });
-    }
+    // v0.8.5 stress test: cola GLOBAL de creación. Antes cada llamada
+    // lanzaba sus propias tandas en paralelo (abrir muchas ventanas/
+    // grupos a la vez = decenas de WKWebView naciendo juntos y crash).
+    // Ahora máximo UNA tanda de 2 contenedores a la vez en toda la
+    // app, con pausa entre tandas; el resto espera en cola.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SPAWN_BUSY: AtomicBool = AtomicBool::new(false);
     if tabs.is_empty() {
         schedule_relayout(app, window_label);
+        return;
     }
+    let handle = app.clone();
+    let label = window_label.to_string();
+    let tabs: Vec<TabInfo> = tabs.to_vec();
+    std::thread::spawn(move || {
+        for chunk in tabs.chunks(2) {
+            while SPAWN_BUSY
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            let h = handle.clone();
+            let l = label.clone();
+            let chunk: Vec<TabInfo> = chunk.to_vec();
+            let _ = handle.run_on_main_thread(move || {
+                spawn_tabs(&h, &l, &chunk, window_index);
+                SPAWN_BUSY.store(false, Ordering::SeqCst);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(350));
+        }
+    });
 }
 
 /// Ventanas a abrir al arrancar (v0.7.9): por defecto SOLO la
@@ -2594,6 +2619,44 @@ async fn select_inner_tab(
         tab.inner_active = id;
         Ok::<(), String>(())
     })??;
+    // v0.8.5: si nació dormida (about:blank), carga su URL ahora.
+    {
+        let state2 = app.state::<Mutex<AppState>>();
+        let target = state2.lock().ok().and_then(|guard| {
+            guard
+                .windows
+                .iter()
+                .find(|w| w.label == window_label)
+                .and_then(|w| w.tabs.iter().find(|t| t.label == label))
+                .map(|t| {
+                    let url = if id == 0 {
+                        t.url.clone()
+                    } else {
+                        t.inner_tabs
+                            .iter()
+                            .find(|i| i.id == id)
+                            .map(|i| i.url.clone())
+                            .unwrap_or_else(|| t.url.clone())
+                    };
+                    (t.inner_label(id), url)
+                })
+        });
+        if let Some((inner_label, url)) = target {
+            let _ = on_main(&app, move |app| {
+                if let Some(wv) = app.get_webview(&inner_label) {
+                    let blank = wv
+                        .url()
+                        .map(|u| u.as_str() == "about:blank")
+                        .unwrap_or(false);
+                    if blank {
+                        if let Ok(parsed) = normalize_url(&url) {
+                            let _ = wv.navigate(parsed);
+                        }
+                    }
+                }
+            });
+        }
+    }
     schedule_relayout(&app, &window_label);
     persist(&app);
     Ok(())
@@ -5472,11 +5535,16 @@ async fn open_panel_window(
     state: State<'_, Mutex<AppState>>,
     kind: String,
     source_window_label: String,
+    tab_label: Option<String>,
 ) -> Result<String, String> {
     let (title, width, height) = match kind.as_str() {
         "tools" => ("Herramientas", 880.0, 920.0),
         "groups" => ("Grupos", 780.0, 920.0),
         "list" => ("Lista de bots", 1020.0, 920.0),
+        // v0.8.5: menú Tabs en ventana panel NATIVA. El dropdown HTML
+        // siempre perdía contra los webviews vecinos (recorte) y al
+        // bajar/ocultar el propio el contenedor quedaba en blanco.
+        "tabs" => ("Tabs del contenedor", 460.0, 620.0),
         // v0.6.21: sin panel flotante; el toolkit va pegado y
         // expandible/colapsable en cada ventana de contenedores.
         _ => return Err("Panel desconocido.".into()),
@@ -5508,7 +5576,23 @@ async fn open_panel_window(
             }
         })
         .collect();
-    let label = format!("panel-{kind}-{safe_source}");
+    let safe_tab: String = tab_label
+        .clone()
+        .unwrap_or_default()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let label = if kind == "tabs" {
+        format!("panel-tabs-{safe_source}-{safe_tab}")
+    } else {
+        format!("panel-{kind}-{safe_source}")
+    };
     if app.get_window(&label).is_some() {
         let label2 = label.clone();
         let _ = on_main(&app, move |app| {
@@ -5520,13 +5604,16 @@ async fn open_panel_window(
         return Ok(label);
     }
     let label2 = label.clone();
-    let url = format!("index.html?panel={kind}&source={source_window_label}");
+    let url = match &tab_label {
+        Some(t) => format!("index.html?panel={kind}&source={source_window_label}&tab={t}"),
+        None => format!("index.html?panel={kind}&source={source_window_label}"),
+    };
     let full_title = format!("Muse Hub — {title} · {source_title}");
     on_main(&app, move |app| {
         WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App(url.into()))
             .title(full_title)
             .inner_size(width, height)
-            .min_inner_size(560.0, 480.0)
+            .min_inner_size(if width < 560.0 { 360.0 } else { 560.0 }, 420.0)
             .build()
             .map(|_| ())
             .map_err(|e| format!("No se pudo abrir el panel: {e}"))
@@ -7558,12 +7645,13 @@ mod tests {
         // 21 -> base 5x5, super 3 cols de 600px en 1800 de ancho.
         let wide = cell_rects(21, None, 1800.0, 900.0, "16:9", 0);
         assert!((wide[0].2 - 600.0).abs() < 0.01);
-        assert!((wide[0].3 - 337.5).abs() < 0.01);
+        // v0.8.5: filas visibles se estiran a llenar el alto (450=900/2).
+        assert!((wide[0].3 - 450.0).abs() < 0.01);
         assert!((wide[1].0 - 600.0).abs() < 0.01);
         // Custom 640x360 en 1800: 3 cols, aspecto exacto 16:9.
         let custom = cell_rects(21, None, 1800.0, 900.0, "custom:640x360", 0);
         assert!((custom[0].2 - 600.0).abs() < 0.01);
-        assert!((custom[0].3 - 337.5).abs() < 0.01);
+        assert!((custom[0].3 - 450.0).abs() < 0.01);
         assert!(valid_preset("custom:640x360"));
         assert!(!valid_preset("custom:10x10"));
         // Sin sobreposición: rects disjuntos (salvo bordes).
@@ -7764,6 +7852,46 @@ mod tests {
     }
 
     #[test]
+    fn v085_row_fills_height_and_stress_geometry() {
+        // Capturas 2026-12-20: 16/50, 4 columnas (4 a lo ancho),
+        // preset vertical: la fila visible llena el alto, el
+        // webview llega hasta abajo sin hueco, en zooms 50/100.
+        for zoom in [0.5, 1.0] {
+            let mut win = WindowState::new("main", 1);
+            win.columns = 4;
+            win.preset = "custom:1080x1920".into();
+            win.tabs = (1..=16u64)
+                .map(|slot| {
+                    let mut t =
+                        TabInfo::new(slot, format!("tab-{slot}"), "https://muse.ai/".into());
+                    t.zoom = zoom;
+                    t
+                })
+                .collect();
+            let geom = compute_geometry(&win, 1512.0, 982.0).unwrap();
+            for cell in geom.cells.iter().take(4) {
+                assert!(
+                    (cell.h - geom.area_height).abs() < 0.01,
+                    "cell_h={} area={}",
+                    cell.h,
+                    geom.area_height
+                );
+                let (_, y, _, h) = webview_rect(cell, &geom, 982.0).unwrap();
+                assert!(y + h >= 982.0 - GAP, "bottom={}", y + h);
+            }
+        }
+        // Stress simulado: 50 contenedores x columnas/presets sin
+        // rects inválidos ni solapes en la fila visible.
+        for cols in [2u8, 4, 6] {
+            let rects = cell_rects(50, None, 1502.0, 866.0, "custom:1080x1920", cols);
+            assert_eq!(rects.len(), 50);
+            assert!(rects
+                .iter()
+                .all(|r| r.2 > 0.0 && r.3 > 0.0 && r.3 <= 866.01));
+        }
+    }
+
+    #[test]
     fn tabs_menu_v084_constrained_and_webview_lowers() {
         // Captura 2026-12-19 container 3: 5 columnas, zoom 50%,
         // preset 1080x1920. El menú no debe salir de su header
@@ -7959,7 +8087,8 @@ mod tests {
         for columns in 2..=6u8 {
             let r = cell_rects(48, None, 1064.0, 1800.0, "9:16", columns);
             assert!((r[0].2 - 1064.0 / columns as f64).abs() < 0.001);
-            assert!((r[0].3 - r[0].2 * 16.0 / 9.0).abs() < 0.001);
+            // v0.8.5 alto estirado: divide el área exacta sin hueco.
+            assert!((1800.0 / r[0].3 - (1800.0 / r[0].3).round()).abs() < 0.001);
             let c = columns as usize;
             assert_eq!(r[c - 1].1, 0.0);
             assert!(r[c].1 > 0.0);

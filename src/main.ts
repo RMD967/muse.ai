@@ -8,7 +8,8 @@ const OWN_LABEL = getCurrentWindow().label;
  * sin tapar su cuadrícula ni esconder bots. */
 const PANEL_PARAMS = new URLSearchParams(window.location.search);
 const PANEL_KIND = PANEL_PARAMS.get('panel') ?? '';
-const IS_PANEL = ['tools', 'groups', 'list'].includes(PANEL_KIND);
+const IS_PANEL = ['tools', 'groups', 'list', 'tabs'].includes(PANEL_KIND);
+const PANEL_TAB = PANEL_PARAMS.get('tab') ?? '';
 const WINDOW_LABEL = IS_PANEL
   ? (PANEL_PARAMS.get('source') || 'main')
   : OWN_LABEL;
@@ -576,16 +577,32 @@ async function closeTabsMenu(): Promise<void> {
     }).catch(() => undefined);
   }
 }
-async function toggleTabsMenu(tab: TabInfo, anchorBtn: HTMLElement): Promise<void> {
-  if (tabsMenuEl && tabsMenuLabel === tab.label) {
-    await closeTabsMenu();
+async function toggleTabsMenu(tab: TabInfo, _anchorBtn: HTMLElement): Promise<void> {
+  // v0.8.5: menú Tabs en ventana panel NATIVA. El dropdown HTML
+  // perdía siempre contra los webviews nativos vecinos (texto
+  // recortado sobre el contenedor de al lado) y bajar/ocultar el
+  // webview propio dejaba el contenedor en blanco. En su ventana
+  // el menú se ve completo y el contenedor ni se toca.
+  try {
+    await invoke('open_panel_window', {
+      kind: 'tabs', sourceWindowLabel: WINDOW_LABEL, tabLabel: tab.label,
+    });
+  } catch (error) { showMessage(String(error), true); }
+}
+
+/** Panel Tabs (v0.8.5): contenido completo en su ventana. */
+function renderTabsPanel(): void {
+  const box = document.getElementById('tabs-panel');
+  if (!box) return;
+  const tab = (layout?.tabs ?? []).find((t) => t.label === PANEL_TAB);
+  box.hidden = false;
+  if (!tab) {
+    box.textContent = 'Ese contenedor ya no existe en la ventana de origen.';
     return;
   }
-  await closeTabsMenu();
+  const closePanel = () => { void getCurrentWindow().close(); };
   const menu = document.createElement('div');
-  menu.className = 'tabs-menu';
-  menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', `Tabs internas de ${displayName(tab)}`);
+  menu.className = 'tabs-menu tabs-menu-panel';
   const head = document.createElement('div');
   head.className = 'tabs-menu-head';
   head.textContent = `Tabs de ${displayName(tab)} · misma sesión`;
@@ -594,93 +611,51 @@ async function toggleTabsMenu(tab: TabInfo, anchorBtn: HTMLElement): Promise<voi
     const row = document.createElement('div');
     row.className = `tabs-menu-row${inner.id === activeInnerId(tab) ? ' active' : ''}`;
     const pick = document.createElement('button');
-    pick.type = 'button';
-    pick.className = 'tabs-menu-pick';
-    pick.setAttribute('role', 'menuitem');
-    const shortUrl = inner.url.replace(/^https?:\/\//, '').slice(0, 42);
-    pick.textContent = `${inner.id === activeInnerId(tab) ? '● ' : '○ '}${idx + 1}. ${shortUrl}`;
+    pick.type = 'button'; pick.className = 'tabs-menu-pick';
+    pick.textContent = `${inner.id === activeInnerId(tab) ? '● ' : '○ '}${idx + 1}. ${inner.url.replace(/^https?:\/\//, '')}`;
     pick.title = inner.url;
     pick.addEventListener('click', () => {
-      void closeTabsMenu().then(() => tabAction(
-        'select_inner_tab', { label: tab.label, id: inner.id },
-        `Contenedor ${posOf(tab)}: tab ${idx + 1}.`));
+      void tabAction('select_inner_tab', { label: tab.label, id: inner.id },
+        `Contenedor ${posOf(tab)}: tab ${idx + 1}.`).then(closePanel);
     });
     row.appendChild(pick);
     if (inner.id !== 0) {
       const close = document.createElement('button');
-      close.type = 'button';
-      close.className = 'tabs-menu-close';
-      close.textContent = '✕';
+      close.type = 'button'; close.className = 'tabs-menu-close'; close.textContent = '✕';
       close.title = `Cerrar tab ${idx + 1} (la sesión se guarda)`;
-      close.setAttribute('aria-label', close.title);
       close.addEventListener('click', () => {
-        void closeTabsMenu().then(() => tabAction(
-          'close_inner_tab', { label: tab.label, id: inner.id },
-          `Tab ${idx + 1} cerrada.`));
+        void tabAction('close_inner_tab', { label: tab.label, id: inner.id },
+          `Tab ${idx + 1} cerrada.`).then(() => renderTabsPanel());
       });
       row.appendChild(close);
     }
     menu.appendChild(row);
   });
   const actionsHead = document.createElement('div');
-  actionsHead.className = 'tabs-menu-head';
-  actionsHead.textContent = 'Contenedor';
+  actionsHead.className = 'tabs-menu-head'; actionsHead.textContent = 'Contenedor';
   menu.appendChild(actionsHead);
   const isSolo = WINDOW_LABEL.startsWith('solo-');
   const noteCount = tab.notes?.length ?? 0;
-  const actions: [string, string, () => void][] = [
+  const actions: [string, () => void][] = [
     [isSolo ? '↩ Devolver a su ventana de origen' : '🪟 Ventana independiente',
-      'Misma sesión, muévela a otra pantalla',
-      () => void toggleContainerWindow(tab)],
-    ['👥 Grupo independiente', 'Ventana nueva con este contenedor, misma sesión',
-      () => void createGroupFromTab(tab)],
-    [`📝 Notas${noteCount ? ` (${noteCount})` : ''}`,
-      'Log con fecha/hora de lo que hiciste en este contenedor',
-      () => void openNotesDialog(tab)],
+      () => { void toggleContainerWindow(tab).then(closePanel); }],
+    ['👥 Grupo independiente', () => { void createGroupFromTab(tab).then(closePanel); }],
+    [`📝 Notas${noteCount ? ` (${noteCount})` : ''}`, () => void openNotesDialog(tab)],
   ];
-  actions.forEach(([text, title, run]) => {
+  actions.forEach(([text, run]) => {
     const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'tabs-menu-pick';
-    btn.textContent = text;
-    btn.title = title;
-    btn.addEventListener('click', () => { void closeTabsMenu().then(run); });
+    btn.type = 'button'; btn.className = 'tabs-menu-pick'; btn.textContent = text;
+    btn.addEventListener('click', run);
     menu.appendChild(btn);
   });
   const add = document.createElement('button');
-  add.type = 'button';
-  add.className = 'tabs-menu-add';
-  add.textContent = '+ Nueva tab';
-  add.title = 'Nueva tab en este contenedor (misma sesión)';
+  add.type = 'button'; add.className = 'tabs-menu-add'; add.textContent = '+ Nueva tab';
   add.addEventListener('click', () => {
-    void closeTabsMenu().then(() => tabAction(
-      'open_inner_tab', { label: tab.label, url: layout?.default_url ?? null },
-      `Nueva tab en contenedor ${posOf(tab)} (misma sesión).`));
+    void tabAction('open_inner_tab', { label: tab.label, url: layout?.default_url ?? null },
+      `Nueva tab en contenedor ${posOf(tab)} (misma sesión).`).then(closePanel);
   });
   menu.appendChild(add);
-  document.body.appendChild(menu);
-  tabsMenuEl = menu;
-  tabsMenuLabel = tab.label;
-  // Placement constreñido al header de SU contenedor (espejo de
-  // tabs_menu_placement en lib.rs, testeado): ancho <= header-8 y
-  // left dentro del header, nunca sobre el vecino.
-  const header = anchorBtn.closest('.tab-header')?.getBoundingClientRect()
-    ?? anchorBtn.getBoundingClientRect();
-  const width = Math.min(320, Math.max(160, header.width - 8));
-  const maxLeft = Math.max(4, header.right - width - 4);
-  const left = Math.min(
-    Math.max(4, Math.min(header.left + 4, maxLeft)),
-    Math.max(4, window.innerWidth - width - 4),
-  );
-  menu.style.width = `${width}px`;
-  menu.style.left = `${left}px`;
-  menu.style.top = `${header.bottom + 2}px`;
-  menu.style.maxHeight = `${Math.max(180, window.innerHeight - header.bottom - 10)}px`;
-  // Bajar el webview propio debajo del menú (no ocultarlo).
-  await invoke('set_container_menu_overlay', {
-    windowLabel: WINDOW_LABEL, label: tab.label,
-    extraTop: menu.offsetHeight + 6,
-  }).catch(() => undefined);
+  box.replaceChildren(menu);
 }
 document.addEventListener('click', (event) => {
   if (tabsMenuEl && !(event.target as HTMLElement).closest('.tabs-menu, .tabs-menu-btn')) {
@@ -1861,6 +1836,7 @@ const statusByLabel = new Map<string, TabStatus>();
 let listSort = 'slot';
 let listStatusFilter = '';
 let listGroupFilter: string | null = null; // null = sigue grupo activo
+let listSearch = ''; // v0.8.5 buscador propio de Lista
 
 function statusOf(tab: TabInfo): { key: string; text: string } {
   const st = statusByLabel.get(tab.label);
@@ -1886,7 +1862,9 @@ function renderListPanel(): void {
     for (const g of groups()) groupSelect.appendChild(new Option(`${g.name} (${g.here})`, g.id));
     groupSelect.value = groups().some((g) => g.id === groupFilter) ? groupFilter : current;
   }
-  let tabs = all.filter(tabMatches)
+  const q = listSearch.trim().toLowerCase();
+  let tabs = all.filter((tab) => !q || [displayName(tab), accountOf(tab), tab.url, tab.tag ?? '', groupById(tab.group_id)?.name ?? '', String(posOf(tab))]
+      .join(' ').toLowerCase().includes(q))
     .filter((tab) => !groupFilter || tab.group_id === groupFilter)
     .filter((tab) => {
       if (!listStatusFilter) return true;
@@ -1898,7 +1876,7 @@ function renderListPanel(): void {
     return posOf(a) - posOf(b);
   });
   titleEl.textContent = `Bots · ${all.length}/50`;
-  countEl2.textContent = searchQuery || listStatusFilter
+  countEl2.textContent = listSearch || listStatusFilter || groupFilter
     ? `${tabs.length} de ${all.length} bots coinciden.`
     : `${all.length} bots en esta ventana. Flechas ↑/↓ para moverte, Enter en Enfocar.`;
   if (emptyListEl) emptyListEl.hidden = tabs.length > 0;
@@ -1985,6 +1963,59 @@ function renderListPanel(): void {
   }
   itemsEl.replaceChildren(frag);
   updateSearchCount();
+  void renderListHistory();
+}
+/** v0.8.5: historial en Lista — cerradas restaurables + abiertos
+ * antes, con el mismo buscador. Antes solo vivía en Herramientas. */
+async function renderListHistory(): Promise<void> {
+  const box = document.getElementById('list-history');
+  if (!box) return;
+  let info: HistoryInfo;
+  try { info = await invoke<HistoryInfo>('get_history'); }
+  catch { box.textContent = ''; return; }
+  const q = listSearch.trim().toLowerCase();
+  const match = (s: string) => !q || s.toLowerCase().includes(q);
+  const nodes: HTMLElement[] = [];
+  const head = document.createElement('h3');
+  head.className = 'list-history-head';
+  head.textContent = `Historial · cerradas restaurables (${info.closed.length}) · abiertos antes (${info.entries.length})`;
+  nodes.push(head);
+  for (const c of info.closed.filter((c) => match(`${c.name} ${c.url}`)).slice(0, 30)) {
+    const row = document.createElement('div'); row.className = 'list-row';
+    const main = document.createElement('div'); main.className = 'list-main';
+    const name = document.createElement('strong'); name.textContent = c.name || c.url;
+    const meta = document.createElement('span'); meta.className = 'list-meta';
+    meta.textContent = `Cerrada ${fmtWhen(c.closed_at)} · ${c.url}`;
+    main.append(name, meta);
+    const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = 'Restaurar';
+    btn.addEventListener('click', () => {
+      void invoke<string>('restore_closed_tab', { id: c.id, windowLabel: WINDOW_LABEL })
+        .then(async () => { await refreshLayout(true); renderListPanel(); })
+        .catch((e: unknown) => showMessage(String(e), true));
+    });
+    row.append(main, btn); nodes.push(row);
+  }
+  for (const h of info.entries.filter((h) => match(`${h.title} ${h.url}`)).slice(0, 30)) {
+    const row = document.createElement('div'); row.className = 'list-row';
+    const main = document.createElement('div'); main.className = 'list-main';
+    const name = document.createElement('strong'); name.textContent = h.title || h.url;
+    const meta = document.createElement('span'); meta.className = 'list-meta';
+    meta.textContent = `${fmtWhen(h.opened_at)} · ${h.source} · ${h.url}`;
+    main.append(name, meta);
+    const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = 'Abrir aquí';
+    btn.addEventListener('click', () => {
+      void invoke('open_tabs', { windowLabel: WINDOW_LABEL, url: h.url, count: 1 })
+        .then(async () => { await refreshLayout(true); renderListPanel(); })
+        .catch((e: unknown) => showMessage(String(e), true));
+    });
+    row.append(main, btn); nodes.push(row);
+  }
+  if (nodes.length === 1) {
+    const p = document.createElement('p'); p.className = 'list-empty';
+    p.textContent = 'Sin historial que coincida.';
+    nodes.push(p);
+  }
+  box.replaceChildren(...nodes);
 }
 async function toggleList(next?: boolean): Promise<void> {
   if (!IS_PANEL) { await openPanel('list'); return; }
@@ -2003,6 +2034,10 @@ async function toggleList(next?: boolean): Promise<void> {
 }
 document.getElementById('toggle-list')?.addEventListener('click', () => void toggleList());
 document.getElementById('list-close')?.addEventListener('click', () => { if (IS_PANEL) void getCurrentWindow().close(); else void toggleList(false); });
+document.getElementById('list-search')?.addEventListener('input', (event) => {
+  listSearch = (event.target as HTMLInputElement).value;
+  renderListPanel();
+});
 document.getElementById('list-sort')?.addEventListener('change', (event) => {
   listSort = (event.target as HTMLSelectElement).value;
   renderListPanel();
@@ -3535,6 +3570,7 @@ if (IS_PANEL) {
     ? 'Muse Hub — Herramientas'
     : PANEL_KIND === 'groups'
       ? 'Muse Hub — Grupos'
+      : PANEL_KIND === 'tabs' ? 'Muse Hub — Tabs del contenedor'
       : 'Muse Hub — Lista de bots';
   void (async () => {
     await refreshLayout(true, true);
@@ -3542,6 +3578,8 @@ if (IS_PANEL) {
     else if (PANEL_KIND === 'groups') {
       groupsDialog.hidden = false;
       renderGroupsPanel();
+    } else if (PANEL_KIND === 'tabs') {
+      renderTabsPanel();
     } else {
       await toggleList(true);
     }
