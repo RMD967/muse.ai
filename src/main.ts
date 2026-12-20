@@ -34,7 +34,7 @@ const GAP = 6; // debe coincidir con GAP en lib.rs
 // franja en la matemática (TS y Rust), el contenedor de la derecha
 // la tapa y la barra "desaparece" (bug v0.7.0). Coincide con
 // SCROLLBAR_WIDTH en lib.rs y con #scrollbar en styles.css.
-const SCROLLBAR_WIDTH = 10; // v0.8.1 delgada; = lib.rs y styles.css
+const SCROLLBAR_WIDTH = 24; // v0.8.7 ancha/agarrrable; = lib.rs y styles.css (antes 10 vs 16 CSS)
 // v0.7.1: ancho mínimo de contenedor para que el header de 2 filas
 // quepa ordenado sin amontonarse ni recortarse a la derecha. Si no
 // caben las columnas base, se usan menos columnas y se hace scroll
@@ -219,17 +219,53 @@ function applyScroll(next: number): void {
   // cierra (y el webview regresa) en vez de quedar desanclado.
   if (tabsMenuEl) void closeTabsMenu();
   lastLocalScrollAt = Date.now();
-  const seq = ++scrollSeq;
+  ++scrollSeq;
   positionHeaders();
+  queueSetScroll(target);
+}
+
+// v0.8.7: coalescer set_scroll. Ráfagas de rueda/trackpad ya no
+// lanzan un invoke+relayout por evento: uno en vuelo y solo el
+// último destino pendiente. Menos churn AppKit = menos freeze/crash.
+let setScrollInFlight = false;
+let setScrollPending: number | null = null;
+function queueSetScroll(target: number): void {
+  if (setScrollInFlight) { setScrollPending = target; return; }
+  setScrollInFlight = true;
+  const seq = scrollSeq;
   void invoke<number>('set_scroll', { windowLabel: WINDOW_LABEL, scrollY: target })
     .then((applied) => {
-      if (seq === scrollSeq && Math.abs(applied - scrollY) > 1) {
+      if (seq === scrollSeq && setScrollPending === null && Math.abs(applied - scrollY) > 1) {
         scrollY = applied;
         positionHeaders();
       }
     })
-    .catch(() => undefined);
+    .catch(() => undefined)
+    .finally(() => {
+      setScrollInFlight = false;
+      if (setScrollPending !== null) {
+        const next = setScrollPending;
+        setScrollPending = null;
+        queueSetScroll(next);
+      }
+    });
 }
+// v0.8.7 teclado: la rueda sobre un webview nativo hijo NO llega al
+// HTML (por eso costaba hacer scroll); PgUp/PgDn/flechas/Home/End
+// mueven la cuadrícula sin pelear con los contenedores.
+document.addEventListener('keydown', (event) => {
+  if (IS_PANEL || maxScroll <= 0) return;
+  const el = event.target as HTMLElement;
+  if (el.closest('input, textarea, select, [contenteditable]')) return;
+  const rh = rowHeight();
+  if (!rh) return;
+  const map: Record<string, number> = {
+    PageDown: scrollY + rh, PageUp: scrollY - rh,
+    ArrowDown: scrollY + rh, ArrowUp: scrollY - rh,
+    End: maxScroll, Home: 0,
+  };
+  if (event.key in map) { event.preventDefault(); applyScroll(map[event.key]); }
+});
 
 let layout: LayoutInfo | null = null;
 let searchQuery = '';
@@ -1297,9 +1333,9 @@ gridAreaEl.addEventListener('wheel', (event) => {
   wheelResetTimer = window.setTimeout(() => { wheelAccum = 0; }, 220);
   const rh = rowHeight();
   if (!rh) return;
-  while (Math.abs(wheelAccum) >= 50) {
+  while (Math.abs(wheelAccum) >= 24) {
     const dir = wheelAccum > 0 ? 1 : -1;
-    wheelAccum -= dir * 50;
+    wheelAccum -= dir * 24;
     applyScroll(scrollY + dir * rh);
   }
 }, { passive: false });

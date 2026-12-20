@@ -74,7 +74,7 @@ const GAP: f64 = 6.0;
 /// Los webviews nativos viven encima del HTML, así que relayout
 /// reserva esta franja y ningún contenedor la tapa. Coincide con
 /// SCROLLBAR_WIDTH en main.ts y #scrollbar en styles.css.
-const SCROLLBAR_WIDTH: f64 = 10.0;
+const SCROLLBAR_WIDTH: f64 = 24.0; // v0.8.7 = main.ts/styles.css
 /// v0.7.1: ancho mínimo de contenedor para que el header de 2 filas
 /// quepa ordenado sin amontonarse ni recortarse; si no caben las
 /// columnas base, menos columnas y scroll por filas. Igual main.ts.
@@ -1230,7 +1230,11 @@ fn schedule_relayout(app: &AppHandle, window_label: &str) {
         // principal congela AppKit (crash percibido). Tras 3 pasadas
         // se suelta; el siguiente evento/sondeo reprograma.
         for _ in 0..3 {
-            relayout(&handle, &label);
+            // v0.8.7 recuperación: un panic en relayout no tumba la
+            // app ni deja PENDING trabado; se loguea y se sigue.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| relayout(&handle, &label))).is_err() {
+                hub_log(&handle, &format!("relayout panic recuperado ventana={label}"));
+            }
             let Ok(mut guard) = pending.lock() else {
                 return;
             };
@@ -1495,11 +1499,16 @@ fn relayout(app: &AppHandle, window_label: &str) {
             .filter(|t| !visible.iter().any(|v| v.label == t.label))
         {
             for (_, inner_label, _) in tab.all_inners() {
-                if let Some(wv) = app.get_webview(&inner_label) {
-                    let _ = wv.hide();
-                }
-                if let Ok(mut cache) = layout_cache().lock() {
-                    cache.insert(inner_label, (0, 0, 0, 0, false));
+                // v0.8.7: no mandar hide() a AppKit si la caché ya
+                // dice oculto (churn en cada relayout/scroll).
+                let already_hidden = layout_cache().lock().map(|c| c.get(&inner_label) == Some(&(0, 0, 0, 0, false))).unwrap_or(false);
+                if !already_hidden {
+                    if let Some(wv) = app.get_webview(&inner_label) {
+                        let _ = wv.hide();
+                    }
+                    if let Ok(mut cache) = layout_cache().lock() {
+                        cache.insert(inner_label, (0, 0, 0, 0, false));
+                    }
                 }
             }
         }
@@ -1523,11 +1532,16 @@ fn relayout(app: &AppHandle, window_label: &str) {
         let active = tab.active_label();
         for (_, inner_label, _) in tab.all_inners() {
             if inner_label != active {
-                if let Some(wv) = app.get_webview(&inner_label) {
-                    let _ = wv.hide();
-                }
-                if let Ok(mut cache) = layout_cache().lock() {
-                    cache.insert(inner_label, (0, 0, 0, 0, false));
+                // v0.8.7: no mandar hide() a AppKit si la caché ya
+                // dice oculto (churn en cada relayout/scroll).
+                let already_hidden = layout_cache().lock().map(|c| c.get(&inner_label) == Some(&(0, 0, 0, 0, false))).unwrap_or(false);
+                if !already_hidden {
+                    if let Some(wv) = app.get_webview(&inner_label) {
+                        let _ = wv.hide();
+                    }
+                    if let Ok(mut cache) = layout_cache().lock() {
+                        cache.insert(inner_label, (0, 0, 0, 0, false));
+                    }
                 }
             }
         }
@@ -2166,10 +2180,20 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
             let h = handle.clone();
             let l = label.clone();
             let chunk: Vec<TabInfo> = chunk.to_vec();
-            let _ = handle.run_on_main_thread(move || {
-                spawn_tabs(&h, &l, &chunk, window_index);
+            let queued = handle.run_on_main_thread(move || {
+                // v0.8.7: panic creando webview no deja la cola
+                // trabada para siempre; busy se suelta siempre.
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    spawn_tabs(&h, &l, &chunk, window_index);
+                })).is_err() {
+                    hub_log(&h, &format!("spawn panic recuperado ventana={l}"));
+                }
                 SPAWN_BUSY.store(false, Ordering::SeqCst);
             });
+            if queued.is_err() {
+                SPAWN_BUSY.store(false, Ordering::SeqCst);
+                hub_log(&handle, "spawn: hilo principal no aceptó la tanda");
+            }
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     });
@@ -3151,6 +3175,18 @@ async fn set_grid(
     Ok((columns, rows, preset))
 }
 
+/// v0.8.7 snap puro de scroll (testeable sin ventana): fila
+/// completa, clamp a [0, max encajado], NaN/infinito -> 0.
+fn snap_scroll_offset(scroll_y: f64, row_h: f64, raw_max: f64, area_height: f64) -> f64 {
+    if !scroll_y.is_finite() { return 0.0; }
+    if row_h > 0.0 && area_height > 0.0 {
+        let max_scroll = (raw_max.max(0.0) / row_h).ceil() * row_h;
+        ((scroll_y.clamp(0.0, max_scroll) / row_h).round() * row_h).min(max_scroll)
+    } else {
+        scroll_y.max(0.0)
+    }
+}
+
 #[tauri::command]
 async fn set_scroll(
     app: AppHandle,
@@ -3197,12 +3233,7 @@ async fn set_scroll(
         let raw_max = (content_height(n, None, grid_width, area_height, &win.preset, win.columns)
             - area_height)
             .max(0.0);
-        let next = if row_h > 0.0 && area_height > 0.0 {
-            let max_scroll = (raw_max / row_h).ceil() * row_h;
-            ((scroll_y.clamp(0.0, max_scroll) / row_h).round() * row_h).min(max_scroll)
-        } else {
-            scroll_y.max(0.0)
-        };
+        let next = snap_scroll_offset(scroll_y, row_h, raw_max, area_height);
         let changed = (win.scroll_y - next).abs() > 0.5;
         win.scroll_y = next;
         (win.scroll_y, changed)
@@ -7337,6 +7368,19 @@ fn api_respond(stream: &mut std::net::TcpStream, status: u16, body: serde_json::
     let _ = stream.flush();
 }
 
+/// v0.8.7: log detallado en app_data_dir/muse-hub.log (timestamp,
+/// versión, evento). Sin claves/sesiones/contenido de pestañas.
+fn hub_log(app: &AppHandle, event: &str) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("muse-hub.log")) {
+            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let _ = writeln!(f, "[{ts}] v{} {event}", env!("CARGO_PKG_VERSION"));
+        }
+    }
+}
+
 /// v0.8.3: log local de panics/errores en app_data_dir/muse-hub.log
 /// para diagnosticar crashes sin adivinar. Sin claves ni sesiones.
 fn install_panic_log(app: &AppHandle) {
@@ -7350,7 +7394,8 @@ fn install_panic_log(app: &AppHandle) {
                 .append(true)
                 .open(&path)
             {
-                let _ = writeln!(f, "panic: {info}");
+                let bt = std::backtrace::Backtrace::force_capture();
+                let _ = writeln!(f, "panic v{}: {info}\n{bt}", env!("CARGO_PKG_VERSION"));
             }
         }));
     }
@@ -8292,6 +8337,26 @@ mod tests {
         assert_eq!(back.next_group, 2);
         let ids: Vec<&str> = back.groups.iter().map(|g| g.id.as_str()).collect();
         assert_eq!(ids, vec!["tonakayo", "rona", "radios", "mellowd"]);
+    }
+
+    #[test]
+    #[test]
+    fn scroll_snap_stress_v087() {
+        // Ráfaga simulada rueda/trackpad: offsets crecientes,
+        // negativos, NaN e infinito nunca salen de [0, max] ni
+        // quedan a media fila.
+        for row_h in [100.0, 433.0, 866.0] {
+            let mut prev = 0.0;
+            for i in -50..500 {
+                let v = snap_scroll_offset(i as f64 * 37.0, row_h, row_h * 9.3, 900.0);
+                assert!(v >= 0.0 && v <= row_h * 10.0);
+                assert!(((v / row_h) - (v / row_h).round()).abs() < 0.001);
+                if i >= 0 { assert!(v >= prev); prev = v; }
+            }
+        }
+        assert_eq!(snap_scroll_offset(f64::NAN, 100.0, 900.0, 900.0), 0.0);
+        assert_eq!(snap_scroll_offset(f64::INFINITY, 100.0, 900.0, 900.0), 0.0);
+        assert_eq!(snap_scroll_offset(-500.0, 100.0, 900.0, 900.0), 0.0);
     }
 
     #[test]

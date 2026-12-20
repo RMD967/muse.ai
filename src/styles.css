@@ -253,7 +253,7 @@ button.tab-btn {
   top: 0;
   right: 0;
   bottom: 0;
-  width: 16px;
+  width: 24px;
   background: rgba(35, 32, 64, 0.85);
   border-left: 1px solid #3a3760;
   display: none;
@@ -261,8 +261,8 @@ button.tab-btn {
 }
 #scroll-thumb {
   position: absolute;
-  left: 2px;
-  right: 2px;
+  left: 3px;
+  right: 3px;
   border-radius: 6px;
   background: #a259ff;
   cursor: grab;
