@@ -2377,18 +2377,33 @@ function renderToolsLists(): void {
         const cancelled = /cancelado/i.test(h.result);
         const estado = cancelled ? '⏸ Cancelado' : errors ? `⚠️ ${errors} con error` : '✅ Completo';
         const card = document.createElement('div'); card.className = 'roadmap-card';
-        const title = document.createElement('button'); title.type = 'button'; title.className = 'roadmap-title';
-        const body = document.createElement('div'); body.className = 'roadmap-body'; body.hidden = true;
-        const paint = () => { title.textContent = `${body.hidden ? '▶' : '▼'} ${new Date(h.at).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' })} · ${estado}${m ? ` · ${m[1]}/${m[2]} recibieron` : ''} · ${h.text.slice(0, 60)}`; title.setAttribute('aria-expanded', String(!body.hidden)); };
-        title.addEventListener('click', () => { body.hidden = !body.hidden; paint(); });
-        paint();
-        const text = document.createElement('div'); text.textContent = h.text;
-        const detail = document.createElement('details');
-        const summary = document.createElement('summary'); summary.textContent = 'Detalle por pestaña';
-        const pre = document.createElement('div'); pre.className = 'roadmap-detail'; pre.textContent = h.result;
-        detail.append(summary, pre);
-        body.append(text, detail);
-        card.append(title, body);
+        const headRow = document.createElement('div'); headRow.className='roadmap-head';
+        const time=document.createElement('span'); time.className='roadmap-time';
+        time.textContent=new Date(h.at).toLocaleTimeString('es-MX',{hour:'numeric',minute:'2-digit'});
+        const status=document.createElement('span'); status.className=`roadmap-status ${cancelled?'cancel':errors?'err':'ok'}`; status.textContent=estado;
+        const count=document.createElement('span'); count.className='roadmap-count'; count.textContent=m?`${m[1]} de ${m[2]} recibieron`:'Sin conteo';
+        const toggle=document.createElement('button'); toggle.type='button'; toggle.textContent='Ver detalle';
+        headRow.append(time,status,count,toggle);
+        const text=document.createElement('div'); text.className='roadmap-message'; text.textContent=h.text; text.title=h.text;
+        const body=document.createElement('div'); body.hidden=true;
+        const full=document.createElement('div'); full.className='roadmap-message full'; full.textContent=h.text;
+        const chips=document.createElement('div'); chips.className='roadmap-chips';
+        const parts=[...h.result.matchAll(/Pestaña\s+(\d+):\s*([^|]+)/g)];
+        if(parts.length){
+          for(const part of parts){
+            const raw=part[2].trim(); const chip=document.createElement('span');
+            const kind=/error|sin-composer|failed/i.test(raw)?'err':/pending|escrito/i.test(raw)?'pending':'ok';
+            chip.className=`roadmap-chip ${kind}`;
+            chip.textContent=`${part[1]} ${kind==='ok'?'✓':kind==='err'?'✕':'…'}`;
+            chip.title=`Pestaña ${part[1]}: ${raw}`; chips.appendChild(chip);
+          }
+        } else {
+          const clean=document.createElement('div'); clean.className='roadmap-message full'; clean.textContent=h.result.replace(/\s+/g,' ').trim(); chips.appendChild(clean);
+        }
+        const legend=document.createElement('div'); legend.className='live-note'; legend.textContent='✓ enviado · … pendiente/escrito · ✕ error. Pasa el cursor sobre un número para ver el detalle.';
+        body.append(full,chips,legend);
+        toggle.addEventListener('click',()=>{body.hidden=!body.hidden;text.hidden=!body.hidden;toggle.textContent=body.hidden?'Ver detalle':'Ocultar detalle';toggle.setAttribute('aria-expanded',String(!body.hidden));});
+        card.append(headRow,text,body);
         dayBody.appendChild(card);
       }
     }
@@ -2858,7 +2873,7 @@ interface LiveDestination { id: string; name: string; server: string; key: strin
 type LiveSource =
   | { kind: 'rtmp_local' }
   | { kind: 'camera'; video: string; audio: string }
-  | { kind: 'screen'; audio: string }
+  | { kind: 'screen'; audio: string; display?: string }
   | { kind: 'file'; path: string };
 interface LiveConfig {
   destinations: LiveDestination[]; source: LiveSource;
@@ -2874,6 +2889,82 @@ const LIVE_QUALITIES: Record<string, [number, number, number, number]> = {
   '720p30': [1280, 720, 30, 3000],
   'vertical': [1080, 1920, 30, 4500],
 };
+
+/* v0.9.5 selector real de cámara/pantalla/micrófono. */
+interface LiveDevice { id:string; name:string; kind:string }
+interface LiveDevices { ffmpeg_ok:boolean; video:LiveDevice[]; audio:LiveDevice[]; message:string }
+let liveDevicesCache: LiveDevices | null = null;
+let livePreviewStream: MediaStream | null = null;
+async function loadLiveDevices(force=false): Promise<LiveDevices> {
+  if(liveDevicesCache && !force) return liveDevicesCache;
+  liveDevicesCache=await invoke<LiveDevices>('live_list_devices');
+  return liveDevicesCache;
+}
+function renderLiveDevicePicker(box:HTMLElement,cfg:LiveConfig,profile:LiveProfile):void{
+  const isCamera=cfg.source.kind==='camera';
+  const note=document.createElement('div'); note.className='live-note';
+  note.textContent=isCamera
+    ? 'Elige tu cámara y micrófono por nombre. La primera prueba puede pedir permiso de Cámara/Micrófono para Muse Hub en macOS.'
+    : 'Elige qué pantalla compartir y tu micrófono. La primera prueba puede pedir permiso de Grabación de pantalla para Muse Hub en macOS. Para una ventana concreta, usa OBS (Captura de ventana) como fuente.';
+  const grid=document.createElement('div'); grid.className='live-device-grid';
+  const makeSelect=(label:string)=>{const wrap=document.createElement('label');wrap.textContent=label;const sel=document.createElement('select');sel.setAttribute('aria-label',label);sel.appendChild(new Option('Cargando dispositivos…',''));wrap.appendChild(sel);grid.appendChild(wrap);return sel;};
+  const videoSel=makeSelect(isCamera?'📷 Cámara':'🖥️ Pantalla a compartir');
+  const audioSel=makeSelect('🎙️ Micrófono');
+  const status=document.createElement('div'); status.className='live-note'; status.textContent='Detectando dispositivos…';
+  const actions=document.createElement('span'); actions.className='tools-row';
+  const refresh=document.createElement('button'); refresh.type='button'; refresh.textContent='↻ Actualizar dispositivos';
+  const test=document.createElement('button'); test.type='button'; test.className='primary'; test.textContent='▶ Probar fuente (2 s)';
+  const previewBtn=document.createElement('button'); previewBtn.type='button'; previewBtn.textContent='👁 Vista previa';
+  const perm=document.createElement('button'); perm.type='button'; perm.textContent=isCamera?'Abrir permisos Cámara/Micrófono':'Abrir permiso Grabación de pantalla';
+  actions.append(refresh,test,previewBtn,perm);
+  const preview=document.createElement('video'); preview.className='live-preview'; preview.hidden=true; preview.autoplay=true; preview.muted=true; preview.playsInline=true;
+  box.append(note,grid,actions,status,preview);
+  const save=async(msg:string)=>{await invoke('live_save_profile',{profile});status.textContent=msg;showMessage(msg,false);};
+  const fill=async(force=false)=>{
+    try{
+      const d=await loadLiveDevices(force); status.textContent=d.message;
+      const videos=d.video.filter(x=>isCamera?x.kind==='camera':x.kind==='screen');
+      const currentVideo=cfg.source.kind==='camera'?cfg.source.video:cfg.source.kind==='screen'?(cfg.source.display??'Capture screen 0'):'';
+      videoSel.replaceChildren();
+      if(!videos.length) videoSel.appendChild(new Option(isCamera?'Sin cámaras detectadas':'Sin pantallas detectadas',currentVideo));
+      for(const dev of videos) videoSel.appendChild(new Option(dev.name,isCamera?dev.id:dev.name));
+      if(currentVideo && ![...videoSel.options].some(o=>o.value===currentVideo)) videoSel.appendChild(new Option(`Actual: ${currentVideo}`,currentVideo));
+      videoSel.value=currentVideo;
+      const currentAudio=(cfg.source.kind==='camera'||cfg.source.kind==='screen')?cfg.source.audio:'0';
+      audioSel.replaceChildren();
+      if(!d.audio.length) audioSel.appendChild(new Option('Sin micrófonos detectados',currentAudio));
+      for(const dev of d.audio) audioSel.appendChild(new Option(dev.name,dev.id));
+      if(currentAudio && ![...audioSel.options].some(o=>o.value===currentAudio)) audioSel.appendChild(new Option(`Actual: ${currentAudio}`,currentAudio));
+      audioSel.value=currentAudio;
+    }catch(e){status.textContent=`No se pudieron listar dispositivos: ${String(e)}`;}
+  };
+  videoSel.addEventListener('change',()=>{if(cfg.source.kind==='camera')cfg.source.video=videoSel.value; if(cfg.source.kind==='screen')cfg.source.display=videoSel.value; void save(`${isCamera?'Cámara':'Pantalla'} guardada: ${videoSel.selectedOptions[0]?.textContent??videoSel.value}`).catch(e=>showMessage(String(e),true));});
+  audioSel.addEventListener('change',()=>{if(cfg.source.kind==='camera'||cfg.source.kind==='screen')cfg.source.audio=audioSel.value; void save(`Micrófono guardado: ${audioSel.selectedOptions[0]?.textContent??audioSel.value}`).catch(e=>showMessage(String(e),true));});
+  refresh.addEventListener('click',()=>{status.textContent='Actualizando dispositivos…';void fill(true);});
+  test.addEventListener('click',()=>{
+    test.disabled=true; test.textContent='Probando 2 segundos…'; status.textContent='Probando la fuente elegida, sin transmitir a ningún destino…';
+    void invoke('live_save_profile',{profile})
+      .then(()=>invoke<{ok:boolean;message:string}>('live_test_source',{profile}))
+      .then(r=>{status.textContent=r.message;showMessage(r.message,!r.ok);})
+      .catch(e=>{status.textContent=String(e);showMessage(String(e),true);})
+      .finally(()=>{test.disabled=false;test.textContent='▶ Probar fuente (2 s)';});
+  });
+  perm.addEventListener('click',()=>{
+    const kinds=isCamera?['camera','microphone']:['screen'];
+    void (async()=>{for(const kind of kinds){const msg=await invoke<string>('live_open_privacy',{kind});status.textContent=msg;showMessage(msg,false);}})()
+      .catch(e=>showMessage(String(e),true));
+  });
+  previewBtn.addEventListener('click',()=>{
+    if(livePreviewStream){livePreviewStream.getTracks().forEach(t=>t.stop());livePreviewStream=null;preview.hidden=true;previewBtn.textContent='👁 Vista previa';return;}
+    const media=navigator.mediaDevices;
+    const request=isCamera?media?.getUserMedia({video:true,audio:false}):media?.getDisplayMedia({video:true,audio:false});
+    if(!request){status.textContent='Este panel no pudo abrir vista previa; usa ▶ Probar fuente, que prueba ffmpeg de verdad.';return;}
+    void request.then(stream=>{livePreviewStream=stream;preview.srcObject=stream;preview.hidden=false;previewBtn.textContent='Ocultar vista previa';status.textContent='Vista previa local (no se transmite). La prueba de 2 s confirma el dispositivo exacto de ffmpeg.';})
+      .catch(e=>{status.textContent=`Vista previa no permitida: ${String(e)}. Abre permisos y usa ▶ Probar fuente.`;});
+  });
+  void fill();
+}
+
 let liveProfiles: LiveProfile[] = [];
 let liveSelectedId = '';
 let livePoll: number | undefined;
@@ -3052,7 +3143,7 @@ async function renderLive(refetch = true): Promise<void> {
     btn.setAttribute('aria-pressed', String(cfg.source.kind === kind));
     btn.addEventListener('click', () => {
       cfg.source = kind === 'camera' ? { kind, video: '0', audio: '0' }
-        : kind === 'screen' ? { kind, audio: '0' }
+        : kind === 'screen' ? { kind, audio: '0', display: 'Capture screen 0' }
         : kind === 'file' ? { kind, path: '' }
         : { kind: 'rtmp_local' };
       showMessage(`Fuente: ${label}. Guardando…`, false);
@@ -3086,33 +3177,8 @@ async function renderLive(refetch = true): Promise<void> {
       return row;
     };
     sourceExtra.append(steps, copyRow('servidor', server), copyRow('clave', cfg.ingest_key));
-  } else if (cfg.source.kind === 'camera') {
-    const src = cfg.source;
-    const row = document.createElement('span');
-    row.className = 'tools-row';
-    const video = document.createElement('input');
-    video.type = 'text'; video.value = src.video; video.placeholder = 'Cámara (0 = primera)';
-    video.addEventListener('input', () => { src.video = video.value; });
-    const audio = document.createElement('input');
-    audio.type = 'text'; audio.value = src.audio; audio.placeholder = 'Micrófono (0 = primero)';
-    audio.addEventListener('input', () => { src.audio = audio.value; });
-    row.append(video, audio);
-    const note = document.createElement('div');
-    note.className = 'live-note';
-    note.textContent = '0 = primera cámara/micrófono. Al iniciar, macOS puede pedir permiso de Cámara y Micrófono para Muse Hub: acéptalo en Ajustes del Sistema → Privacidad y seguridad si no aparece el aviso.';
-    sourceExtra.append(note, row);
-  } else if (cfg.source.kind === 'screen') {
-    const src = cfg.source;
-    const note = document.createElement('div');
-    note.className = 'live-note';
-    note.textContent = 'Comparte tu pantalla completa. La primera vez macOS pide permiso de Grabación de pantalla para Muse Hub (Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla); actívalo y vuelve a iniciar el live.';
-    const row = document.createElement('span');
-    row.className = 'tools-row';
-    const audio = document.createElement('input');
-    audio.type = 'text'; audio.value = src.audio; audio.placeholder = 'Micrófono (0 = primero)';
-    audio.addEventListener('input', () => { src.audio = audio.value; });
-    row.appendChild(audio);
-    sourceExtra.append(note, row);
+  } else if (cfg.source.kind === 'camera' || cfg.source.kind === 'screen') {
+    renderLiveDevicePicker(sourceExtra,cfg,profile);
   } else {
     const src = cfg.source;
     const row = document.createElement('span');
@@ -3279,6 +3345,7 @@ async function openTools(): Promise<void> {
   renderTagFilter();
   renderTemplates();
   renderToolsLists();
+  renderToolbarManager();
   await renderLive();
   await renderSharedProfiles();
   await renderControlApi();
@@ -3424,12 +3491,79 @@ async function toolsAction(command: string, args: Record<string, unknown>, confi
 }
 document.getElementById('tools-reload-all')?.addEventListener('click', () =>
   void toolsAction('reload_all', {}, null, (n) => `Recargando ${n} pestaña(s) escalonado…`, document.getElementById('tools-reload-all') as HTMLButtonElement));
+
+/* v0.9.5 administrar botones: mostrar/ocultar/reordenar toolbar
+   expandido y franja colapsada. Persistente en localStorage de la
+   app; storage event lo aplica también si se edita desde el panel
+   Herramientas en ventana aparte. */
+const TOOLBAR_ITEMS: [string,string][] = [
+  ['url','URL a abrir'],['open-1','＋ Abrir pestaña'],['open-5','＋5 pestañas'],
+  ['open-10','＋10 pestañas'],['open-20','＋20 pestañas'],['preset','Tamaño'],
+  ['columns','Columnas'],['rows','Filas'],['zoom','Zoom general'],['arrows','▲▼ Subir/Bajar'],
+  ['new-group','Nuevo grupo'],['close-all','Cerrar todas'],['broadcast-text','Mensaje para todas'],
+  ['broadcast-send','Enviar a todas'],['broadcast-delay','Cada N segundos'],['all-tabs','↩ Todas las tabs'],
+  ['search','Buscar bot'],['group-filter','Grupo activo'],['group-window','Ventana de grupo'],
+  ['groups','Grupos'],['cards','⊞ Tarjetas'],['list','Lista'],['tools','Herramientas'],['live','🔴 Live'],
+];
+const QUICK_ITEMS: [string,string][] = [
+  ['quick-restart','↻ Reiniciar todas'],['quick-reload','Recargar'],['quick-cards','⊞ Tarjetas'],
+  ['quick-list','Lista'],['quick-tools','Herramientas'],['quick-live','🔴 Live'],
+  ['quick-groups','👥 Grupos'],['quick-all-tabs','↩ Todas'],
+];
+interface ToolbarConfig { toolbarOrder:string[]; toolbarHidden:string[]; quickOrder:string[]; quickHidden:string[] }
+function toolbarConfig(): ToolbarConfig {
+  const d: ToolbarConfig = { toolbarOrder:TOOLBAR_ITEMS.map(x=>x[0]), toolbarHidden:[], quickOrder:QUICK_ITEMS.map(x=>x[0]), quickHidden:[] };
+  const c = loadJson<Partial<ToolbarConfig>>('musehub-toolbar-v095', {});
+  const merge=(saved:string[]|undefined,all:[string,string][])=>[...(saved??[]).filter(id=>all.some(x=>x[0]===id)),...all.map(x=>x[0]).filter(id=>!(saved??[]).includes(id))];
+  return { toolbarOrder:merge(c.toolbarOrder,TOOLBAR_ITEMS), toolbarHidden:(c.toolbarHidden??[]).filter(id=>TOOLBAR_ITEMS.some(x=>x[0]===id)),
+    quickOrder:merge(c.quickOrder,QUICK_ITEMS), quickHidden:(c.quickHidden??[]).filter(id=>QUICK_ITEMS.some(x=>x[0]===id)) };
+}
+function applyToolbarConfig(): void {
+  const c=toolbarConfig();
+  document.querySelectorAll<HTMLElement>('[data-tool]').forEach(el=>{
+    const id=el.dataset.tool??''; el.style.order=String(c.toolbarOrder.indexOf(id));
+    el.classList.toggle('tool-hidden',c.toolbarHidden.includes(id));
+  });
+  for(const [id] of QUICK_ITEMS){ const el=document.getElementById(id); if(el){el.style.order=String(c.quickOrder.indexOf(id)); el.classList.toggle('tool-hidden',c.quickHidden.includes(id));} }
+}
+function renderToolbarManager(): void {
+  const box=document.getElementById('toolbar-manager'); if(!box) return;
+  const c=toolbarConfig(); box.replaceChildren();
+  const grid=document.createElement('div'); grid.className='toolbar-manager-grid';
+  const section=(title:string,items:[string,string][],order:string[],hidden:string[],save:(o:string[],h:string[])=>void)=>{
+    const wrap=document.createElement('div'); const h=document.createElement('h4'); h.textContent=title; wrap.appendChild(h);
+    const list=document.createElement('div'); list.className='toolbar-manager-list';
+    order.forEach((id,idx)=>{
+      const label=items.find(x=>x[0]===id)?.[1]??id;
+      const row=document.createElement('div'); row.className='toolbar-manager-row';
+      const lab=document.createElement('label'); const check=document.createElement('input'); check.type='checkbox'; check.checked=!hidden.includes(id);
+      check.addEventListener('change',()=>{ const next=check.checked?hidden.filter(x=>x!==id):[...hidden,id]; save(order,next); });
+      lab.append(check,document.createTextNode(label));
+      const up=document.createElement('button'); up.type='button'; up.textContent='↑'; up.title=`Subir ${label}`; up.disabled=idx===0;
+      up.addEventListener('click',()=>{ const o=[...order]; [o[idx-1],o[idx]]=[o[idx],o[idx-1]]; save(o,hidden); });
+      const down=document.createElement('button'); down.type='button'; down.textContent='↓'; down.title=`Bajar ${label}`; down.disabled=idx===order.length-1;
+      down.addEventListener('click',()=>{ const o=[...order]; [o[idx+1],o[idx]]=[o[idx],o[idx+1]]; save(o,hidden); });
+      row.append(lab,up,down); list.appendChild(row);
+    });
+    wrap.appendChild(list); return wrap;
+  };
+  grid.append(
+    section('Toolbar expandido',TOOLBAR_ITEMS,c.toolbarOrder,c.toolbarHidden,(o,h)=>{saveJson('musehub-toolbar-v095',{...toolbarConfig(),toolbarOrder:o,toolbarHidden:h});applyToolbarConfig();renderToolbarManager();showMessage('Botones del toolbar guardados.',false);}),
+    section('Franja colapsada',QUICK_ITEMS,c.quickOrder,c.quickHidden,(o,h)=>{saveJson('musehub-toolbar-v095',{...toolbarConfig(),quickOrder:o,quickHidden:h});applyToolbarConfig();renderToolbarManager();showMessage('Botones de la franja colapsada guardados.',false);}),
+  );
+  const reset=document.createElement('button'); reset.type='button'; reset.textContent='Restablecer botones';
+  reset.addEventListener('click',()=>{saveJson('musehub-toolbar-v095',{});applyToolbarConfig();renderToolbarManager();showMessage('Botones restablecidos.',false);});
+  box.append(grid,reset);
+}
+applyToolbarConfig();
+window.addEventListener('storage',(e)=>{ if(e.key==='musehub-toolbar-v095') applyToolbarConfig(); });
+
 // v0.9.4 acciones rápidas en franja colapsada.
 document.getElementById('quick-restart')?.addEventListener('click', () =>
   void toolsAction('restart_all_tabs', {}, null, (n) => `Reiniciando ${n} pestaña(s) una por una…`, document.getElementById('quick-restart') as HTMLButtonElement));
 document.getElementById('quick-reload')?.addEventListener('click', () =>
   void toolsAction('reload_all', {}, null, (n) => `Recargando ${n} pestaña(s) escalonado…`, document.getElementById('quick-reload') as HTMLButtonElement));
-for (const [q, t] of [['quick-cards','toggle-cards'],['quick-list','toggle-list'],['quick-tools','open-tools'],['quick-live','open-live']] as const) {
+for (const [q, t] of [['quick-cards','toggle-cards'],['quick-list','toggle-list'],['quick-tools','open-tools'],['quick-live','open-live'],['quick-groups','open-groups'],['quick-all-tabs','back-all-tabs']] as const) {
   document.getElementById(q)?.addEventListener('click', () => document.getElementById(t)?.click());
 }
 document.getElementById('tools-open-url-all')?.addEventListener('click', () =>
@@ -3646,10 +3780,7 @@ function renderGroupsPanel(): void {
   const assign = document.getElementById('group-assign-list');
   if (!list || !assign) return;
   const activeId = layout?.active_group_id ?? '';
-  const GROUP_COLORS: [string, string][] = [
-    ['#A259FF', 'Morado'], ['#ffd166', 'Amarillo'], ['#2ec4b6', 'Verde'],
-    ['#ef476f', 'Rosa'], ['#4cc9f0', 'Azul'], ['#f78c6b', 'Naranja'],
-  ];
+  const hexColor=(v:string)=>/^#[0-9a-f]{6}$/i.test(v)?v.toLowerCase():'#a259ff';
   list.replaceChildren(...groups().map((g, groupIndex) => {
     const row = document.createElement('div');
     row.className = `bot-group-row${activeId === g.id ? ' active' : ''}`;
@@ -3662,14 +3793,14 @@ function renderGroupsPanel(): void {
     name.value = g.name;
     name.maxLength = 40;
     name.setAttribute('aria-label', `Nombre del grupo ${g.name}`);
-    const color = document.createElement('select');
-    color.className = 'group-color-select';
-    color.setAttribute('aria-label', `Color del grupo ${g.name}`);
-    for (const [value, label] of GROUP_COLORS) color.appendChild(new Option(label, value));
-    if (!GROUP_COLORS.some(([value]) => value.toLowerCase() === g.color.toLowerCase())) {
-      color.appendChild(new Option('Actual', g.color));
-    }
-    color.value = GROUP_COLORS.find(([value]) => value.toLowerCase() === g.color.toLowerCase())?.[0] ?? g.color;
+    const colorWrap=document.createElement('span'); colorWrap.className='group-color-picker';
+    const color=document.createElement('input'); color.type='color'; color.value=hexColor(g.color);
+    color.title=`Color personalizado del grupo ${g.name}`; color.setAttribute('aria-label',`Color personalizado del grupo ${g.name}`);
+    const colorHex=document.createElement('input'); colorHex.type='text'; colorHex.value=hexColor(g.color).toUpperCase(); colorHex.maxLength=7; colorHex.spellcheck=false;
+    colorHex.setAttribute('aria-label',`Hexadecimal del grupo ${g.name}`);
+    color.addEventListener('input',()=>{colorHex.value=color.value.toUpperCase();row.style.borderColor=color.value;});
+    colorHex.addEventListener('input',()=>{if(/^#[0-9a-f]{6}$/i.test(colorHex.value)){color.value=colorHex.value.toLowerCase();row.style.borderColor=colorHex.value;}});
+    colorWrap.append(color,colorHex);
     const save = document.createElement('button');
     save.type = 'button';
     save.textContent = 'Guardar';
@@ -3751,7 +3882,7 @@ function renderGroupsPanel(): void {
       if (!labels.length) { showMessage(`${g.name} no tiene bots en esta ventana; abre su ventana o asigna bots.`, true); return; }
       void sendBroadcast(labels, text);
     });
-    row.append(name, color, save, up, down, meta, activate, openWin, send, del);
+    row.append(name, colorWrap, save, up, down, meta, activate, openWin, send, del);
     return row;
   }));
   assign.replaceChildren(...(layout?.tabs ?? []).map((tab) => {
@@ -3795,9 +3926,15 @@ document.getElementById('groups-close')?.addEventListener('click', () => {
   if (IS_PANEL) void getCurrentWindow().close();
   else groupsDialog.hidden = true;
 });
+{
+  const picker=document.getElementById('new-group-color') as HTMLInputElement|null;
+  const hex=document.getElementById('new-group-color-hex') as HTMLInputElement|null;
+  picker?.addEventListener('input',()=>{if(hex)hex.value=picker.value.toUpperCase();});
+  hex?.addEventListener('input',()=>{if(picker&&/^#[0-9a-f]{6}$/i.test(hex.value))picker.value=hex.value.toLowerCase();});
+}
 document.getElementById('new-group-create')?.addEventListener('click', () => {
   const nameEl = document.getElementById('new-group-name') as HTMLInputElement;
-  const colorEl = document.getElementById('new-group-color') as HTMLSelectElement;
+  const colorEl = document.getElementById('new-group-color') as HTMLInputElement;
   void invoke<string>('create_bot_group', { name: nameEl.value, color: colorEl.value })
     .then(async (id) => {
       nameEl.value = '';

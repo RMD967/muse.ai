@@ -28,9 +28,9 @@
          decide en Ajustes > Privacidad. El delegate de wry concede
          el permiso web; el gate real es TCC + entitlements. -->
     <key>NSMicrophoneUsageDescription</key>
-    <string>Muse Hub usa el micrófono solo cuando una página abierta en un contenedor lo solicita, por ejemplo dictado por voz o una llamada.</string>
+    <string>Muse Hub usa el micrófono cuando una página lo solicita o cuando tú eliges micrófono como fuente de Live.</string>
     <key>NSCameraUsageDescription</key>
-    <string>Muse Hub usa la cámara solo cuando una página abierta en un contenedor lo solicita, por ejemplo una videollamada.</string>
+    <string>Muse Hub usa la cámara cuando una página lo solicita o cuando tú eliges cámara como fuente de Live.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

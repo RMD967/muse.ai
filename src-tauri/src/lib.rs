@@ -7791,6 +7791,9 @@ pub fn run() {
             live::live_start,
             live::live_stop,
             live::live_status,
+            live::live_list_devices,
+            live::live_test_source,
+            live::live_open_privacy,
             get_layout
         ])
         .run(tauri::generate_context!())

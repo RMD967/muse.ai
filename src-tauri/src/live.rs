@@ -100,10 +100,20 @@ pub enum Source {
     RtmpLocal,
     /// Cámara + micrófono directo por ffmpeg (avfoundation/dshow/v4l2).
     Camera { video: String, audio: String },
-    /// Pantalla completa + micrófono (permiso de grabación de pantalla en Mac).
-    Screen { audio: String },
+    /// Pantalla elegida + micrófono (permiso de grabación en Mac).
+    /// `display` es el nombre AVFoundation, ej. "Capture screen 1";
+    /// perfiles viejos sin el campo abren en la pantalla 0.
+    Screen {
+        audio: String,
+        #[serde(default = "default_display")]
+        display: String,
+    },
     /// Archivo de video en loop (pruebas / "ya volvemos").
     File { path: String },
+}
+
+fn default_display() -> String {
+    "Capture screen 0".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -241,7 +251,10 @@ fn input_args(cfg: &Config) -> Vec<String> {
             a.shrink_to_fit();
             a
         }
-        Source::Screen { audio } => {
+        Source::Screen {
+            audio,
+            display: _display,
+        } => {
             #[cfg(target_os = "macos")]
             let a = vec![
                 s("-f"),
@@ -249,7 +262,14 @@ fn input_args(cfg: &Config) -> Vec<String> {
                 s("-framerate"),
                 cfg.fps.to_string(),
                 s("-i"),
-                format!("Capture screen 0:{audio}"),
+                format!(
+                    "{}:{audio}",
+                    if _display.trim().is_empty() {
+                        "Capture screen 0"
+                    } else {
+                        _display.trim()
+                    }
+                ),
             ];
             #[cfg(target_os = "windows")]
             let a = vec![
@@ -717,6 +737,280 @@ pub async fn live_install_ffmpeg() -> FfmpegInstallResult {
     }
 }
 
+/* v0.9.5 dispositivos reales de Live: ffmpeg enumera cámaras,
+pantallas y micrófonos; la UI ya no pide índices a ciegas. */
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiveDevice {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveDevices {
+    pub ffmpeg_ok: bool,
+    pub video: Vec<LiveDevice>,
+    pub audio: Vec<LiveDevice>,
+    pub message: String,
+}
+
+pub fn parse_avfoundation_devices(text: &str) -> (Vec<LiveDevice>, Vec<LiveDevice>) {
+    let (mut video, mut audio, mut section) = (Vec::new(), Vec::new(), "");
+    for line in text.lines() {
+        if line.contains("AVFoundation video devices") {
+            section = "video";
+            continue;
+        }
+        if line.contains("AVFoundation audio devices") {
+            section = "audio";
+            continue;
+        }
+        let Some(open) = line.rfind('[') else {
+            continue;
+        };
+        let Some(close_rel) = line[open..].find(']') else {
+            continue;
+        };
+        let close = open + close_rel;
+        let id = line[open + 1..close].trim();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let name = line[close + 1..].trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        if section == "video" {
+            let kind = if name.to_lowercase().contains("capture screen") {
+                "screen"
+            } else {
+                "camera"
+            };
+            video.push(LiveDevice {
+                id: id.into(),
+                name,
+                kind: kind.into(),
+            });
+        } else if section == "audio" {
+            audio.push(LiveDevice {
+                id: id.into(),
+                name,
+                kind: "microphone".into(),
+            });
+        }
+    }
+    (video, audio)
+}
+
+#[tauri::command]
+pub async fn live_list_devices() -> LiveDevices {
+    let Some(ffmpeg) = find_ffmpeg() else {
+        return LiveDevices {
+            ffmpeg_ok: false,
+            video: vec![],
+            audio: vec![],
+            message: "Falta ffmpeg: instálalo arriba y pulsa Actualizar dispositivos.".into(),
+        };
+    };
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let args = [
+            "-hide_banner",
+            "-f",
+            "avfoundation",
+            "-list_devices",
+            "true",
+            "-i",
+            "",
+        ];
+        #[cfg(target_os = "windows")]
+        let args = [
+            "-hide_banner",
+            "-list_devices",
+            "true",
+            "-f",
+            "dshow",
+            "-i",
+            "dummy",
+        ];
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let args = ["-hide_banner", "-sources", "pulse"];
+        Command::new(ffmpeg).args(args).output()
+    })
+    .await;
+    match out {
+        Ok(Ok(o)) => {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
+            #[cfg(target_os = "macos")]
+            let (video, audio) = parse_avfoundation_devices(&text);
+            #[cfg(not(target_os = "macos"))]
+            let (video, audio) = {
+                let mut v = Vec::new();
+                if let Ok(rd) = std::fs::read_dir("/dev") {
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().to_string();
+                        if n.starts_with("video") {
+                            v.push(LiveDevice {
+                                id: format!("/dev/{n}"),
+                                name: n,
+                                kind: "camera".into(),
+                            });
+                        }
+                    }
+                }
+                v.push(LiveDevice {
+                    id: "desktop".into(),
+                    name: "Pantalla completa".into(),
+                    kind: "screen".into(),
+                });
+                (
+                    v,
+                    vec![LiveDevice {
+                        id: "default".into(),
+                        name: "Micrófono predeterminado".into(),
+                        kind: "microphone".into(),
+                    }],
+                )
+            };
+            let message = if video.is_empty() && audio.is_empty() {
+                "ffmpeg no enumeró dispositivos. Revisa permisos de Cámara/Micrófono/Grabación de pantalla para Muse Hub y pulsa Actualizar.".into()
+            } else {
+                format!(
+                    "{} video/pantalla y {} micrófono(s) detectados.",
+                    video.len(),
+                    audio.len()
+                )
+            };
+            LiveDevices {
+                ffmpeg_ok: true,
+                video,
+                audio,
+                message,
+            }
+        }
+        _ => LiveDevices {
+            ffmpeg_ok: true,
+            video: vec![],
+            audio: vec![],
+            message: "No se pudieron enumerar dispositivos con ffmpeg.".into(),
+        },
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveTestResult {
+    pub ok: bool,
+    pub message: String,
+}
+
+/// Prueba real de 2 segundos a /dev/null: no transmite a ningún
+/// destino. Sirve para disparar/confirmar permisos TCC de macOS.
+#[tauri::command]
+pub async fn live_test_source(profile: LiveProfile) -> LiveTestResult {
+    if matches!(profile.config.source, Source::RtmpLocal) {
+        return LiveTestResult { ok:false, message:"OBS no se prueba desde aquí: inicia transmisión en OBS y luego ▶ Iniciar live. Para una ventana concreta usa Captura de ventana en OBS.".into() };
+    }
+    if let Source::File { path } = &profile.config.source {
+        if !Path::new(path).exists() {
+            return LiveTestResult {
+                ok: false,
+                message: format!("No existe el archivo: {path}"),
+            };
+        }
+    }
+    let Some(ffmpeg) = find_ffmpeg() else {
+        return LiveTestResult {
+            ok: false,
+            message: "Falta ffmpeg para probar la fuente.".into(),
+        };
+    };
+    let cfg = profile.config.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut args = vec!["-hide_banner".to_string(), "-loglevel".into(), "warning".into()];
+        args.extend(input_args(&cfg));
+        args.extend(["-t".into(),"2".into(),"-f".into(),"null".into(),"-".into()]);
+        let mut child = match Command::new(ffmpeg).args(&args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
+            Ok(c)=>c, Err(e)=>return (false, format!("No se pudo ejecutar ffmpeg: {e}")),
+        };
+        let started = std::time::Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if started.elapsed() > std::time::Duration::from_secs(12) => {
+                    let _ = child.kill(); break;
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
+                Err(e) => return (false, format!("Prueba interrumpida: {e}")),
+            }
+        }
+        match child.wait_with_output() {
+            Ok(o) => {
+                let text = redact(&String::from_utf8_lossy(&o.stderr), &cfg);
+                if o.status.success() {
+                    (true, "✅ Prueba OK: la fuente entrega video/audio durante 2 segundos. Ya puedes iniciar el live.".into())
+                } else {
+                    let lower = text.to_lowercase();
+                    let hint = if lower.contains("not authorized") || lower.contains("permission") || lower.contains("operation not permitted") {
+                        " Permiso denegado: abre el botón de permisos de abajo, activa Muse Hub y repite la prueba."
+                    } else if lower.contains("no such") || lower.contains("invalid") {
+                        " El dispositivo elegido ya no existe: pulsa Actualizar dispositivos y elige otro."
+                    } else { "" };
+                    let tail: Vec<&str> = text.lines().rev().take(3).collect();
+                    (false, format!("❌ La fuente no entregó señal.{hint} Detalle: {}", tail.into_iter().rev().collect::<Vec<_>>().join(" ")))
+                }
+            }
+            Err(e)=>(false, format!("No se pudo leer la prueba: {e}")),
+        }
+    }).await;
+    match result {
+        Ok((ok, message)) => LiveTestResult { ok, message },
+        Err(e) => LiveTestResult {
+            ok: false,
+            message: format!("Prueba interrumpida: {e}"),
+        },
+    }
+}
+
+#[tauri::command]
+pub fn live_open_privacy(kind: String) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let pane = match kind.as_str() {
+            "camera" => "Privacy_Camera",
+            "microphone" => "Privacy_Microphone",
+            "screen" => "Privacy_ScreenCapture",
+            _ => return Err("Permiso desconocido.".into()),
+        };
+        let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
+        Command::new("open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok("Ajustes de Privacidad abierto. Activa Muse Hub y vuelve a probar la fuente.".into())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let url = match kind.as_str() {
+            "camera" => "ms-settings:privacy-webcam",
+            "microphone" => "ms-settings:privacy-microphone",
+            _ => "ms-settings:privacy",
+        };
+        Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok("Ajustes de privacidad abierto.".into())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = kind;
+        Err("Abre los permisos de cámara/micrófono/pantalla en los ajustes de tu sistema.".into())
+    }
+}
+
 /// Arranca el live de UN perfil. Otros perfiles pueden estar en vivo
 /// al mismo tiempo: cada uno es su propio proceso ffmpeg con su
 /// propio puerto/key local y sus propias keys de destino.
@@ -874,6 +1168,19 @@ mod profile_tests {
             let p = brew.to_string_lossy().to_string();
             assert!(p.ends_with("/brew"), "ruta inesperada: {p}");
         }
+    }
+
+    #[test]
+    fn parsea_dispositivos_avfoundation_v095() {
+        let text = "[AVFoundation indev @ x] AVFoundation video devices:\n[AVFoundation indev @ x] [0] FaceTime HD Camera\n[AVFoundation indev @ x] [1] Capture screen 0\n[AVFoundation indev @ x] [2] Capture screen 1\n[AVFoundation indev @ x] AVFoundation audio devices:\n[AVFoundation indev @ x] [0] MacBook Pro Microphone\n";
+        let (video, audio) = parse_avfoundation_devices(text);
+        assert_eq!(video.len(), 3);
+        assert_eq!(video[0].kind, "camera");
+        assert_eq!(video[2].name, "Capture screen 1");
+        assert_eq!(audio[0].kind, "microphone");
+        // Perfil viejo de pantalla sin display sigue abriendo.
+        let old: Source = serde_json::from_str(r#"{"kind":"screen","audio":"0"}"#).unwrap();
+        assert!(matches!(old, Source::Screen { ref display, .. } if display == "Capture screen 0"));
     }
 
     #[test]

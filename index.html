@@ -30,15 +30,15 @@
           <p class="subtitle">Cada pestaña, sus propias cookies.</p>
         </div>
         <span class="cat-label" title="Opciones de esta ventana">Ventana</span>
-        <input id="url" type="url" value="https://muse.ai/" spellcheck="false"
+        <input data-tool="url" id="url" type="url" value="https://muse.ai/" spellcheck="false"
           autocomplete="off" aria-label="URL a abrir" />
         <div class="buttons">
-          <button class="primary" data-open="1">Abrir pestaña</button>
-          <button data-open="5">+5</button>
-          <button data-open="10">+10</button>
-          <button data-open="20">+20</button>
+          <button class="primary" data-tool="open-1" data-open="1" title="Abrir 1 pestaña nueva con la URL de la izquierda">＋ Abrir pestaña</button>
+          <button data-tool="open-5" data-open="5" title="Abrir 5 pestañas nuevas">＋5 pestañas</button>
+          <button data-tool="open-10" data-open="10" title="Abrir 10 pestañas nuevas">＋10 pestañas</button>
+          <button data-tool="open-20" data-open="20" title="Abrir 20 pestañas nuevas">＋20 pestañas</button>
         </div>
-        <label class="preset-label">
+        <label class="preset-label" data-tool="preset">
           <span class="preset-word">Tamaño</span>
           <select id="preset" aria-label="Tamaño de celda">
             <option value="libre">Libre</option>
@@ -48,11 +48,11 @@
             <option value="custom">Custom…</option>
           </select>
         </label>
-        <label class="preset-label columns-label" title="Columnas a lo ancho, número libre 1-20; vacío/0 = Auto según Tamaño">
+        <label class="preset-label columns-label" data-tool="columns" title="Columnas a lo ancho, número libre 1-20; vacío/0 = Auto según Tamaño">
           <span class="preset-word">Columnas</span>
           <input id="columns" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Columnas" style="width:24px" />
         </label>
-        <label class="preset-label" title="Filas visibles, número libre 1-20; vacío/0 = Auto. Columnas+Filas ponen Tamaño en Libre">
+        <label class="preset-label" data-tool="rows" title="Filas visibles, número libre 1-20; vacío/0 = Auto. Columnas+Filas ponen Tamaño en Libre">
           <span class="preset-word">Filas</span>
           <input id="rows" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Filas" style="width:24px" />
         </label>
@@ -64,17 +64,17 @@
         </span>
         <!-- Zoom general (v0.7.2): −/+ mueve TODOS los contenedores
              de esta ventana; clic en el % los deja todos en 100%. -->
-        <div class="global-zoom" role="group" aria-label="Zoom general de todos los contenedores">
+        <div class="global-zoom" data-tool="zoom" role="group" aria-label="Zoom general de todos los contenedores">
           <span class="zoom-word">Zoom</span>
-          <button id="zoom-all-out" type="button" title="Alejar todos los contenedores de esta ventana (−10%)" aria-label="Alejar todos">−</button>
+          <button id="zoom-all-out" type="button" title="Alejar todos los contenedores de esta ventana (−10%)" aria-label="Alejar todos">− Zoom</button>
           <button id="zoom-all-reset" type="button" title="Zoom de todos los contenedores; clic para dejarlos todos en 100%">100%</button>
-          <button id="zoom-all-in" type="button" title="Acercar todos los contenedores de esta ventana (+10%)" aria-label="Acercar todos">+</button>
+          <button id="zoom-all-in" type="button" title="Acercar todos los contenedores de esta ventana (+10%)" aria-label="Acercar todos">＋ Zoom</button>
         </div>
-        <div class="scroll-arrows" role="group" aria-label="Scroll de la cuadrícula">
-          <button id="scroll-up" type="button" title="Subir una fila">▲</button>
-          <button id="scroll-down" type="button" title="Bajar una fila">▼</button>
+        <div class="scroll-arrows" data-tool="arrows" role="group" aria-label="Scroll de la cuadrícula">
+          <button id="scroll-up" type="button" title="Subir una fila en la cuadrícula">▲ Subir</button>
+          <button id="scroll-down" type="button" title="Bajar una fila en la cuadrícula">▼ Bajar</button>
         </div>
-        <div class="group-controls">
+        <div class="group-controls" data-tool="new-group">
           <button id="open-group" title="Abrir un grupo en una ventana nueva, para otra pantalla">Nuevo grupo</button>
         </div>
         <button id="return-solo" hidden title="Devolver este contenedor a su ventana de origen y cerrar esta ventana">↩ Regresar a origen</button>
@@ -85,32 +85,34 @@
           <button id="quick-list" title="Lista de bots">Lista</button>
           <button id="quick-tools" title="Herramientas">Herramientas</button>
           <button id="quick-live" title="Live multistream">🔴 Live</button>
+          <button id="quick-groups" title="Administrar grupos de bots">👥 Grupos</button>
+          <button id="quick-all-tabs" title="Regresar a todas las tabs">↩ Todas</button>
         </div>
         <div class="status">
           <span><span class="status-word">Pestañas: </span><strong id="count">0</strong>/50</span>
-          <button id="close-all" class="danger">Cerrar todas</button>
+          <button id="close-all" data-tool="close-all" class="danger" title="Cerrar todas las pestañas de esta ventana">Cerrar todas</button>
         </div>
       </div>
       <div class="tool-row tool-row-2">
         <span class="cat-label" title="Mensaje y búsqueda en esta ventana">Mensaje</span>
-        <input id="broadcast-text" type="text" placeholder="Mensaje para todas las Muse…" autocomplete="off" aria-label="Mensaje para todas" />
-        <button id="broadcast-all" class="primary" title="Enviar a todas las pestañas muse.ai de esta ventana">Enviar a todas</button>
+        <input data-tool="broadcast-text" id="broadcast-text" type="text" placeholder="Mensaje para todas las Muse…" autocomplete="off" aria-label="Mensaje para todas" />
+        <button data-tool="broadcast-send" id="broadcast-all" class="primary" title="Enviar a todas las pestañas muse.ai de esta ventana">Enviar a todas</button>
         <button id="broadcast-pause" hidden title="Pausar/reanudar envío gota a gota">⏸ Pausar</button>
         <button id="broadcast-cancel" class="danger" hidden title="Cancelar envío gota a gota">Cancelar envío</button>
-        <label class="drip-delay" title="Tiempo entre pestañas del envío gota a gota">Cada <input id="broadcast-delay" type="number" min="0" max="60" step="0.5" value="5" aria-label="Segundos entre pestañas" /> s</label>
-        <button id="back-all-tabs" title="Regresar a todas las tabs: quita enfoque, búsqueda y filtro de grupo">↩ Todas las tabs</button>
+        <label class="drip-delay" data-tool="broadcast-delay" title="Tiempo entre pestañas del envío gota a gota">Cada <input id="broadcast-delay" type="number" min="0" max="60" step="0.5" value="5" aria-label="Segundos entre pestañas" /> s</label>
+        <button data-tool="all-tabs" id="back-all-tabs" title="Regresar a todas las tabs: quita enfoque, búsqueda y filtro de grupo">↩ Todas las tabs</button>
         <button id="restore-grid" class="restore-grid" hidden title="Salir del modo enfocado (Esc)">⊞ Restaurar cuadrícula</button>
-        <input id="search-tab" type="search" placeholder="Buscar bot, cuenta…" autocomplete="off" aria-label="Buscar bot por nombre, cuenta, etiqueta o URL" />
+        <input data-tool="search" id="search-tab" type="search" placeholder="Buscar bot, cuenta…" autocomplete="off" aria-label="Buscar bot por nombre, cuenta, etiqueta o URL" />
         <span id="search-count" class="search-count" role="status" aria-live="polite"></span>
         <span class="cat-label" title="Grupos: elige en el dropdown para activar su toolbar; el otro abre su ventana separada">Grupos</span>
-        <select id="group-select" class="group-select" aria-label="Grupo activo: Todos o un grupo (la cuadrícula muestra solo ese grupo y el envío va solo a ese grupo)"></select>
-        <select id="group-window-select" class="group-select" aria-label="Abrir la ventana separada de un grupo"></select>
-        <button id="open-groups" title="Grupos persistentes en ventana aparte">Grupos</button>
-        <button id="toggle-cards" title="Vista cuadriculada: cada bot con su logo/avatar para reconocerlo">⊞ Tarjetas</button>
+        <select data-tool="group-filter" id="group-select" class="group-select" aria-label="Grupo activo: Todos o un grupo (la cuadrícula muestra solo ese grupo y el envío va solo a ese grupo)"></select>
+        <select data-tool="group-window" id="group-window-select" class="group-select" aria-label="Abrir la ventana separada de un grupo"></select>
+        <button data-tool="groups" id="open-groups" title="Grupos persistentes en ventana aparte">Grupos</button>
+        <button data-tool="cards" id="toggle-cards" title="Vista cuadriculada: cada bot con su logo/avatar para reconocerlo">⊞ Tarjetas</button>
         <button id="back-normal" hidden title="Regresar a la vista normal de contenedores">↩ Vista normal</button>
-        <button id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
-        <button id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>
-        <button id="open-live" title="Live: transmite una vez a Kick, Twitch, TikTok, Facebook, YouTube, Instagram y Tonakayo">🔴 Live</button>
+        <button data-tool="list" id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
+        <button data-tool="tools" id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>
+        <button data-tool="live" id="open-live" title="Live: transmite una vez a Kick, Twitch, TikTok, Facebook, YouTube, Instagram y Tonakayo">🔴 Live</button>
         <p id="message" class="message" role="status"></p>
       </div>
     </header>
@@ -241,14 +243,10 @@
         <h3>Grupo nuevo</h3>
         <div class="tools-row">
           <input id="new-group-name" type="text" placeholder="Nombre (ej. Reymez)" />
-          <select id="new-group-color" aria-label="Color del grupo">
-            <option value="#A259FF">Morado</option>
-            <option value="#ffd166">Amarillo</option>
-            <option value="#2ec4b6">Verde</option>
-            <option value="#ef476f">Rosa</option>
-            <option value="#4cc9f0">Azul</option>
-            <option value="#f78c6b">Naranja</option>
-          </select>
+<label class="group-color-picker">Color personalizado
+            <input id="new-group-color" type="color" value="#a259ff" aria-label="Color personalizado del grupo nuevo" />
+            <input id="new-group-color-hex" type="text" value="#A259FF" maxlength="7" spellcheck="false" aria-label="Color hexadecimal del grupo nuevo" />
+          </label>
           <button id="new-group-create" class="primary">Crear grupo</button>
         </div>
         <button id="groups-close" class="danger">Cerrar</button>
@@ -275,6 +273,9 @@
         <h3 id="live-title">🔴 Live (multistream)</h3>
         <p class="tools-small">Transmites una vez y sale en todas tus redes a la vez. Cada Muse tiene su propio perfil de live. Las stream keys se guardan solo en esta computadora (archivo aparte, nunca en el estado de pestañas ni en logs).</p>
         <div id="live-panel" class="tools-small"></div>
+        <h3>Botones del toolbar y franja colapsada</h3>
+        <p class="tools-small">Muestra, oculta y reordena con ↑↓. Se guarda en esta Mac y se aplica al instante en la ventana principal. Colapsar, contador y Expandir quedan fijos para no perder el control.</p>
+        <div id="toolbar-manager" class="tools-small"></div>
         <h3>Ajustes</h3>
         <label class="tools-check">
           <input id="restore-last-window" type="checkbox" checked />

@@ -1982,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "muse-hub"
-version = "0.8.6"
+version = "0.9.5"
 dependencies = [
  "serde",
  "serde_json",

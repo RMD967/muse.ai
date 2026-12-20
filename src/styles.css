@@ -1048,3 +1048,46 @@ body.toolkit-collapsed .quick-actions button{flex:0 0 auto;padding:4px 10px;font
 body.toolkit-collapsed #quick-live{color:#ff8fa0;border:1px solid #7a2b3a;background:#2a1626;font-weight:800}
 body.toolkit-collapsed .control-bar .message{flex:0 1 220px;min-width:0}
 @media (max-width:900px){body.toolkit-collapsed .brand,body.toolkit-collapsed .control-bar .message{display:none}}
+
+/* v0.9.5 toolbar legible: nada de +…; etiquetas completas y,
+   si no cabe, cada fila se desplaza horizontalmente sin perder
+   funciones. Ocultar/reordenar lo decide Damian en Herramientas. */
+body:not(.toolkit-collapsed) .tool-row{overflow-x:auto!important;overflow-y:hidden!important;scrollbar-width:thin;scrollbar-color:#a259ff #232040}
+body:not(.toolkit-collapsed) .tool-row::-webkit-scrollbar{height:6px}
+body:not(.toolkit-collapsed) .tool-row::-webkit-scrollbar-thumb{background:#a259ff;border-radius:99px}
+body:not(.toolkit-collapsed) .tool-row>*{flex:0 0 auto!important}
+body:not(.toolkit-collapsed) .control-bar button{overflow:visible!important;text-overflow:clip!important}
+body:not(.toolkit-collapsed) #url{flex:1 0 150px!important}
+body:not(.toolkit-collapsed) #broadcast-text{flex:2 0 190px!important}
+body:not(.toolkit-collapsed) #search-tab{flex:1 0 150px!important}
+body:not(.toolkit-collapsed) .message{flex:1 0 120px!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tool-hidden{display:none!important}
+@media (max-width:1500px){body:not(.toolkit-collapsed) .preset-word,body:not(.toolkit-collapsed) .zoom-word{display:inline}}
+@media (max-width:1250px){body:not(.toolkit-collapsed) .brand{display:flex}body:not(.toolkit-collapsed) #group-window-select{display:block}}
+@media (max-width:1050px){body:not(.toolkit-collapsed) [data-open="10"],body:not(.toolkit-collapsed) [data-open="20"],body:not(.toolkit-collapsed) #open-groups{display:block}}
+@media (max-width:880px){body:not(.toolkit-collapsed) #search-tab,body:not(.toolkit-collapsed) .drip-delay{display:flex}}
+.toolbar-manager-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+.toolbar-manager-list{display:flex;flex-direction:column;gap:6px}
+.toolbar-manager-row{display:flex;align-items:center;gap:8px;background:#232040;border:1px solid #4a3a7a;border-radius:10px;padding:7px 9px}
+.toolbar-manager-row label{flex:1;display:flex;gap:8px;align-items:center;cursor:pointer}
+.toolbar-manager-row button{padding:5px 9px}
+.group-color-picker{display:flex;align-items:center;gap:8px}
+.group-color-picker input[type=color]{width:52px;height:38px;padding:2px;background:#232040;border:1px solid #a259ff;border-radius:9px;cursor:pointer}
+.group-color-picker input[type=text]{width:82px;text-transform:uppercase}
+.bot-group-row input[type=color]{width:52px;height:38px;padding:2px;background:#191830;border:1px solid #a259ff;border-radius:9px;cursor:pointer}
+/* Historial limpio: resumen + chips, sin muro de texto. */
+.roadmap-card{padding:12px 14px}
+.roadmap-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.roadmap-time{font-weight:900;color:#fff}
+.roadmap-status{font-weight:900;border-radius:99px;padding:3px 9px;background:#2b2752;color:#fff}
+.roadmap-status.ok{color:#8affc1}.roadmap-status.err{color:#ffd166}.roadmap-status.cancel{color:#ffb3c0}
+.roadmap-count{color:#c9a4ff;font-weight:800}
+.roadmap-message{margin:9px 0;color:#fff;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.roadmap-message.full{display:block;-webkit-line-clamp:unset}
+.roadmap-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.roadmap-chip{border-radius:99px;padding:4px 8px;font-size:12px;font-weight:900;background:#191830;border:1px solid #4a3a7a;color:#d8ccff}
+.roadmap-chip.ok{border-color:#2ec4b6;color:#8affc1}.roadmap-chip.err{border-color:#ef476f;color:#ffb3c0}.roadmap-chip.pending{border-color:#ffd166;color:#ffd166}
+.live-device-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin:10px 0}
+.live-device-grid label{display:flex;flex-direction:column;gap:5px;font-weight:800;color:#fff}
+.live-device-grid select{width:100%}
+.live-preview{width:min(100%,640px);aspect-ratio:16/9;background:#000;border:2px solid #a259ff;border-radius:14px;object-fit:cover}
