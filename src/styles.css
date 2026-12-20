@@ -975,3 +975,17 @@ button:active, .tools-import:active { transform: scale(.97); }
 .bot-card b{font-size:15px;overflow-wrap:anywhere}
 .bot-card small{color:#c9a4ff}
 .bot-card .estado{font-size:12px;font-weight:800}
+
+/* v0.9.1 flechas, inputs solo número, roadmap, funciones */
+.scroll-arrows{display:flex;gap:4px}
+.scroll-arrows button{padding:6px 10px;font-weight:900}
+.scroll-arrows button:disabled{opacity:.35}
+#columns,#rows{width:24px!important;min-width:24px;max-width:24px;padding:6px 0!important;text-align:center;appearance:textfield;-moz-appearance:textfield}
+#columns::-webkit-outer-spin-button,#columns::-webkit-inner-spin-button,#rows::-webkit-outer-spin-button,#rows::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.roadmap-day{margin:16px 0 8px;font-weight:900;color:#fff;border-left:4px solid #a259ff;padding-left:10px;text-transform:capitalize}
+.roadmap-card{background:#232040;border:1px solid #4a3a7a;border-radius:12px;padding:10px 12px;margin:0 0 8px 14px}
+.roadmap-card b{color:#fff}.roadmap-card details{margin-top:6px}.roadmap-card summary{cursor:pointer;color:#c9a4ff;font-weight:700}
+.roadmap-detail{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin-top:6px;color:#d8ccff}
+.funciones-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.funciones-grid div{background:#232040;border:1px solid #4a3a7a;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:4px}
+.funciones-grid b{color:#fff}

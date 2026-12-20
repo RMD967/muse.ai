@@ -50,11 +50,11 @@
         </label>
         <label class="preset-label columns-label" title="Columnas a lo ancho, número libre 1-20; vacío/0 = Auto según Tamaño">
           <span class="preset-word">Columnas</span>
-          <input id="columns" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Columnas" style="width:38px" />
+          <input id="columns" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Columnas" style="width:24px" />
         </label>
         <label class="preset-label" title="Filas visibles, número libre 1-20; vacío/0 = Auto. Columnas+Filas ponen Tamaño en Libre">
           <span class="preset-word">Filas</span>
-          <input id="rows" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Filas" style="width:38px" />
+          <input id="rows" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Filas" style="width:24px" />
         </label>
         <span id="custom-size" class="custom-size" hidden>
           <input id="custom-w" type="number" min="160" max="3840" step="10" value="640" aria-label="Ancho custom del contenedor" />
@@ -69,6 +69,10 @@
           <button id="zoom-all-out" type="button" title="Alejar todos los contenedores de esta ventana (−10%)" aria-label="Alejar todos">−</button>
           <button id="zoom-all-reset" type="button" title="Zoom de todos los contenedores; clic para dejarlos todos en 100%">100%</button>
           <button id="zoom-all-in" type="button" title="Acercar todos los contenedores de esta ventana (+10%)" aria-label="Acercar todos">+</button>
+        </div>
+        <div class="scroll-arrows" role="group" aria-label="Scroll de la cuadrícula">
+          <button id="scroll-up" type="button" title="Subir una fila">▲</button>
+          <button id="scroll-down" type="button" title="Bajar una fila">▼</button>
         </div>
         <div class="group-controls">
           <button id="open-group" title="Abrir un grupo en una ventana nueva, para otra pantalla">Nuevo grupo</button>
@@ -324,6 +328,17 @@
         <h3>Historial y pestañas cerradas</h3>
         <p class="tools-small">Páginas y links que has abierto en Muse Hub o en el navegador de la Mac, y pestañas cerradas que puedes restaurar con su sesión. Se guarda solo, en esta Mac.</p>
         <div id="history-panel" class="tools-small"></div>
+        <h3>Funciones de Muse Hub</h3>
+        <div class="tools-small funciones-grid">
+          <div><b>⊞ Tarjetas</b><span>Cada bot con su avatar/logo, nombre, grupo y estado. Clic enfoca; ↩ Vista normal regresa.</span></div>
+          <div><b>Cuadrícula</b><span>Columnas/Filas libres, Tamaño Libre o fijo, zoom general, ▲▼ y rueda por fila.</span></div>
+          <div><b>Grupos</b><span>Toolbar por grupo, ventana separada por pantalla, colores y orden persistentes.</span></div>
+          <div><b>Mensaje a todas</b><span>Broadcast gota a gota con pausa/cancelar, plantillas y programados.</span></div>
+          <div><b>Lista e historial</b><span>Buscar bots, restaurar cerradas, historial de broadcasts segmentado.</span></div>
+          <div><b>🔴 Live</b><span>Una fuente (OBS/cámara/pantalla/archivo) a Kick, Twitch, TikTok, Facebook, YouTube, Instagram y Tonakayo.</span></div>
+          <div><b>Sesiones</b><span>Cada contenedor con sus cookies; tabs internas, notas, suspender inactivas.</span></div>
+          <div><b>API local y puente</b><span>Control local opcional y cola aprobada, nada se ejecuta sin tu aprobación.</span></div>
+        </div>
         <h3>Historial de broadcasts</h3>
         <div id="broadcast-history" class="tools-small"></div>
         <button id="tools-close" class="danger">Cerrar</button>

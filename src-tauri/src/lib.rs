@@ -2241,7 +2241,7 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                 SPAWN_BUSY.store(false, Ordering::SeqCst);
                 hub_log(&handle, "spawn: hilo principal no aceptó la tanda");
             }
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            std::thread::sleep(std::time::Duration::from_millis(700)); // v0.9.1 más aire entre webviews
         }
     });
 }
@@ -7428,6 +7428,11 @@ fn api_respond(stream: &mut std::net::TcpStream, status: u16, body: serde_json::
 fn hub_log(app: &AppHandle, event: &str) {
     if let Ok(dir) = app.path().app_data_dir() {
         let _ = std::fs::create_dir_all(&dir);
+        // v0.9.1 rotación: log >1MB se reinicia, nunca crece sin fin.
+        let path = dir.join("muse-hub.log");
+        if std::fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+            let _ = std::fs::rename(&path, dir.join("muse-hub.log.1"));
+        }
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("muse-hub.log")) {
             let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

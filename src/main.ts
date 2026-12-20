@@ -222,6 +222,7 @@ function applyScroll(next: number): void {
   lastLocalScrollAt = Date.now();
   ++scrollSeq;
   positionHeaders();
+  syncScrollArrows();
   queueSetScroll(target);
 }
 
@@ -267,6 +268,19 @@ document.addEventListener('keydown', (event) => {
   };
   if (event.key in map) { event.preventDefault(); applyScroll(map[event.key]); }
 });
+
+// v0.9.1 flechas ▲▼ de vuelta, que sí sirven: una fila por clic,
+// mismo applyScroll encajado que rueda/teclado, con estado disabled.
+function syncScrollArrows(): void {
+  const up = document.getElementById('scroll-up') as HTMLButtonElement | null;
+  const down = document.getElementById('scroll-down') as HTMLButtonElement | null;
+  if (up) up.disabled = scrollY <= 0;
+  if (down) down.disabled = scrollY >= maxScroll;
+}
+document.getElementById('scroll-up')?.addEventListener('click', () => { const rh = rowHeight(); if (rh) applyScroll(scrollY - rh); syncScrollArrows(); });
+document.getElementById('scroll-down')?.addEventListener('click', () => { const rh = rowHeight(); if (rh) applyScroll(scrollY + rh); syncScrollArrows(); });
+window.addEventListener('error', (e) => showMessage(`Error recuperado: ${e.message}`, true));
+window.addEventListener('unhandledrejection', () => showMessage('Error recuperado en una operación; la app sigue viva.', true));
 
 let layout: LayoutInfo | null = null;
 let searchQuery = '';
@@ -2286,12 +2300,36 @@ function renderToolsLists(): void {
   const historyEl = document.getElementById('broadcast-history');
   if (historyEl) {
     const history = loadJson<HistoryItem[]>('musehub-history', []);
-    historyEl.replaceChildren(...history.slice(0, 10).map((h) => {
-      const div = document.createElement('div');
-      div.textContent = `${new Date(h.at).toLocaleString()} — ${h.text} (${h.result})`;
-      return div;
-    }));
+    // v0.9.1 roadmap segmentado: por día, resumen legible
+    // (recibieron/total, errores, cancelado), detalle colapsado.
+    historyEl.replaceChildren();
     if (!history.length) historyEl.textContent = 'Sin broadcasts todavía.';
+    const byDay = new Map<string, HistoryItem[]>();
+    for (const h of history.slice(0, 30)) {
+      const day = new Date(h.at).toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long' });
+      byDay.set(day, [...(byDay.get(day) ?? []), h]);
+    }
+    for (const [day, items] of byDay) {
+      const head = document.createElement('div'); head.className = 'roadmap-day';
+      head.textContent = `📅 ${day} · ${items.length} broadcast${items.length > 1 ? 's' : ''}`;
+      historyEl.appendChild(head);
+      for (const h of items) {
+        const m = h.result.match(/(\d+)\/(\d+) recibieron/);
+        const errors = (h.result.match(/error:/g) ?? []).length;
+        const cancelled = /cancelado/i.test(h.result);
+        const estado = cancelled ? '⏸ Cancelado' : errors ? `⚠️ ${errors} con error` : '✅ Completo';
+        const card = document.createElement('div'); card.className = 'roadmap-card';
+        const title = document.createElement('b');
+        title.textContent = `${new Date(h.at).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' })} · ${estado}${m ? ` · ${m[1]}/${m[2]} recibieron` : ''}`;
+        const text = document.createElement('div'); text.textContent = h.text;
+        const detail = document.createElement('details');
+        const summary = document.createElement('summary'); summary.textContent = 'Detalle por pestaña';
+        const pre = document.createElement('div'); pre.className = 'roadmap-detail'; pre.textContent = h.result;
+        detail.append(summary, pre);
+        card.append(title, text, detail);
+        historyEl.appendChild(card);
+      }
+    }
   }
   const schedEl = document.getElementById('schedule-list');
   if (schedEl) {
