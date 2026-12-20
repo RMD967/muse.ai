@@ -55,6 +55,7 @@ interface TabInfo {
   name?: string;
   account?: string;
   avatar_url?: string;
+  avatar_manual?: boolean;
   tag?: string;
   group_id?: string;
   color?: string;
@@ -133,7 +134,7 @@ interface CellGeometry {
 }
 interface GridGeometry {
   grid_width: number; area_height: number; bar_h: number;
-  scroll_y: number; cells: CellGeometry[];
+  scroll_y: number; max_scroll?: number; cells: CellGeometry[];
 }
 interface LayoutInfo {
   tabs: TabInfo[];
@@ -277,8 +278,14 @@ function syncScrollArrows(): void {
   if (up) up.disabled = scrollY <= 0;
   if (down) down.disabled = scrollY >= maxScroll;
 }
-document.getElementById('scroll-up')?.addEventListener('click', () => { const rh = rowHeight(); if (rh) applyScroll(scrollY - rh); syncScrollArrows(); });
-document.getElementById('scroll-down')?.addEventListener('click', () => { const rh = rowHeight(); if (rh) applyScroll(scrollY + rh); syncScrollArrows(); });
+function arrowScroll(dir: number): void {
+  const rh = rowHeight();
+  if (!rh || maxScroll <= 0) { showMessage(layout?.focused_label ? 'En enfoque no hay scroll de cuadrícula; ↩ Todas las tabs para regresar.' : 'Todo cabe en pantalla, no hay más filas.', false); return; }
+  applyScroll(scrollY + dir * rh);
+  syncScrollArrows();
+}
+document.getElementById('scroll-up')?.addEventListener('click', () => arrowScroll(-1));
+document.getElementById('scroll-down')?.addEventListener('click', () => arrowScroll(1));
 window.addEventListener('error', (e) => showMessage(`Error recuperado: ${e.message}`, true));
 window.addEventListener('unhandledrejection', () => showMessage('Error recuperado en una operación; la app sigue viva.', true));
 
@@ -412,7 +419,7 @@ function avatarEl(tab: TabInfo, className = 'bot-avatar'): HTMLElement {
   const fallback = document.createElement('span');
   fallback.textContent = initials(tab);
   wrap.appendChild(fallback);
-  if (tab.avatar_url?.startsWith('https://')) {
+  if (tab.avatar_url?.startsWith('https://') || tab.avatar_url?.startsWith('data:image/')) {
     const img = document.createElement('img');
     img.src = tab.avatar_url;
     img.alt = '';
@@ -1068,7 +1075,9 @@ function positionHeaders(): void {
   // última fila se ve entera alineada arriba, nunca cortada.
   const rh = rects[0]?.h ?? 0;
   maxScroll = focusedIdx >= 0 || !rh ? 0
-    : Math.max(0, Math.ceil((contentH - height) / rh) * rh);
+    : (geomByLabel && typeof geom!.max_scroll === 'number'
+      ? geom!.max_scroll
+      : Math.max(0, Math.ceil((contentH - height) / rh) * rh));
   if (scrollY > maxScroll) {
     scrollY = maxScroll;
     // Avisar a Rust del recorte para que webviews y headers sigan
@@ -1143,6 +1152,7 @@ function positionHeaders(): void {
       cell.header.style.height = `${hh - GAP}px`;
     }
   });
+  syncScrollArrows(); // v0.9.2 antes solo en applyScroll: quedaban disabled
 }
 
 
@@ -1213,7 +1223,8 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     : '';
   const editingUrl = document.activeElement?.classList.contains('tab-url')
     || document.activeElement?.classList.contains('tab-pos')
-    || document.activeElement?.classList.contains('tab-rename-input');
+    || document.activeElement?.classList.contains('tab-rename-input')
+    || document.activeElement?.classList.contains('list-name-input');
   if (!editingUrl && (force || sig !== lastLayoutSig)) {
     lastLayoutSig = sig;
     renderHeaders();
@@ -1983,6 +1994,28 @@ function statusOf(tab: TabInfo): { key: string; text: string } {
   return { key: 'unknown', text: 'Estado sin revisar' };
 }
 
+function pickAvatar(tab: TabInfo): void {
+  const input = document.createElement('input');
+  input.type = 'file'; input.accept = 'image/png,image/jpeg,image/webp';
+  input.addEventListener('change', () => {
+    const file = input.files?.[0]; if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const size = 256;
+      const canvas = document.createElement('canvas'); canvas.width = size; canvas.height = size;
+      const ctx = canvas.getContext('2d'); if (!ctx) return;
+      const side = Math.min(img.width, img.height);
+      ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size);
+      URL.revokeObjectURL(url);
+      void tabAction('set_tab_avatar', { label: tab.label, avatarUrl: canvas.toDataURL('image/png') },
+        `Avatar manual guardado para ${displayName(tab)}; la detección automática ya no lo pisa.`).then(renderListPanel);
+    };
+    img.onerror = () => showMessage('No pude leer esa imagen.', true);
+    img.src = url;
+  });
+  input.click();
+}
 function renderListPanel(): void {
   const itemsEl = document.getElementById('list-items');
   const countEl2 = document.getElementById('list-count');
@@ -2054,8 +2087,20 @@ function renderListPanel(): void {
     li.appendChild(avatarEl(tab));
     const main = document.createElement('div');
     main.className = 'list-main';
-    const name = document.createElement('strong');
-    name.textContent = displayName(tab);
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.className = 'list-name-input';
+    name.value = tab.name?.trim() || displayName(tab);
+    name.title = 'Nombre del contenedor: edita y Enter para guardar';
+    name.setAttribute('aria-label', name.title);
+    const saveName = () => {
+      const value = name.value.trim();
+      if (value === (tab.name?.trim() || displayName(tab))) return;
+      void tabAction('set_tab_meta', { label: tab.label, name: value, tag: tab.tag ?? '', color: tab.color ?? '' },
+        `Nombre guardado: ${value || displayName(tab)}`).then(renderListPanel);
+    };
+    name.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { saveName(); name.blur(); } if (e.key === 'Escape') { name.value = tab.name?.trim() || displayName(tab); name.blur(); } });
+    name.addEventListener('blur', saveName);
     const meta = document.createElement('span');
     meta.className = 'list-meta';
     meta.textContent = [
@@ -2092,6 +2137,9 @@ function renderListPanel(): void {
       () => void tabAction('set_tab_muted', { label: tab.label, muted: !tab.muted }, 'Listo.').then(renderListPanel));
     mk('Duplicar', `Duplicar bot ${tab.slot} con perfil nuevo: ${who}`,
       () => void tabAction('duplicate_tab', { label: tab.label }, 'Pestaña duplicada con perfil nuevo.').then(renderListPanel));
+    mk('Avatar', `Cambiar avatar a mano del bot ${tab.slot}: ${who}`, () => pickAvatar(tab));
+    if (tab.avatar_manual) mk('Quitar avatar', `Quitar avatar manual del bot ${tab.slot}`, () =>
+      void tabAction('set_tab_avatar', { label: tab.label, avatarUrl: '' }, 'Avatar manual quitado; vuelve la detección automática.').then(renderListPanel));
     mk('Cerrar', `Cerrar bot ${tab.slot}: ${who}`,
       () => void tabAction('close_tab', { label: tab.label }, 'Pestaña cerrada.').then(renderListPanel));
     li.appendChild(actions);
@@ -2309,25 +2357,37 @@ function renderToolsLists(): void {
       const day = new Date(h.at).toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long' });
       byDay.set(day, [...(byDay.get(day) ?? []), h]);
     }
+    let dayIdx = 0;
     for (const [day, items] of byDay) {
-      const head = document.createElement('div'); head.className = 'roadmap-day';
-      head.textContent = `📅 ${day} · ${items.length} broadcast${items.length > 1 ? 's' : ''}`;
-      historyEl.appendChild(head);
+      const head = document.createElement('button'); head.type = 'button'; head.className = 'roadmap-day';
+      const dayBody = document.createElement('div'); dayBody.className = 'roadmap-day-body';
+      const dayOpen = dayIdx === 0;
+      dayBody.hidden = !dayOpen;
+      head.setAttribute('aria-expanded', String(dayOpen));
+      const paintDay = () => { head.textContent = `${dayBody.hidden ? '▶' : '▼'} 📅 ${day} · ${items.length} broadcast${items.length > 1 ? 's' : ''}`; head.setAttribute('aria-expanded', String(!dayBody.hidden)); };
+      head.addEventListener('click', () => { dayBody.hidden = !dayBody.hidden; paintDay(); });
+      paintDay();
+      historyEl.append(head, dayBody);
+      dayIdx += 1;
       for (const h of items) {
         const m = h.result.match(/(\d+)\/(\d+) recibieron/);
         const errors = (h.result.match(/error:/g) ?? []).length;
         const cancelled = /cancelado/i.test(h.result);
         const estado = cancelled ? '⏸ Cancelado' : errors ? `⚠️ ${errors} con error` : '✅ Completo';
         const card = document.createElement('div'); card.className = 'roadmap-card';
-        const title = document.createElement('b');
-        title.textContent = `${new Date(h.at).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' })} · ${estado}${m ? ` · ${m[1]}/${m[2]} recibieron` : ''}`;
+        const title = document.createElement('button'); title.type = 'button'; title.className = 'roadmap-title';
+        const body = document.createElement('div'); body.className = 'roadmap-body'; body.hidden = true;
+        const paint = () => { title.textContent = `${body.hidden ? '▶' : '▼'} ${new Date(h.at).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' })} · ${estado}${m ? ` · ${m[1]}/${m[2]} recibieron` : ''} · ${h.text.slice(0, 60)}`; title.setAttribute('aria-expanded', String(!body.hidden)); };
+        title.addEventListener('click', () => { body.hidden = !body.hidden; paint(); });
+        paint();
         const text = document.createElement('div'); text.textContent = h.text;
         const detail = document.createElement('details');
         const summary = document.createElement('summary'); summary.textContent = 'Detalle por pestaña';
         const pre = document.createElement('div'); pre.className = 'roadmap-detail'; pre.textContent = h.result;
         detail.append(summary, pre);
-        card.append(title, text, detail);
-        historyEl.appendChild(card);
+        body.append(text, detail);
+        card.append(title, body);
+        dayBody.appendChild(card);
       }
     }
   }
@@ -3818,6 +3878,28 @@ async function setToolkitCollapsed(collapsed: boolean): Promise<void> {
 document.getElementById('toggle-toolkit')?.addEventListener('click', () => {
   void setToolkitCollapsed(!toolkitCollapsed);
 });
+// v0.9.2 responsive de verdad: la toolbar envuelve botones según
+// el ancho; su alto REAL medido va a Rust para que webviews y
+// cuadrícula bajen exacto, sin cortes ni solapes a ninguna medida.
+if (!IS_PANEL) {
+  const bar = document.querySelector<HTMLElement>('.control-bar');
+  let lastBarH = 0; let barTimer: number | undefined;
+  const reportBar = () => {
+    if (!bar) return;
+    const h = Math.ceil(bar.getBoundingClientRect().height) + 6; // margen superior
+    if (Math.abs(h - lastBarH) < 2) return;
+    lastBarH = h;
+    document.documentElement.style.setProperty('--control-bar-height', `${h}px`);
+    window.clearTimeout(barTimer);
+    barTimer = window.setTimeout(() => {
+      void invoke('set_control_bar_height', { windowLabel: WINDOW_LABEL, height: h })
+        .then(() => refreshLayout(true)).catch(() => undefined);
+    }, 120);
+  };
+  if (bar && 'ResizeObserver' in window) new ResizeObserver(reportBar).observe(bar);
+  window.addEventListener('resize', reportBar);
+  requestAnimationFrame(reportBar);
+}
 /** v0.7.4 scroll-snap de la toolbar angosta (iPad/Sidecar ≤1100px):
  * la barra refluye a 3 filas y se ven 2 completas; la rueda/trackpad
  * avanza de fila en fila (paso exacto 52px = 46 de fila + 6 de gap),

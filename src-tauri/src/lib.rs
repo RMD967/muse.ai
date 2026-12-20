@@ -58,6 +58,13 @@ use tauri::{
 const CONTROL_BAR_EXPANDED: f64 = 116.0;
 const CONTROL_BAR_COLLAPSED: f64 = 40.0;
 
+fn control_bar_height_win(win: &WindowState) -> f64 {
+    if win.bar_h_measured.is_finite() && win.bar_h_measured >= 36.0 {
+        win.bar_h_measured.min(420.0)
+    } else {
+        control_bar_height(win.toolkit_collapsed)
+    }
+}
 fn control_bar_height(collapsed: bool) -> f64 {
     if collapsed {
         CONTROL_BAR_COLLAPSED
@@ -136,6 +143,10 @@ struct TabInfo {
     /// pública de imagen; jamás cookies ni datos de sesión.
     #[serde(default)]
     avatar_url: String,
+    /// Avatar elegido a mano por Damian (v0.9.2): la detección
+    /// automática NUNCA lo pisa. Puede ser data:image (subido).
+    #[serde(default)]
+    avatar_manual: bool,
     #[serde(default)]
     tag: String,
     /// Grupo persistente del bot (v0.6.15): tonakayo/rona/radios/
@@ -176,6 +187,7 @@ impl TabInfo {
             name: String::new(),
             account: String::new(),
             avatar_url: String::new(),
+            avatar_manual: false,
             tag: String::new(),
             group_id: String::new(),
             color: String::new(),
@@ -268,6 +280,11 @@ struct WindowState {
     /// viejos sin el campo abren expandidos.
     #[serde(default)]
     toolkit_collapsed: bool,
+    /// Alto REAL medido de la toolbar responsive (v0.9.2): el
+    /// frontend lo reporta al envolver botones en ventana angosta;
+    /// 0 = default 116/40. No se persiste (depende del ancho).
+    #[serde(skip)]
+    bar_h_measured: f64,
     /// Ventana de origen si es ventana independiente de un contenedor
     /// (v0.7.0, label "solo-N"): a dónde regresa al devolverlo o al
     /// cerrar la ventana. Vacío en ventanas normales/estados viejos.
@@ -299,6 +316,7 @@ impl WindowState {
             scroll_y: 0.0,
             search_preview_labels: Vec::new(),
             toolkit_collapsed: false,
+            bar_h_measured: 0.0,
             solo_origin: String::new(),
             menu_overlay: None,
         }
@@ -712,6 +730,8 @@ struct GridGeometry {
     area_height: f64,
     bar_h: f64,
     scroll_y: f64,
+    /// v0.9.2: máximo scroll autoritativo (con filas elegidas).
+    max_scroll: f64,
     cells: Vec<CellGeometry>,
 }
 
@@ -974,6 +994,17 @@ fn sanitize_account(raw: &str) -> String {
 
 fn sanitize_avatar_url(raw: &str) -> String {
     let value = raw.trim();
+    // v0.9.2 avatar manual subido: data:image chico (frontend
+    // redimensiona a 256px), solo png/jpeg/webp base64.
+    if let Some(rest) = value.strip_prefix("data:image/") {
+        let ok = ["png;base64,", "jpeg;base64,", "webp;base64,"]
+            .iter().any(|p| rest.starts_with(p));
+        if ok && value.len() <= 400_000
+            && !value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return value.to_string();
+        }
+        return String::new();
+    }
     if value.len() > 2048 || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return String::new();
     }
@@ -1198,7 +1229,23 @@ fn content_height(
     preset: &str,
     columns: u8,
 ) -> f64 {
-    cell_rects(n, focused, width, area_height, preset, columns)
+    content_height_grid(n, focused, width, area_height, preset, columns, 0)
+}
+/// v0.9.2 CAUSA scroll/flechas muertos con 6x2 Libre: el alto
+/// total se calculaba SIN las filas elegidas (rows=0): en Libre
+/// todas las filas cabían "en el área", raw_max=0 y Rust regresaba
+/// cualquier scroll a 0. Con rows, 25 bots 6x2 = 5 filas de
+/// area/2, max_scroll = 3 filas. Igual que compute_geometry.
+fn content_height_grid(
+    n: usize,
+    focused: Option<usize>,
+    width: f64,
+    area_height: f64,
+    preset: &str,
+    columns: u8,
+    rows: u8,
+) -> f64 {
+    cell_rects_grid(n, focused, width, area_height, preset, columns, rows)
         .iter()
         .map(|r| r.1 + r.3)
         .fold(0.0, f64::max)
@@ -1307,7 +1354,7 @@ fn invalidate_layout_cache(label: Option<&str>) {
 /// calculaba por su cuenta y el desfase tapaba la fila 2 del header
 /// en casi todos los contenedores (solo el último se veía bien).
 fn compute_geometry(win: &WindowState, width: f64, height: f64) -> Option<GridGeometry> {
-    let bar_h = control_bar_height(win.toolkit_collapsed);
+    let bar_h = control_bar_height_win(win);
     if !width.is_finite() || !height.is_finite() || width < 50.0 || height < bar_h + 50.0 {
         return None;
     }
@@ -1397,6 +1444,7 @@ fn compute_geometry(win: &WindowState, width: f64, height: f64) -> Option<GridGe
         area_height,
         bar_h,
         scroll_y: scroll,
+        max_scroll: if focused.is_some() { 0.0 } else { max_scroll },
         cells,
     })
 }
@@ -2498,6 +2546,7 @@ async fn open_group_with_tabs(
                 name: old.name,
                 account: old.account,
                 avatar_url: old.avatar_url,
+                avatar_manual: old.avatar_manual,
                 tag: old.tag,
                 group_id: old.group_id,
                 color: old.color,
@@ -3113,7 +3162,7 @@ async fn get_layout(
             rows: win.rows,
             capture_hidden: win.capture_hidden,
             scroll_y: win.scroll_y,
-            control_bar_height: control_bar_height(win.toolkit_collapsed),
+            control_bar_height: control_bar_height_win(win),
             header_height: HEADER_HEIGHT,
             gap: GAP,
             max_tabs: MAX_TABS,
@@ -3263,12 +3312,12 @@ async fn set_scroll(
                     .windows
                     .iter()
                     .find(|w| w.label == window_label)
-                    .map(|w| w.toolkit_collapsed)
-                    .unwrap_or(false)
+                    .map(|w| control_bar_height_win(w))
+                    .unwrap_or(CONTROL_BAR_EXPANDED)
             };
             (
                 (inner.width as f64 / scale - SCROLLBAR_WIDTH).max(0.0),
-                (inner.height as f64 / scale - control_bar_height(collapsed)).max(0.0),
+                (inner.height as f64 / scale - collapsed).max(0.0),
             )
         }
         None => (0.0, 0.0),
@@ -3285,7 +3334,7 @@ async fn set_scroll(
             win.rows,
         );
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
-        let raw_max = (content_height(n, None, grid_width, area_height, &win.preset, win.columns)
+        let raw_max = (content_height_grid(n, None, grid_width, area_height, &win.preset, win.columns, win.rows)
             - area_height)
             .max(0.0);
         let next = snap_scroll_offset(scroll_y, row_h, raw_max, area_height);
@@ -3323,10 +3372,10 @@ async fn scroll_grid_by(
             .windows
             .iter()
             .find(|w| w.label == window_label)
-            .map(|w| w.toolkit_collapsed)
-            .unwrap_or(false)
+            .map(|w| control_bar_height_win(w))
+            .unwrap_or(CONTROL_BAR_EXPANDED)
     };
-    let area_height = (inner.height as f64 / scale - control_bar_height(collapsed)).max(0.0);
+    let area_height = (inner.height as f64 / scale - collapsed).max(0.0);
     // v0.7.1: mismo ancho útil que relayout (sin scrollbar principal).
     let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
     let applied = with_window(&state, &window_label, |win| {
@@ -3341,7 +3390,7 @@ async fn scroll_grid_by(
             win.rows,
         );
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
-        let raw_max = (content_height(n, None, grid_width, area_height, &win.preset, win.columns)
+        let raw_max = (content_height_grid(n, None, grid_width, area_height, &win.preset, win.columns, win.rows)
             - area_height)
             .max(0.0);
         if row_h > 0.0 {
@@ -4172,11 +4221,17 @@ const STATUS_JS: &str = r#"
       if (email && hint.includes(email.toLowerCase())) score += 100;
       if (/avatar|profile|pfp|user|account|perfil|foto/.test(hint)) score += 50;
       if (r.width >= 24 && r.width <= 180 && Math.abs(r.width - r.height) < 24) score += 20;
-      if (/logo|icon|favicon|sprite|emoji/.test(hint + ' ' + src.toLowerCase())) score -= 80;
+      // v0.9.2: los iconos MD de adjuntos del chat salían como
+      // avatar de todos. Fuera archivos/adjuntos/documentos y
+      // cualquier imagen dentro de mensajes; solo perfil real.
+      const inMsg = img.closest('[class*="message" i],[class*="attachment" i],[class*="file" i],article');
+      if (inMsg) score -= 200;
+      if (/logo|icon|favicon|sprite|emoji|attachment|document|filetype|\.md\b/.test(hint + ' ' + src.toLowerCase())) score -= 200;
       return { src, score, w: r.width, h: r.height };
     }).filter((x) => x.src.startsWith('https://') && x.w >= 16 && x.h >= 16)
       .sort((a, b) => b.score - a.score);
-    const avatar = imgs.length && imgs[0].score > 0 ? imgs[0].src : '';
+    // Exige señal de perfil (avatar/cuenta/correo), no solo tamaño.
+    const avatar = imgs.length && imgs[0].score >= 50 ? imgs[0].src : '';
     return JSON.stringify({ composer, busy, expired, email, avatar_url: avatar, title: document.title || '' });
   } catch (e) {
     return JSON.stringify({ composer: false, busy: false, expired: false, email: '', avatar_url: '', title: '', error: String(e) });
@@ -4283,7 +4338,9 @@ async fn check_tabs_status(
                     tab.account = st.account.clone();
                     changed = true;
                 }
-                if !st.avatar_url.is_empty() && tab.avatar_url != st.avatar_url {
+                if !tab.avatar_manual && tab.avatar_url != st.avatar_url {
+                    // Actualiza (o limpia el icono MD viejo si ya
+                    // no hay foto de perfil detectable).
                     tab.avatar_url = st.avatar_url.clone();
                     changed = true;
                 }
@@ -4443,6 +4500,7 @@ async fn duplicate_tab(
                     name: String::new(),
                     account: String::new(),
                     avatar_url: String::new(),
+                    avatar_manual: false,
                     tag: src.tag,
                     group_id: src.group_id,
                     color: src.color,
@@ -4465,6 +4523,51 @@ async fn duplicate_tab(
     spawn_tabs_staggered(&app, &window_label, &[tab], index);
     persist(&app);
     Ok(slot)
+}
+
+/// v0.9.2 avatar manual: subir imagen (data:image) o URL https;
+/// vacío = quitar y volver a detección automática/iniciales.
+#[tauri::command]
+async fn set_tab_avatar(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+    avatar_url: String,
+) -> Result<(), String> {
+    let clean = sanitize_avatar_url(&avatar_url);
+    if !avatar_url.trim().is_empty() && clean.is_empty() {
+        return Err("Esa imagen no sirve (usa PNG/JPG/WebP o URL https).".into());
+    }
+    with_window(&state, &window_label, |win| {
+        if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == label) {
+            tab.avatar_manual = !clean.is_empty();
+            tab.avatar_url = clean;
+        }
+    })?;
+    persist(&app);
+    Ok(())
+}
+
+/// v0.9.2 toolbar responsive: el frontend mide su alto real al
+/// envolver botones (ventana angosta/ancha) y Rust posiciona
+/// webviews debajo de ese alto exacto, sin cortes ni solapes.
+#[tauri::command]
+async fn set_control_bar_height(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    height: f64,
+) -> Result<f64, String> {
+    if !height.is_finite() { return Err("Alto inválido.".into()); }
+    let applied = with_window(&state, &window_label, |win| {
+        let next = height.clamp(36.0, 420.0);
+        let changed = (win.bar_h_measured - next).abs() > 1.0;
+        win.bar_h_measured = next;
+        (next, changed)
+    })?;
+    if applied.1 { schedule_relayout(&app, &window_label); }
+    Ok(applied.0)
 }
 
 #[tauri::command]
@@ -7585,6 +7688,8 @@ pub fn run() {
             close_duplicates,
             duplicate_tab,
             set_tab_meta,
+            set_tab_avatar,
+            set_control_bar_height,
             suspend_tab,
             suspend_inactive,
             set_tab_muted,
@@ -8158,6 +8263,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn scroll_25_bots_6x2_libre_v092() {
+        // Captura Damian: 25/50, 6 columnas, 2 filas, Libre.
+        let rects = cell_rects_grid(25, None, 1800.0, 800.0, "libre", 6, 2);
+        let row_h = rects[0].3;
+        assert_eq!(row_h, 400.0);
+        let content = content_height_grid(25, None, 1800.0, 800.0, "libre", 6, 2);
+        assert_eq!(content, 2000.0); // 5 filas
+        let raw_max = content - 800.0;
+        assert_eq!(snap_scroll_offset(row_h, row_h, raw_max, 800.0), 400.0);
+        assert_eq!(snap_scroll_offset(99999.0, row_h, raw_max, 800.0), 1200.0);
+        assert_eq!(snap_scroll_offset(0.0, row_h, raw_max, 800.0), 0.0);
+        // Sin filas (viejo) el contenido cabía: esa era la causa.
+        assert_eq!(content_height(25, None, 1800.0, 800.0, "libre", 6), 800.0);
+    }
+    #[test]
+    fn avatar_manual_data_v092() {
+        assert!(sanitize_avatar_url("data:image/png;base64,iVBORw0KGgo=").starts_with("data:image/png"));
+        assert_eq!(sanitize_avatar_url("data:image/svg+xml;base64,PHN2Zz4="), "");
+        assert_eq!(sanitize_avatar_url("data:text/html;base64,PGI+"), "");
+    }
     #[test]
     fn toolkit_bar_height_expand_collapse() {
         // v0.6.21: pegado expandido 116 (2 filas; angosta 3 con snap) / colapsado 40, sin flotante.

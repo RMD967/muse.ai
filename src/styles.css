@@ -989,3 +989,37 @@ button:active, .tools-import:active { transform: scale(.97); }
 .funciones-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
 .funciones-grid div{background:#232040;border:1px solid #4a3a7a;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:4px}
 .funciones-grid b{color:#fff}
+
+/* v0.9.2 responsive cualquier dimensión + capas + roadmap/lista */
+.control-bar{height:auto!important;max-height:46vh;overflow-y:auto;overflow-x:hidden}
+.tool-row{flex-wrap:wrap!important;flex:0 1 auto!important;row-gap:6px}
+.tool-row>*{flex:0 1 auto;min-width:0}
+.control-bar #url{flex:1 1 130px;min-width:90px}
+.control-bar #broadcast-text{flex:2 1 170px;min-width:120px}
+.control-bar #search-tab{flex:1 1 130px;min-width:100px}
+.control-bar .group-select{flex:0 1 150px;min-width:90px;max-width:190px}
+.control-bar .message{flex:1 1 140px;min-width:0}
+.control-bar button,.control-bar select,.control-bar input{max-width:100%}
+@media (max-width:760px){
+  .control-bar .brand{display:none}
+  .control-bar button{padding:7px 8px;font-size:13px}
+  .control-bar #url{flex-basis:110px}
+  .cards-grid{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}
+  #cards-overlay.side{left:58%}
+}
+@media (min-width:1800px){.control-bar button{font-size:15px}}
+/* Capas: paneles SIEMPRE encima de tarjetas/grid; tarjetas encima
+   de headers, debajo de Lista/diálogos/scrollbar. */
+#cards-overlay{z-index:9}
+#scrollbar{z-index:15}
+.list-panel{z-index:40!important;background:#191830}
+.tabs-panel{z-index:45!important}
+.link-dialog{z-index:60!important}
+body.panel-window .list-panel,body.panel-window .link-dialog,body.panel-window .tabs-panel{z-index:40!important}
+.bot-card{min-width:0;overflow:hidden}
+.bot-card b,.bot-card small{max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.list-name-input{font:inherit;font-weight:800;color:#fff;background:transparent;border:1px solid transparent;border-radius:8px;padding:4px 6px;width:100%;min-width:0}
+.list-name-input:hover,.list-name-input:focus{border-color:#a259ff;background:#232040;outline:none}
+.roadmap-day{display:block;width:100%;text-align:left;background:none;border:none;border-left:4px solid #a259ff;cursor:pointer;font:inherit}
+.roadmap-title{display:block;width:100%;text-align:left;background:none;border:none;color:#fff;font-weight:800;cursor:pointer;padding:2px 0;overflow-wrap:anywhere}
+.roadmap-day-body{margin-left:2px}
