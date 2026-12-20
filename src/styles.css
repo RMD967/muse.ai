@@ -1091,3 +1091,22 @@ body:not(.toolkit-collapsed) .message{flex:1 0 120px!important;overflow:hidden;t
 .live-device-grid label{display:flex;flex-direction:column;gap:5px;font-weight:800;color:#fff}
 .live-device-grid select{width:100%}
 .live-preview{width:min(100%,640px);aspect-ratio:16/9;background:#000;border:2px solid #a259ff;border-radius:14px;object-fit:cover}
+
+/* v0.9.6 toolbar SIN scroll horizontal: 2 filas, todo cabe,
+   secundario se oculta por ancho (queda en ⋯ Más/Herramientas). */
+body:not(.toolkit-collapsed) .tool-row{overflow:hidden!important}
+body:not(.toolkit-collapsed) .tool-row>*{flex:0 1 auto!important;min-width:0}
+body:not(.toolkit-collapsed) .control-bar button{overflow:hidden!important;text-overflow:ellipsis!important}
+body:not(.toolkit-collapsed) #url{flex:1 1 90px!important;min-width:56px}
+body:not(.toolkit-collapsed) #broadcast-text{flex:2 1 110px!important;min-width:70px}
+body:not(.toolkit-collapsed) #search-tab{flex:1 1 80px!important;min-width:56px}
+body:not(.toolkit-collapsed) .message{flex:1 1 40px!important;min-width:0}
+.open-n{display:flex;gap:5px;align-items:center}
+#open-count{width:52px;text-align:center;font-weight:900}
+#open-more{display:none}
+@media (max-width:1700px){body:not(.toolkit-collapsed) .subtitle,body:not(.toolkit-collapsed) .cat-label{display:none}}
+@media (max-width:1500px){body:not(.toolkit-collapsed) .brand,body:not(.toolkit-collapsed) .preset-word,body:not(.toolkit-collapsed) .zoom-word,body:not(.toolkit-collapsed) .status-word{display:none}body:not(.toolkit-collapsed) #open-more{display:block}}
+@media (max-width:1350px){body:not(.toolkit-collapsed) #group-window-select,body:not(.toolkit-collapsed) .message{display:none}}
+@media (max-width:1200px){body:not(.toolkit-collapsed) #search-tab,body:not(.toolkit-collapsed) .drip-delay,body:not(.toolkit-collapsed) #open-groups{display:none}body:not(.toolkit-collapsed) .control-bar button{padding:7px 8px;font-size:13px}}
+@media (max-width:1020px){body:not(.toolkit-collapsed) .scroll-arrows,body:not(.toolkit-collapsed) #group-select{display:none}}
+@media (max-width:880px){body:not(.toolkit-collapsed) .global-zoom,body:not(.toolkit-collapsed) #back-all-tabs{display:none}}

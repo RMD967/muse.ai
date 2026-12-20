@@ -32,11 +32,9 @@
         <span class="cat-label" title="Opciones de esta ventana">Ventana</span>
         <input data-tool="url" id="url" type="url" value="https://muse.ai/" spellcheck="false"
           autocomplete="off" aria-label="URL a abrir" />
-        <div class="buttons">
-          <button class="primary" data-tool="open-1" data-open="1" title="Abrir 1 pestaña nueva con la URL de la izquierda">＋ Abrir pestaña</button>
-          <button data-tool="open-5" data-open="5" title="Abrir 5 pestañas nuevas">＋5 pestañas</button>
-          <button data-tool="open-10" data-open="10" title="Abrir 10 pestañas nuevas">＋10 pestañas</button>
-          <button data-tool="open-20" data-open="20" title="Abrir 20 pestañas nuevas">＋20 pestañas</button>
+        <div class="buttons open-n" data-tool="open-n">
+          <input id="open-count" type="number" min="1" max="50" step="1" value="1" aria-label="Cuántas pestañas abrir" title="Escribe cuántas pestañas abrir (1-50)" />
+          <button class="primary" id="open-n" title="Abrir las pestañas que escribiste, una por una">＋ Abrir 1</button>
         </div>
         <label class="preset-label" data-tool="preset">
           <span class="preset-word">Tamaño</span>
@@ -113,6 +111,7 @@
         <button data-tool="list" id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
         <button data-tool="tools" id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>
         <button data-tool="live" id="open-live" title="Live: transmite una vez a Kick, Twitch, TikTok, Facebook, YouTube, Instagram y Tonakayo">🔴 Live</button>
+        <button id="open-more" title="Más opciones en Herramientas">⋯ Más</button>
         <p id="message" class="message" role="status"></p>
       </div>
     </header>

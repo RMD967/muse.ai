@@ -1189,7 +1189,15 @@ function renderCards(): void {
   el.replaceChildren(grid);
 }
 let lastLayoutSig = '';
+let refreshInFlight: Promise<void> | null = null;
+let refreshQueuedForce = false;
 async function refreshLayout(force = false, forceUrlSync = false): Promise<void> {
+  // v0.9.6 anti-crash: nunca dos refresh a la vez; se coalesce el último.
+  if (refreshInFlight) { refreshQueuedForce = refreshQueuedForce || force; return refreshInFlight; }
+  refreshInFlight = refreshLayoutInner(force, forceUrlSync).finally(() => { refreshInFlight = null; if (refreshQueuedForce) { refreshQueuedForce = false; void refreshLayout(true); } });
+  return refreshInFlight;
+}
+async function refreshLayoutInner(force = false, forceUrlSync = false): Promise<void> {
   try {
     layout = await invoke<LayoutInfo>('get_layout', { windowLabel: WINDOW_LABEL, forceUrlSync });
   } catch {
@@ -1258,11 +1266,16 @@ async function open(count: number): Promise<void> {
   await refreshLayout();
 }
 
-document.querySelectorAll<HTMLButtonElement>('[data-open]').forEach((button) => {
-  button.addEventListener('click', () => {
-    void open(Number(button.dataset.open));
-  });
-});
+// v0.9.6: número escribible en vez de +5/+10/+20.
+const openCountEl = document.getElementById('open-count') as HTMLInputElement | null;
+const openNBtn = document.getElementById('open-n') as HTMLButtonElement | null;
+function openCount(): number { const n = Math.trunc(Number(openCountEl?.value)); return Number.isFinite(n) ? Math.min(50, Math.max(1, n)) : 1; }
+function syncOpenN(): void { if (openNBtn) openNBtn.textContent = `＋ Abrir ${openCount()}`; }
+openCountEl?.addEventListener('input', syncOpenN);
+openCountEl?.addEventListener('keydown', (e) => { if (e.key === 'Enter') void open(openCount()); });
+openNBtn?.addEventListener('click', () => { if (openCountEl) openCountEl.value = String(openCount()); syncOpenN(); void open(openCount()); });
+syncOpenN();
+document.getElementById('open-more')?.addEventListener('click', () => document.getElementById('open-tools')?.click());
 
 document.getElementById('close-all')?.addEventListener('click', () => {
   void invoke<number>('close_all', { windowLabel: WINDOW_LABEL })
@@ -1569,7 +1582,7 @@ window.setInterval(() => {
       void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
     }
   }
-}, 12000); // v0.9.4 sondeo 12s: menos churn haciendo mucho a la vez
+}, 20000); // v0.9.6 sondeo 20s
 
 /** Actualizador (v0.4.0): revisa GitHub Releases al arrancar. Si el
  * endpoint/llave todavía son placeholders, falla en silencio. */
@@ -3497,8 +3510,7 @@ document.getElementById('tools-reload-all')?.addEventListener('click', () =>
    app; storage event lo aplica también si se edita desde el panel
    Herramientas en ventana aparte. */
 const TOOLBAR_ITEMS: [string,string][] = [
-  ['url','URL a abrir'],['open-1','＋ Abrir pestaña'],['open-5','＋5 pestañas'],
-  ['open-10','＋10 pestañas'],['open-20','＋20 pestañas'],['preset','Tamaño'],
+  ['url','URL a abrir'],['open-n','＋ Abrir N pestañas'],['preset','Tamaño'],
   ['columns','Columnas'],['rows','Filas'],['zoom','Zoom general'],['arrows','▲▼ Subir/Bajar'],
   ['new-group','Nuevo grupo'],['close-all','Cerrar todas'],['broadcast-text','Mensaje para todas'],
   ['broadcast-send','Enviar a todas'],['broadcast-delay','Cada N segundos'],['all-tabs','↩ Todas las tabs'],
@@ -3965,7 +3977,7 @@ if (IS_PANEL) {
       await toggleList(true);
     }
   })();
-  window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 8000);
+  window.setInterval(() => { if (!document.hidden) void refreshLayout(); }, 15000);
 }
 
 

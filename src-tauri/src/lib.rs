@@ -2270,7 +2270,7 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
 /// muchas (25-50) = más aire para que WKWebView no sature memoria/
 /// hilo principal cuando Damian hace varias cosas a la vez.
 fn spawn_pause_ms(total: usize) -> u64 {
-    if total > 30 { 900 } else if total > 15 { 700 } else { 450 }
+    if total > 30 { 1200 } else if total > 15 { 900 } else { 600 }
 }
 
 fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) {
@@ -4395,7 +4395,7 @@ async fn check_tabs_status(
 /// por vez con pausa según cantidad. Antes recargar/abrir URL en
 /// 25 a la vez en el hilo principal saturaba memoria y crasheaba
 /// haciendo mucho al mismo tiempo. Una sola acción masiva a la vez.
-fn bulk_pause_ms(total: usize) -> u64 { if total > 25 { 450 } else if total > 10 { 300 } else { 150 } }
+fn bulk_pause_ms(total: usize) -> u64 { if total > 25 { 650 } else if total > 10 { 450 } else { 250 } }
 fn bulk_staggered(app: &AppHandle, jobs: Vec<(String, Option<String>)>, what: &str) -> Result<u32, String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     static BULK_BUSY: AtomicBool = AtomicBool::new(false);
@@ -8328,12 +8328,12 @@ mod tests {
     #[test]
     fn perf_stress_v093() {
         // Pausa adaptativa: rápido con pocas, estable con 25-50.
-        assert_eq!(spawn_pause_ms(5), 450);
-        assert_eq!(spawn_pause_ms(25), 700);
-        assert_eq!(spawn_pause_ms(50), 900);
-        assert_eq!(bulk_pause_ms(5), 150);
-        assert_eq!(bulk_pause_ms(25), 300);
-        assert_eq!(bulk_pause_ms(50), 450);
+        assert_eq!(spawn_pause_ms(5), 600);
+        assert_eq!(spawn_pause_ms(25), 900);
+        assert_eq!(spawn_pause_ms(50), 1200);
+        assert_eq!(bulk_pause_ms(5), 250);
+        assert_eq!(bulk_pause_ms(25), 450);
+        assert_eq!(bulk_pause_ms(50), 650);
         assert_eq!(clamp_delay_ms(0.0), 500);
         // Stress geometría 50 bots: 1000 relayouts simulados.
         for _ in 0..1000 {
