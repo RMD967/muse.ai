@@ -1545,6 +1545,7 @@ fn relayout_atomic_needed(window_label: &str, sig: &str) -> bool {
 }
 
 fn relayout(app: &AppHandle, window_label: &str) {
+    let _t0 = std::time::Instant::now();
     let Some(window) = app.get_window(window_label) else {
         return;
     };
@@ -1597,17 +1598,20 @@ fn relayout(app: &AppHandle, window_label: &str) {
     };
     let sig = format!("{}|{}|{}|{:?}|{}|{:?}|{}x{}", win.columns, win.rows, win.preset, win.focused_label, win.cards_mode, win.active_group_id, width.round(), height.round());
     let atomic = relayout_atomic_needed(window_label, &sig);
+    // v0.9.3 índice label->tab: antes búsqueda lineal por celda
+    // (25-50 x 25-50 comparaciones en cada scroll).
+    let tab_by_label: HashMap<&str, &TabInfo> = win.tabs.iter().map(|t| (t.label.as_str(), t)).collect();
     let mut to_show: Vec<String> = Vec::new();
     if atomic {
         for cell in &geom.cells {
-            if let Some(tab) = win.tabs.iter().find(|t| t.label == cell.label) {
+            if let Some(tab) = tab_by_label.get(cell.label.as_str()) {
                 if let Some(wv) = app.get_webview(&tab.active_label()) { let _ = wv.hide(); }
             }
         }
         invalidate_layout_cache(None);
     }
     for cell in &geom.cells {
-        let Some(tab) = win.tabs.iter().find(|t| t.label == cell.label) else {
+        let Some(tab) = tab_by_label.get(cell.label.as_str()).copied() else {
             continue;
         };
         // Tabs internas: solo la activa se posiciona/muestra.
@@ -1638,15 +1642,22 @@ fn relayout(app: &AppHandle, window_label: &str) {
         // muestran webviews (26 apiladas vacías a la derecha);
         // el frontend pinta tarjetas con avatar/nombre/grupo.
         if win.cards_mode || cell.focused_side {
-            let _ = webview.hide();
-            if let Ok(mut cache) = layout_cache().lock() { cache.insert(active.clone(), (0,0,0,0,false)); }
+            // v0.9.3: no hide() repetido a AppKit si ya está oculto.
+            let already = layout_cache().lock().map(|c| c.get(&active) == Some(&(0,0,0,0,false))).unwrap_or(false);
+            if !already {
+                let _ = webview.hide();
+                if let Ok(mut cache) = layout_cache().lock() { cache.insert(active.clone(), (0,0,0,0,false)); }
+            }
             continue;
         }
         match webview_rect_overlay(cell, &geom, height, extra_top) {
             None => {
-                let _ = webview.hide();
-                if let Ok(mut cache) = layout_cache().lock() {
-                    cache.insert(active.clone(), (0, 0, 0, 0, false));
+                let already = layout_cache().lock().map(|c| c.get(&active) == Some(&(0,0,0,0,false))).unwrap_or(false);
+                if !already {
+                    let _ = webview.hide();
+                    if let Ok(mut cache) = layout_cache().lock() {
+                        cache.insert(active.clone(), (0, 0, 0, 0, false));
+                    }
                 }
             }
             Some((x, y, w, h)) => {
@@ -1726,6 +1737,12 @@ fn relayout(app: &AppHandle, window_label: &str) {
         for label in to_show {
             if let Some(wv) = app.get_webview(&label) { let _ = wv.show(); }
         }
+    }
+    // v0.9.3 perfil: log solo relayouts lentos (>40ms) para
+    // diagnosticar crashes/jank sin inundar el log.
+    let ms = _t0.elapsed().as_millis();
+    if ms > 40 {
+        hub_log(app, &format!("relayout lento {ms}ms ventana={window_label} tabs={}", win.tabs.len()));
     }
 }
 
@@ -2249,6 +2266,13 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
 /// Crea pestañas en tandas de 5 (v0.6.5, anti-crash/suavidad): abrir
 /// 25-50 WKWebView de golpe al restaurar o con +20 congela/crashea
 /// AppKit. Cada tanda va al hilo principal con una pausa corta.
+/// v0.9.3 pausa adaptativa de creación: pocas pestañas = rápido,
+/// muchas (25-50) = más aire para que WKWebView no sature memoria/
+/// hilo principal cuando Damian hace varias cosas a la vez.
+fn spawn_pause_ms(total: usize) -> u64 {
+    if total > 30 { 900 } else if total > 15 { 700 } else { 450 }
+}
+
 fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) {
     // v0.8.5 stress test: cola GLOBAL de creación. Antes cada llamada
     // lanzaba sus propias tandas en paralelo (abrir muchas ventanas/
@@ -2289,7 +2313,7 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                 SPAWN_BUSY.store(false, Ordering::SeqCst);
                 hub_log(&handle, "spawn: hilo principal no aceptó la tanda");
             }
-            std::thread::sleep(std::time::Duration::from_millis(700)); // v0.9.1 más aire entre webviews
+            std::thread::sleep(std::time::Duration::from_millis(spawn_pause_ms(tabs.len()))); // v0.9.3 pausa adaptativa
         }
     });
 }
@@ -8263,6 +8287,19 @@ mod tests {
         );
     }
 
+    #[test]
+    #[test]
+    fn perf_stress_v093() {
+        // Pausa adaptativa: rápido con pocas, estable con 25-50.
+        assert_eq!(spawn_pause_ms(5), 450);
+        assert_eq!(spawn_pause_ms(25), 700);
+        assert_eq!(spawn_pause_ms(50), 900);
+        // Stress geometría 50 bots: 1000 relayouts simulados.
+        for _ in 0..1000 {
+            let r = cell_rects_grid(50, None, 1800.0, 800.0, "libre", 6, 2);
+            assert_eq!(r.len(), 50);
+        }
+    }
     #[test]
     fn scroll_25_bots_6x2_libre_v092() {
         // Captura Damian: 25/50, 6 columnas, 2 filas, Libre.

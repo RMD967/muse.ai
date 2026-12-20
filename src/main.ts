@@ -1567,7 +1567,7 @@ window.setInterval(() => {
       void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
     }
   }
-}, 4000);
+}, 8000); // v0.9.3 sondeo 8s: menos churn con 25-50 webviews
 
 /** Actualizador (v0.4.0): revisa GitHub Releases al arrancar. Si el
  * endpoint/llave todavía son placeholders, falla en silencio. */
