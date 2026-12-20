@@ -50,11 +50,11 @@
         </label>
         <label class="preset-label columns-label" title="Columnas a lo ancho, número libre 1-20; vacío/0 = Auto según Tamaño">
           <span class="preset-word">Columnas</span>
-          <input id="columns" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Columnas" style="width:52px" />
+          <input id="columns" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Columnas" style="width:38px" />
         </label>
         <label class="preset-label" title="Filas visibles, número libre 1-20; vacío/0 = Auto. Columnas+Filas ponen Tamaño en Libre">
           <span class="preset-word">Filas</span>
-          <input id="rows" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Filas" style="width:52px" />
+          <input id="rows" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Filas" style="width:38px" />
         </label>
         <span id="custom-size" class="custom-size" hidden>
           <input id="custom-w" type="number" min="160" max="3840" step="10" value="640" aria-label="Ancho custom del contenedor" />
@@ -70,12 +70,7 @@
           <button id="zoom-all-reset" type="button" title="Zoom de todos los contenedores; clic para dejarlos todos en 100%">100%</button>
           <button id="zoom-all-in" type="button" title="Acercar todos los contenedores de esta ventana (+10%)" aria-label="Acercar todos">+</button>
         </div>
-        <div class="scroll-buttons">
-          <button id="scroll-up" title="Subir la cuadrícula" aria-label="Subir la cuadrícula">▲</button>
-          <button id="scroll-down" title="Bajar la cuadrícula" aria-label="Bajar la cuadrícula">▼</button>
-        </div>
         <div class="group-controls">
-          <input id="group-count" type="number" min="1" max="50" value="4" aria-label="Pestañas del grupo nuevo" />
           <button id="open-group" title="Abrir un grupo en una ventana nueva, para otra pantalla">Nuevo grupo</button>
         </div>
         <button id="return-solo" hidden title="Devolver este contenedor a su ventana de origen y cerrar esta ventana">↩ Regresar a origen</button>
@@ -91,6 +86,7 @@
         <button id="broadcast-pause" hidden title="Pausar/reanudar envío gota a gota">⏸ Pausar</button>
         <button id="broadcast-cancel" class="danger" hidden title="Cancelar envío gota a gota">Cancelar envío</button>
         <label class="drip-delay" title="Tiempo entre pestañas del envío gota a gota">Cada <input id="broadcast-delay" type="number" min="0" max="60" step="0.5" value="5" aria-label="Segundos entre pestañas" /> s</label>
+        <button id="back-all-tabs" title="Regresar a todas las tabs: quita enfoque, búsqueda y filtro de grupo">↩ Todas las tabs</button>
         <button id="restore-grid" class="restore-grid" hidden title="Salir del modo enfocado (Esc)">⊞ Restaurar cuadrícula</button>
         <input id="search-tab" type="search" placeholder="Buscar bot, cuenta…" autocomplete="off" aria-label="Buscar bot por nombre, cuenta, etiqueta o URL" />
         <span id="search-count" class="search-count" role="status" aria-live="polite"></span>

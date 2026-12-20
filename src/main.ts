@@ -1226,12 +1226,16 @@ function syncPresetControls(preset: string): void {
     presetEl.value = preset;
   }
 }
+let relayoutGen = 0;
+function beginAtomicRelayout(): number { const g = ++relayoutGen; document.querySelector('.grid-area')?.classList.add('relayout-pending'); return g; }
+function endAtomicRelayout(g: number): void { if (g === relayoutGen) requestAnimationFrame(() => document.querySelector('.grid-area')?.classList.remove('relayout-pending')); }
 function applyPreset(preset: string, label: string): void {
+  const gen = beginAtomicRelayout();
   scrollY = 0;
   void invoke('set_preset', { windowLabel: WINDOW_LABEL, preset })
     .then(() => showMessage(`Tamaño de celda: ${label}.`, false))
     .catch((error: unknown) => showMessage(String(error), true))
-    .finally(() => void refreshLayout(true));
+    .finally(() => void refreshLayout(true).finally(() => endAtomicRelayout(gen)));
 }
 function applyCustomSize(): void {
   const w = Math.round(Number(customWEl?.value));
@@ -1263,13 +1267,14 @@ function syncColumns(columns: number, rows = 0): void {
 function applyGrid(): void {
   const columns = Math.min(20, Math.max(0, Math.round(Number(columnsEl?.value) || 0)));
   const rows = Math.min(20, Math.max(0, Math.round(Number(rowsEl?.value) || 0)));
+  const gen = beginAtomicRelayout();
   scrollY = 0;
   void invoke<[number, number, string]>('set_grid', { windowLabel: WINDOW_LABEL, columns, rows })
     .then(([, , preset]) => showMessage(columns && rows
       ? `${columns} columnas × ${rows} filas. Tamaño: Libre.`
       : `Columnas: ${columns || 'Auto'} · Filas: ${rows || 'Auto'} · Tamaño: ${preset}.`, false))
     .catch((error: unknown) => showMessage(String(error), true))
-    .finally(() => void refreshLayout(true));
+    .finally(() => void refreshLayout(true).finally(() => endAtomicRelayout(gen)));
 }
 columnsEl?.addEventListener('change', applyGrid);
 rowsEl?.addEventListener('change', applyGrid);
@@ -1315,8 +1320,6 @@ function scrollGrid(rows: number): void {
   if (IS_PANEL) return;
   applyScroll(scrollY + rows * (rowHeight() || gridAreaEl.clientHeight * 0.8));
 }
-document.getElementById('scroll-up')?.addEventListener('click', () => scrollGrid(-1));
-document.getElementById('scroll-down')?.addEventListener('click', () => scrollGrid(1));
 // v0.7.5: rueda/trackpad acumula y salta de FILA EN FILA completa;
 // jamás deja la cuadrícula a medias ni headers tapados por webviews.
 let wheelAccum = 0;
@@ -1853,6 +1856,21 @@ async function restoreGrid(): Promise<void> {
   await tabAction('set_focus', { label: null }, 'Cuadrícula restaurada.');
 }
 restoreGridEl.addEventListener('click', () => void restoreGrid());
+// v0.8.8 Regresar/Todas las tabs: vista completa sin enfoque,
+// búsqueda ni filtro de grupo, scroll arriba, relayout atómico.
+document.getElementById('back-all-tabs')?.addEventListener('click', () => {
+  const gen = beginAtomicRelayout();
+  clearSearch(); scrollY = 0;
+  void (async () => {
+    try {
+      if (layout?.focused_label) await invoke('set_focus', { windowLabel: WINDOW_LABEL, label: null });
+      if (layout?.active_group_id) await invoke('set_active_group', { windowLabel: WINDOW_LABEL, groupId: '' });
+      await invoke('set_scroll', { windowLabel: WINDOW_LABEL, scrollY: 0 }).catch(() => undefined);
+      showMessage('Todas las tabs.', false);
+    } catch (e) { showMessage(String(e), true); }
+    await refreshLayout(true).finally(() => endAtomicRelayout(gen));
+  })();
+});
 
 searchTabEl.addEventListener('input', () => {
   searchQuery = searchTabEl.value.trim().toLowerCase();

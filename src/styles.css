@@ -946,3 +946,8 @@ body.panel-list .list-panel { position: relative; height: 100%; min-height: 0; o
 body.panel-tabs .grid-area { position: static; height: 100vh; overflow-y: auto; }
 .tabs-panel { padding: 14px; }
 .tabs-menu-panel { position: static; width: 100%; max-width: none; max-height: none; }
+
+/* v0.8.8 relayout atómico: headers invisibles durante cambio de
+   dimensión, aparecen ya alineados con webviews. */
+.grid-area.relayout-pending #headers { opacity: 0; }
+#columns, #rows { padding-left: 4px; padding-right: 2px; text-align: center; }

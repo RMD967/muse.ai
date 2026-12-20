@@ -1473,6 +1473,24 @@ fn normalize_window_level(window: &tauri::Window) {
     let _ = window.set_content_protected(false);
 }
 
+/// v0.8.8 relayout atómico al cambiar dimensión: si cambia la
+/// firma (columnas/filas/preset/enfoque/grupo/tamaño ventana), se
+/// ocultan TODOS los webviews, se mueven a su rect final y se
+/// muestran de una vez. Sin estados intermedios: headers de la
+/// fila 2 asomando a mitad ni containers desalineados (captura
+/// 6x2 Libre). Scroll solo NO es atómico (sin parpadeo).
+fn relayout_atomic_needed(window_label: &str, sig: &str) -> bool {
+    use std::sync::OnceLock;
+    static SIGS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    let sigs = SIGS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut map) = sigs.lock() {
+        if map.get(window_label).map(|v| v.as_str()) == Some(sig) { return false; }
+        map.insert(window_label.to_string(), sig.to_string());
+        return true;
+    }
+    false
+}
+
 fn relayout(app: &AppHandle, window_label: &str) {
     let Some(window) = app.get_window(window_label) else {
         return;
@@ -1524,6 +1542,17 @@ fn relayout(app: &AppHandle, window_label: &str) {
     let Some(geom) = compute_geometry(&win, width, height) else {
         return;
     };
+    let sig = format!("{}|{}|{}|{:?}|{:?}|{}x{}", win.columns, win.rows, win.preset, win.focused_label, win.active_group_id, width.round(), height.round());
+    let atomic = relayout_atomic_needed(window_label, &sig);
+    let mut to_show: Vec<String> = Vec::new();
+    if atomic {
+        for cell in &geom.cells {
+            if let Some(tab) = win.tabs.iter().find(|t| t.label == cell.label) {
+                if let Some(wv) = app.get_webview(&tab.active_label()) { let _ = wv.hide(); }
+            }
+        }
+        invalidate_layout_cache(None);
+    }
     for cell in &geom.cells {
         let Some(tab) = win.tabs.iter().find(|t| t.label == cell.label) else {
             continue;
@@ -1590,7 +1619,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
                 // podían mezclar posición de un relayout con tamaño
                 // de otro. Ahora: show + set_bounds de una sola vez,
                 // siempre, para las celdas visibles (son pocas).
-                let _ = webview.show();
+                if atomic { to_show.push(active.clone()); } else { let _ = webview.show(); }
                 let _ = webview.set_auto_resize(false);
                 let _ = webview.set_bounds(tauri::Rect {
                     position: LogicalPosition::new(x, y).into(),
@@ -1630,6 +1659,11 @@ fn relayout(app: &AppHandle, window_label: &str) {
                     );
                 }
             }
+        }
+    }
+    if atomic {
+        for label in to_show {
+            if let Some(wv) = app.get_webview(&label) { let _ = wv.show(); }
         }
     }
 }
@@ -8340,6 +8374,14 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    #[test]
+    fn relayout_atomic_signature_v088() {
+        assert!(relayout_atomic_needed("test-088", "6|2|libre"));
+        assert!(!relayout_atomic_needed("test-088", "6|2|libre"));
+        assert!(relayout_atomic_needed("test-088", "4|2|libre"));
+        assert!(!relayout_atomic_needed("test-088", "4|2|libre"));
+    }
     #[test]
     fn scroll_snap_stress_v087() {
         // Ráfaga simulada rueda/trackpad: offsets crecientes,
