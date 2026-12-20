@@ -1448,10 +1448,32 @@ fn webview_rect_overlay(
     Some((x, y, w, h))
 }
 
+/// v0.8.6: nivel de ventana NORMAL siempre. Damian no podía tomar
+/// captura desde su Mac (Cmd+Shift+4/5): el capturador salía atrás
+/// de los contenedores. Sin botón de captura: se fuerza ventana
+/// normal (no always-on-top, no visible en todos los Spaces) y sin
+/// protección de contenido, para que macOS capture normal sin
+/// ocultar nada. Una vez por ventana.
+fn normalize_window_level(window: &tauri::Window) {
+    use std::collections::HashSet;
+    use std::sync::OnceLock;
+    static DONE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let done = DONE.get_or_init(|| Mutex::new(HashSet::new()));
+    if let Ok(mut set) = done.lock() {
+        if !set.insert(window.label().to_string()) {
+            return;
+        }
+    }
+    let _ = window.set_always_on_top(false);
+    let _ = window.set_visible_on_all_workspaces(false);
+    let _ = window.set_content_protected(false);
+}
+
 fn relayout(app: &AppHandle, window_label: &str) {
     let Some(window) = app.get_window(window_label) else {
         return;
     };
+    normalize_window_level(&window);
     let win: WindowState = {
         let state = app.state::<Mutex<AppState>>();
         let Ok(guard) = state.lock() else { return };
@@ -1483,19 +1505,6 @@ fn relayout(app: &AppHandle, window_label: &str) {
         }
     }
     if visible.is_empty() {
-        return;
-    }
-    if win.capture_hidden {
-        for tab in &win.tabs {
-            for (_, l, _) in tab.all_inners() {
-                if let Some(wv) = app.get_webview(&l) {
-                    let _ = wv.hide();
-                }
-                if let Ok(mut c) = layout_cache().lock() {
-                    c.insert(l, (0, 0, 0, 0, false));
-                }
-            }
-        }
         return;
     }
     let (Ok(inner), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
@@ -3140,57 +3149,6 @@ async fn set_grid(
     schedule_relayout(&app, &window_label);
     persist(&app);
     Ok((columns, rows, preset))
-}
-
-/// v0.8.6 modo captura: oculta webviews nativos (el capturador de
-/// macOS salía atrás de ellos) dejando marcos/headers; restaurar
-/// re-aplica bounds exactos vía relayout.
-#[tauri::command]
-async fn set_capture_hidden(
-    app: AppHandle,
-    state: State<'_, Mutex<AppState>>,
-    window_label: String,
-    hidden: bool,
-) -> Result<bool, String> {
-    with_window(&state, &window_label, |win| {
-        win.capture_hidden = hidden;
-    })?;
-    invalidate_layout_cache(None);
-    schedule_relayout(&app, &window_label);
-    Ok(hidden)
-}
-
-/// v0.8.6 captura propia de la ventana (región en pantalla, incluye
-/// webviews) a ~/Desktop con screencapture de macOS.
-#[tauri::command]
-async fn capture_window(app: AppHandle, window_label: String) -> Result<String, String> {
-    let window = app
-        .get_window(&window_label)
-        .ok_or("Ventana no encontrada")?;
-    let pos = window.outer_position().map_err(|e| e.to_string())?;
-    let size = window.outer_size().map_err(|e| e.to_string())?;
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let (x, y) = (pos.x as f64 / scale, pos.y as f64 / scale);
-    let (w, h) = (size.width as f64 / scale, size.height as f64 / scale);
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let path = format!("{home}/Desktop/muse-hub-{stamp}.png");
-    let region = format!("{:.0},{:.0},{:.0},{:.0}", x, y, w, h);
-    let out = std::process::Command::new("screencapture")
-        .args(["-x", "-R", &region, &path])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(path)
-    } else {
-        Err(format!(
-            "screencapture falló: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ))
-    }
 }
 
 #[tauri::command]
@@ -7495,8 +7453,6 @@ pub fn run() {
             set_preset,
             set_columns,
             set_grid,
-            set_capture_hidden,
-            capture_window,
             set_scroll,
             relayout_window,
             set_container_webview_visible,

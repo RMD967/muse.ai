@@ -141,7 +141,6 @@ interface LayoutInfo {
   preset: string;
   columns?: number;
   rows?: number;
-  capture_hidden?: boolean;
   scroll_y: number;
   control_bar_height: number;
   header_height: number;
@@ -1238,27 +1237,6 @@ function applyGrid(): void {
 }
 columnsEl?.addEventListener('change', applyGrid);
 rowsEl?.addEventListener('change', applyGrid);
-// v0.8.6 captura: clic = PNG ventana al Escritorio; Alt+clic
-// oculta webviews para el capturador macOS, otro Alt+clic restaura.
-let captureHidden = false;
-document.getElementById('capture-window')?.addEventListener('click', (event) => {
-  if ((event as MouseEvent).altKey) {
-    captureHidden = !captureHidden;
-    void invoke('set_capture_hidden', { windowLabel: WINDOW_LABEL, hidden: captureHidden })
-      .then(() => showMessage(captureHidden ? 'Webviews ocultos para captura. Alt+clic en 📷 para restaurar.' : 'Webviews restaurados.', false))
-      .catch((e: unknown) => showMessage(String(e), true));
-    return;
-  }
-  void invoke<string>('capture_window', { windowLabel: WINDOW_LABEL })
-    .then((path) => showMessage(`Captura guardada: ${path}`, false))
-    .catch((e: unknown) => showMessage(String(e), true));
-});
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && captureHidden) {
-    captureHidden = false;
-    void invoke('set_capture_hidden', { windowLabel: WINDOW_LABEL, hidden: false });
-  }
-});
 
 // Zoom general (v0.7.2): −/+ en el toolkit mueve TODOS los
 // contenedores de esta ventana un paso de 10% (cada uno conserva su
