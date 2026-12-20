@@ -140,6 +140,8 @@ interface LayoutInfo {
   focused_label: string | null;
   preset: string;
   columns?: number;
+  rows?: number;
+  capture_hidden?: boolean;
   scroll_y: number;
   control_bar_height: number;
   header_height: number;
@@ -392,7 +394,7 @@ function parseCustomPreset(preset: string): { w: number; h: number } | null {
   return w >= 160 && w <= 3840 && h >= 120 && h <= 2160 ? { w, h } : null;
 }
 
-function cellRects(n: number, focused: number, width: number, height: number, preset: string, columns = layout?.columns ?? 0): CellRect[] {
+function cellRects(n: number, focused: number, width: number, height: number, preset: string, columns = layout?.columns ?? 0, rowsWanted = layout?.rows ?? 0): CellRect[] {
   if (n === 0) return [];
   if (focused >= 0 && focused < n && n > 1) {
     const bigW = width * 0.72;
@@ -418,7 +420,7 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
   // v0.7.1: nunca celdas más angostas que MIN_CELL_WIDTH (salvo
   // Custom explícito): header ordenado, nada amontonado/recortado.
   // v0.7.9: Columnas 2-6 elegidas mandan: 4 = 4 a lo ancho.
-  const cols = columns >= 2 && columns <= 6
+  const cols = columns >= 1 && columns <= 20
     ? Math.min(columns, n)
     : custom
       ? wantedCols
@@ -436,7 +438,7 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
     : height / rows;
   // v0.7.9: con Columnas el alto lo da el preset (1080×1920 =
   // vertical) o llena el área en Libre; scroll por fila completa.
-  const cellH = Math.max(160, presetH, height / rows);
+  const cellH = rowsWanted >= 1 && rowsWanted <= 20 ? height / Math.min(rowsWanted, rows) : Math.max(160, presetH, height / rows);
   const lastRow = n - (rows - 1) * cols;
   // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
   // NO se estira (antes esos contenedores salían más anchos que los
@@ -1055,8 +1057,12 @@ function positionHeaders(): void {
       const fy = Math.max(rect.y, 0);
       cell.frame.style.left = `${fx}px`;
       cell.frame.style.top = `${fy}px`;
-      cell.frame.style.width = `${Math.max(0, Math.min(rect.x + rect.w, width) - fx)}px`;
-      cell.frame.style.height = `${Math.max(0, Math.min(rect.y + rect.h, height) - fy)}px`;
+      // v0.8.6 borde completo: marco 2px adentro de la celda para
+      // que el borde inferior no quede cortado por el área/webview.
+      cell.frame.style.left = `${fx + 2}px`;
+      cell.frame.style.top = `${fy + 2}px`;
+      cell.frame.style.width = `${Math.max(0, Math.min(rect.x + rect.w, width) - fx - 4)}px`;
+      cell.frame.style.height = `${Math.max(0, Math.min(rect.y + rect.h, height) - fy - 4)}px`;
     }
     const showHeader = visible && rect.y < height - hh && rect.y + rect.h > hh * 0.6;
     cell.header.style.display = showHeader ? '' : 'none';
@@ -1090,7 +1096,7 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
     positionHeaders();
   }
   if (!IS_PANEL) void refreshLiveRunning();
-  if (layout) { syncPresetControls(layout.preset); syncColumns(layout.columns ?? 0); syncRestoreLast(layout.restore_last_window_only ?? true); }
+  if (layout) { syncPresetControls(layout.preset); syncColumns(layout.columns ?? 0, layout.rows ?? 0); syncRestoreLast(layout.restore_last_window_only ?? true); }
   if (layout) syncGlobalZoom(layout.tabs);
   // v0.6.21: estado colapsado/expandido persistido por ventana.
   if (!IS_PANEL && !toolkitSyncing && layout
@@ -1211,20 +1217,47 @@ presetEl.addEventListener('change', () => {
   applyPreset(presetEl.value, presetEl.selectedOptions[0]?.textContent ?? presetEl.value);
 });
 document.getElementById('custom-apply')?.addEventListener('click', applyCustomSize);
-// v0.7.9: columnas 2-6 (o Auto) por ventana, persistido en Rust.
-const columnsEl = document.getElementById('columns') as HTMLSelectElement | null;
-function syncColumns(columns: number): void {
-  if (columnsEl && document.activeElement !== columnsEl) {
-    columnsEl.value = String(columns >= 2 && columns <= 6 ? columns : 0);
-  }
+// v0.8.6 columnas Y filas libres (1-20, 0=Auto). Ambos puestos
+// fuerzan Tamaño=Libre en Rust; tamaño fijo limpia Filas.
+const columnsEl = document.getElementById('columns') as HTMLInputElement | null;
+const rowsEl = document.getElementById('rows') as HTMLInputElement | null;
+function syncColumns(columns: number, rows = 0): void {
+  if (columnsEl && document.activeElement !== columnsEl) columnsEl.value = columns ? String(columns) : '';
+  if (rowsEl && document.activeElement !== rowsEl) rowsEl.value = rows ? String(rows) : '';
 }
-columnsEl?.addEventListener('change', () => {
-  const columns = Number(columnsEl.value);
+function applyGrid(): void {
+  const columns = Math.min(20, Math.max(0, Math.round(Number(columnsEl?.value) || 0)));
+  const rows = Math.min(20, Math.max(0, Math.round(Number(rowsEl?.value) || 0)));
   scrollY = 0;
-  void invoke('set_columns', { windowLabel: WINDOW_LABEL, columns })
-    .then(() => showMessage(columns ? `Columnas: ${columns} a lo ancho.` : 'Columnas: Auto (preset).', false))
+  void invoke<[number, number, string]>('set_grid', { windowLabel: WINDOW_LABEL, columns, rows })
+    .then(([, , preset]) => showMessage(columns && rows
+      ? `${columns} columnas × ${rows} filas. Tamaño: Libre.`
+      : `Columnas: ${columns || 'Auto'} · Filas: ${rows || 'Auto'} · Tamaño: ${preset}.`, false))
     .catch((error: unknown) => showMessage(String(error), true))
     .finally(() => void refreshLayout(true));
+}
+columnsEl?.addEventListener('change', applyGrid);
+rowsEl?.addEventListener('change', applyGrid);
+// v0.8.6 captura: clic = PNG ventana al Escritorio; Alt+clic
+// oculta webviews para el capturador macOS, otro Alt+clic restaura.
+let captureHidden = false;
+document.getElementById('capture-window')?.addEventListener('click', (event) => {
+  if ((event as MouseEvent).altKey) {
+    captureHidden = !captureHidden;
+    void invoke('set_capture_hidden', { windowLabel: WINDOW_LABEL, hidden: captureHidden })
+      .then(() => showMessage(captureHidden ? 'Webviews ocultos para captura. Alt+clic en 📷 para restaurar.' : 'Webviews restaurados.', false))
+      .catch((e: unknown) => showMessage(String(e), true));
+    return;
+  }
+  void invoke<string>('capture_window', { windowLabel: WINDOW_LABEL })
+    .then((path) => showMessage(`Captura guardada: ${path}`, false))
+    .catch((e: unknown) => showMessage(String(e), true));
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && captureHidden) {
+    captureHidden = false;
+    void invoke('set_capture_hidden', { windowLabel: WINDOW_LABEL, hidden: false });
+  }
 });
 
 // Zoom general (v0.7.2): −/+ en el toolkit mueve TODOS los

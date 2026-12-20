@@ -48,17 +48,15 @@
             <option value="custom">Custom…</option>
           </select>
         </label>
-        <label class="preset-label columns-label" title="Columnas de contenedores a lo ancho (4 = 4 por fila; Auto = según preset)">
+        <label class="preset-label columns-label" title="Columnas a lo ancho, número libre 1-20; vacío/0 = Auto según Tamaño">
           <span class="preset-word">Columnas</span>
-          <select id="columns" aria-label="Columnas">
-            <option value="0">Auto</option>
-            <option value="2">2</option>
-            <option value="3">3</option>
-            <option value="4">4</option>
-            <option value="5">5</option>
-            <option value="6">6</option>
-          </select>
+          <input id="columns" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Columnas" style="width:52px" />
         </label>
+        <label class="preset-label" title="Filas visibles, número libre 1-20; vacío/0 = Auto. Columnas+Filas ponen Tamaño en Libre">
+          <span class="preset-word">Filas</span>
+          <input id="rows" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Filas" style="width:52px" />
+        </label>
+        <button id="capture-window" type="button" title="Captura PNG de esta ventana al Escritorio (incluye contenedores). Alt+clic: oculta/muestra webviews para usar el capturador de macOS">📷 Captura</button>
         <span id="custom-size" class="custom-size" hidden>
           <input id="custom-w" type="number" min="160" max="3840" step="10" value="640" aria-label="Ancho custom del contenedor" />
           ×

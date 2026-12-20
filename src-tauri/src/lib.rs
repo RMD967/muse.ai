@@ -231,6 +231,13 @@ struct WindowState {
     /// El alias migra el valor guardado de visible_rows a columnas.
     #[serde(default, alias = "visible_rows")]
     columns: u8,
+    /// v0.8.6 filas visibles libres 1-20; 0 = Auto (preset).
+    /// Columnas+Filas fuerzan Tamaño=Libre (set_grid).
+    #[serde(default)]
+    rows: u8,
+    /// v0.8.6 modo captura: webviews ocultos temporalmente.
+    #[serde(skip)]
+    capture_hidden: bool,
     /// Grupo dueño de esta ventana (v0.6.15), vacío = principal/mixta.
     #[serde(default)]
     group_id: String,
@@ -278,6 +285,8 @@ impl WindowState {
             index,
             preset: "libre".into(),
             columns: 0,
+            rows: 0,
+            capture_hidden: false,
             group_id: String::new(),
             title: String::new(),
             active_group_id: String::new(),
@@ -708,6 +717,8 @@ struct LayoutInfo {
     focused_label: Option<String>,
     preset: String,
     columns: u8,
+    rows: u8,
+    capture_hidden: bool,
     scroll_y: f64,
     control_bar_height: f64,
     header_height: f64,
@@ -777,8 +788,14 @@ fn sanitize_state(mut state: AppState) -> AppState {
         if !valid_preset(&win.preset) {
             win.preset = "libre".into();
         }
-        if !(win.columns == 0 || (2..=6).contains(&win.columns)) {
+        if win.columns > 20 {
             win.columns = 0;
+        }
+        if win.rows > 20 {
+            win.rows = 0;
+        }
+        if win.columns > 0 && win.rows > 0 {
+            win.preset = "libre".into();
         }
         let mut seen_slots = HashSet::new();
         let mut seen_labels = HashSet::new();
@@ -1060,6 +1077,17 @@ fn cell_rects(
     preset: &str,
     columns: u8,
 ) -> Vec<(f64, f64, f64, f64)> {
+    cell_rects_grid(n, focused, width, area_height, preset, columns, 0)
+}
+fn cell_rects_grid(
+    n: usize,
+    focused: Option<usize>,
+    width: f64,
+    area_height: f64,
+    preset: &str,
+    columns: u8,
+    rows_wanted: u8,
+) -> Vec<(f64, f64, f64, f64)> {
     if n == 0 {
         return Vec::new();
     }
@@ -1095,7 +1123,7 @@ fn cell_rects(
     // Custom explícito); igual que main.ts.
     // v0.7.9: Columnas 2-6 elegidas por Damian mandan sobre el
     // preset/ancho mínimo: 4 = exactamente 4 a lo ancho.
-    let cols = if (2..=6).contains(&columns) {
+    let cols = if (1..=20).contains(&columns) {
         (columns as usize).min(n)
     } else if custom.is_some() {
         wanted_cols
@@ -1126,8 +1154,18 @@ fn cell_rects(
     // hueco abajo; se topa al área y el scroll va por fila.
     // Filas que caben según preset; se estiran a llenar el área
     // exacta (667px en área 866 dejaba 199px de hueco abajo).
-    let visible_rows = ((area_height / preset_h.max(1.0)).floor() as usize).clamp(1, rows);
-    let cell_h = (area_height / visible_rows as f64).max(160.0_f64.min(area_height));
+    // v0.8.6 filas libres: exactamente N filas visibles llenan el
+    // área (Tamaño ya pasó a Libre en set_grid); resto scroll.
+    let visible_rows = if (1..=20).contains(&rows_wanted) {
+        (rows_wanted as usize).min(rows)
+    } else {
+        ((area_height / preset_h.max(1.0)).floor() as usize).clamp(1, rows)
+    };
+    let cell_h = if (1..=20).contains(&rows_wanted) {
+        area_height / visible_rows as f64
+    } else {
+        (area_height / visible_rows as f64).max(160.0_f64.min(area_height))
+    };
     let last_row = n - (rows - 1) * cols;
     // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
     // NO se estira; mismo tamaño que las demás y CENTRADA.
@@ -1271,25 +1309,31 @@ fn compute_geometry(win: &WindowState, width: f64, height: f64) -> Option<GridGe
         .focused_label
         .as_ref()
         .and_then(|label| visible.iter().position(|t| &t.label == label));
-    let rects = cell_rects(
+    let rects = cell_rects_grid(
         visible.len(),
         focused,
         grid_width,
         area_height,
         &win.preset,
         win.columns,
+        win.rows,
     );
     // Scroll DISCRETO por fila completa (v0.7.5), encajado aquí una
     // sola vez para headers y webviews.
     let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
-    let raw_max = (content_height(
+    let raw_max = (cell_rects_grid(
         visible.len(),
         focused,
         grid_width,
         area_height,
         &win.preset,
         win.columns,
-    ) - area_height)
+        win.rows,
+    )
+    .iter()
+    .map(|r| r.1 + r.3)
+    .fold(0.0, f64::max)
+        - area_height)
         .max(0.0);
     let max_scroll = if row_h > 0.0 {
         (raw_max / row_h).ceil() * row_h
@@ -1439,6 +1483,19 @@ fn relayout(app: &AppHandle, window_label: &str) {
         }
     }
     if visible.is_empty() {
+        return;
+    }
+    if win.capture_hidden {
+        for tab in &win.tabs {
+            for (_, l, _) in tab.all_inners() {
+                if let Some(wv) = app.get_webview(&l) {
+                    let _ = wv.hide();
+                }
+                if let Ok(mut c) = layout_cache().lock() {
+                    c.insert(l, (0, 0, 0, 0, false));
+                }
+            }
+        }
         return;
     }
     let (Ok(inner), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
@@ -2090,7 +2147,7 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
     let label = window_label.to_string();
     let tabs: Vec<TabInfo> = tabs.to_vec();
     std::thread::spawn(move || {
-        for chunk in tabs.chunks(2) {
+        for chunk in tabs.chunks(1) {
             while SPAWN_BUSY
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
@@ -2104,7 +2161,7 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                 spawn_tabs(&h, &l, &chunk, window_index);
                 SPAWN_BUSY.store(false, Ordering::SeqCst);
             });
-            std::thread::sleep(std::time::Duration::from_millis(350));
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
     });
 }
@@ -2965,6 +3022,8 @@ async fn get_layout(
             focused_label: win.focused_label.clone(),
             preset: win.preset.clone(),
             columns: win.columns,
+            rows: win.rows,
+            capture_hidden: win.capture_hidden,
             scroll_y: win.scroll_y,
             control_bar_height: control_bar_height(win.toolkit_collapsed),
             header_height: HEADER_HEIGHT,
@@ -3028,6 +3087,10 @@ async fn set_preset(
     };
     with_window(&state, &window_label, |win| {
         win.preset = preset.clone();
+        // v0.8.6: tamaño fijo manda, filas vuelven a Auto.
+        if preset != "libre" {
+            win.rows = 0;
+        }
         win.scroll_y = 0.0;
     })?;
     schedule_relayout(&app, &window_label);
@@ -3042,11 +3105,7 @@ async fn set_columns(
     window_label: String,
     columns: u8,
 ) -> Result<u8, String> {
-    let columns = if (2..=6).contains(&columns) {
-        columns
-    } else {
-        0
-    };
+    let columns = if columns <= 20 { columns } else { 0 };
     with_window(&state, &window_label, |win| {
         win.columns = columns;
         win.scroll_y = 0.0;
@@ -3054,6 +3113,84 @@ async fn set_columns(
     schedule_relayout(&app, &window_label);
     persist(&app);
     Ok(columns)
+}
+
+/// v0.8.6 grid libre: columnas y filas con número que guste
+/// (0=Auto, 1-20). Ambos puestos fuerzan Tamaño=Libre porque la
+/// celda ya no puede respetar 1080x1920 etc.
+#[tauri::command]
+async fn set_grid(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    columns: u8,
+    rows: u8,
+) -> Result<(u8, u8, String), String> {
+    let columns = if columns <= 20 { columns } else { 0 };
+    let rows = if rows <= 20 { rows } else { 0 };
+    let preset = with_window(&state, &window_label, |win| {
+        win.columns = columns;
+        win.rows = rows;
+        win.scroll_y = 0.0;
+        if columns > 0 && rows > 0 {
+            win.preset = "libre".into();
+        }
+        win.preset.clone()
+    })?;
+    schedule_relayout(&app, &window_label);
+    persist(&app);
+    Ok((columns, rows, preset))
+}
+
+/// v0.8.6 modo captura: oculta webviews nativos (el capturador de
+/// macOS salía atrás de ellos) dejando marcos/headers; restaurar
+/// re-aplica bounds exactos vía relayout.
+#[tauri::command]
+async fn set_capture_hidden(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    hidden: bool,
+) -> Result<bool, String> {
+    with_window(&state, &window_label, |win| {
+        win.capture_hidden = hidden;
+    })?;
+    invalidate_layout_cache(None);
+    schedule_relayout(&app, &window_label);
+    Ok(hidden)
+}
+
+/// v0.8.6 captura propia de la ventana (región en pantalla, incluye
+/// webviews) a ~/Desktop con screencapture de macOS.
+#[tauri::command]
+async fn capture_window(app: AppHandle, window_label: String) -> Result<String, String> {
+    let window = app
+        .get_window(&window_label)
+        .ok_or("Ventana no encontrada")?;
+    let pos = window.outer_position().map_err(|e| e.to_string())?;
+    let size = window.outer_size().map_err(|e| e.to_string())?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (x, y) = (pos.x as f64 / scale, pos.y as f64 / scale);
+    let (w, h) = (size.width as f64 / scale, size.height as f64 / scale);
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let path = format!("{home}/Desktop/muse-hub-{stamp}.png");
+    let region = format!("{:.0},{:.0},{:.0},{:.0}", x, y, w, h);
+    let out = std::process::Command::new("screencapture")
+        .args(["-x", "-R", &region, &path])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(path)
+    } else {
+        Err(format!(
+            "screencapture falló: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    }
 }
 
 #[tauri::command]
@@ -3089,7 +3226,15 @@ async fn set_scroll(
     };
     let (applied, changed) = with_window(&state, &window_label, |win| {
         let n = visible_tabs(win).len();
-        let rects = cell_rects(n, None, grid_width, area_height, &win.preset, win.columns);
+        let rects = cell_rects_grid(
+            n,
+            None,
+            grid_width,
+            area_height,
+            &win.preset,
+            win.columns,
+            win.rows,
+        );
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
         let raw_max = (content_height(n, None, grid_width, area_height, &win.preset, win.columns)
             - area_height)
@@ -3142,7 +3287,15 @@ async fn scroll_grid_by(
     let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
     let applied = with_window(&state, &window_label, |win| {
         let n = visible_tabs(win).len();
-        let rects = cell_rects(n, None, grid_width, area_height, &win.preset, win.columns);
+        let rects = cell_rects_grid(
+            n,
+            None,
+            grid_width,
+            area_height,
+            &win.preset,
+            win.columns,
+            win.rows,
+        );
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
         let raw_max = (content_height(n, None, grid_width, area_height, &win.preset, win.columns)
             - area_height)
@@ -7341,6 +7494,9 @@ pub fn run() {
             set_focus,
             set_preset,
             set_columns,
+            set_grid,
+            set_capture_hidden,
+            capture_window,
             set_scroll,
             relayout_window,
             set_container_webview_visible,
@@ -8180,5 +8336,29 @@ mod tests {
         assert_eq!(back.next_group, 2);
         let ids: Vec<&str> = back.groups.iter().map(|g| g.id.as_str()).collect();
         assert_eq!(ids, vec!["tonakayo", "rona", "radios", "mellowd"]);
+    }
+
+    #[test]
+    fn grid_libre_columnas_filas_y_preset() {
+        // 16 bots, 6x2 libre: celda = ancho/6, alto área/2 exacto.
+        let r = cell_rects_grid(16, None, 1800.0, 900.0, "libre", 6, 2);
+        assert_eq!(r.len(), 16);
+        assert!((r[0].2 - 300.0).abs() < 0.01 && (r[0].3 - 450.0).abs() < 0.01);
+        assert!((r[6].1 - 450.0).abs() < 0.01);
+        // Número libre fuera de preset: 7 columnas, 3 filas.
+        let r = cell_rects_grid(21, None, 1400.0, 900.0, "libre", 7, 3);
+        assert!((r[0].2 - 200.0).abs() < 0.01 && (r[0].3 - 300.0).abs() < 0.01);
+        // Sanitize: columnas+filas fuerzan Libre; >20 vuelve Auto.
+        let mut st = AppState::default();
+        st.windows[0].preset = "9:16".into();
+        st.windows[0].columns = 6;
+        st.windows[0].rows = 2;
+        let clean = sanitize_state(st);
+        assert_eq!(clean.windows[0].preset, "libre");
+        let mut st = AppState::default();
+        st.windows[0].columns = 99;
+        st.windows[0].rows = 99;
+        let clean = sanitize_state(st);
+        assert_eq!((clean.windows[0].columns, clean.windows[0].rows), (0, 0));
     }
 }
