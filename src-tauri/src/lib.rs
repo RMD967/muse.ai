@@ -2038,11 +2038,16 @@ fn popup_title(kind: &PopupProfile) -> String {
 /// Windows (WebView2) usa carpeta de datos propia por perfil.
 fn profile_dir(app: &AppHandle, profile: [u8; 16]) -> std::path::PathBuf {
     let hex: String = profile.iter().map(|b| format!("{b:02x}")).collect();
-    app.path()
+    let dir = app
+        .path()
         .app_data_dir()
         .unwrap_or_else(|_| std::env::temp_dir())
         .join("profiles")
-        .join(hex)
+        .join(hex);
+    // v0.9.8 Windows/WebView2: la carpeta debe existir antes de
+    // crear el entorno; si no, el primer webview puede fallar.
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 fn create_oauth_popup(
@@ -2237,7 +2242,8 @@ fn spawn_one_webview(
         LogicalPosition::new(0.0, CONTROL_BAR_EXPANDED + HEADER_HEIGHT),
         LogicalSize::new(100.0, 100.0),
     );
-    if result.is_err() {
+    if let Err(e) = result {
+        hub_log(app, &format!("spawn error label={label}: {e}"));
         return false;
     }
     // Oculta hasta que relayout la ponga en su celda (v0.6.7).
@@ -2297,7 +2303,10 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
 /// muchas (25-50) = más aire para que WKWebView no sature memoria/
 /// hilo principal cuando Damian hace varias cosas a la vez.
 fn spawn_pause_ms(total: usize) -> u64 {
-    if total > 30 { 1200 } else if total > 15 { 900 } else { 600 }
+    // v0.9.8 arranque conservador: v0.9.7 crasheó al abrir en
+    // Mac y Windows restaurando muchas pestañas; crear 1 webview
+    // cada 1-3s reparte CPU/RAM y la UI respira entre tandas.
+    if total > 30 { 3000 } else if total > 15 { 2000 } else { 1000 }
 }
 
 fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) {
@@ -2316,6 +2325,9 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
     let label = window_label.to_string();
     let tabs: Vec<TabInfo> = tabs.to_vec();
     std::thread::spawn(move || {
+        // v0.9.8: dejar pintar la ventana principal antes del
+        // primer webview hijo.
+        std::thread::sleep(std::time::Duration::from_millis(1200));
         for chunk in tabs.chunks(1) {
             while SPAWN_BUSY
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -7694,11 +7706,71 @@ pub fn run() {
         .manage(live::LiveState::default())
         .setup(|app| {
             install_panic_log(app.handle());
+            // v0.9.8 modo seguro: marcador de arranque. Si el
+            // arranque anterior no sobrevivió 30s (crash al abrir),
+            // este arranque restaura máximo 8 pestañas activas y
+            // suspende el resto (sesiones intactas, ▶ reanuda).
+            let startup_marker = app.path().app_data_dir().ok().map(|d| d.join("startup.pending"));
+            let safe_mode = startup_marker.as_ref().map(|m| m.exists()).unwrap_or(false);
+            if let Some(marker) = &startup_marker {
+                if let Some(parent) = marker.parent() { let _ = std::fs::create_dir_all(parent); }
+                let _ = std::fs::write(marker, b"pending");
+                let marker2 = marker.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    let _ = std::fs::remove_file(marker2);
+                });
+            }
+            if safe_mode {
+                hub_log(app.handle(), "arranque en modo seguro: crash previo al abrir, máximo 8 pestañas activas");
+            }
             // Restaurar estado guardado: por defecto SOLO la última
             // ventana usada (v0.7.9, ajuste en Herramientas). Las
             // demás quedan guardadas sin abrir ni cargar pestañas;
             // se reabren con ↗ Ventana de grupo / Principal.
-            let restored = load_state(app.handle());
+            let mut restored = load_state(app.handle());
+            // v0.9.8 lazy startup SIEMPRE: solo las primeras 12
+            // pestañas (8 en modo seguro) cargan al abrir; el resto
+            // nace suspendido y se despierta solo, 1 cada 5s desde
+            // los 20s. Restaurar 50 muse.ai a la vez crasheaba.
+            let startup_cap = if safe_mode { 8 } else { 12 };
+            let mut wake_queue: Vec<(String, String, String)> = Vec::new();
+            for win in restored.windows.iter_mut() {
+                for (i, tab) in win.tabs.iter_mut().enumerate() {
+                    if i >= startup_cap && !tab.suspended {
+                        tab.suspended = true;
+                        wake_queue.push((win.label.clone(), tab.label.clone(), tab.url.clone()));
+                    }
+                }
+            }
+            if !wake_queue.is_empty() {
+                hub_log(app.handle(), &format!("lazy startup: {} pestañas se despiertan gradual", wake_queue.len()));
+                let wake_app = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    for (win_label, tab_label, url) in wake_queue {
+                        let h = wake_app.clone();
+                        let wl = win_label.clone();
+                        let tl = tab_label.clone();
+                        let _ = wake_app.run_on_main_thread(move || {
+                            if let Ok(mut guard) = h.state::<Mutex<AppState>>().lock() {
+                                if let Some(win) = guard.windows.iter_mut().find(|w| w.label == wl) {
+                                    if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == tl) {
+                                        tab.suspended = false;
+                                    }
+                                }
+                            }
+                            if let Some(wv) = h.get_webview(&tl) {
+                                if let Ok(target) = normalize_url(&url) {
+                                    let _ = wv.navigate(target);
+                                }
+                            }
+                            persist(&h);
+                        });
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                    }
+                });
+            }
             let to_open = startup_window_labels(&restored);
             let windows = restored.windows.clone();
             match app.state::<Mutex<AppState>>().lock() {
@@ -8372,9 +8444,9 @@ mod tests {
     #[test]
     fn perf_stress_v093() {
         // Pausa adaptativa: rápido con pocas, estable con 25-50.
-        assert_eq!(spawn_pause_ms(5), 600);
-        assert_eq!(spawn_pause_ms(25), 900);
-        assert_eq!(spawn_pause_ms(50), 1200);
+        assert_eq!(spawn_pause_ms(5), 1000);
+        assert_eq!(spawn_pause_ms(25), 2000);
+        assert_eq!(spawn_pause_ms(50), 3000);
         assert_eq!(bulk_pause_ms(5), 250);
         assert_eq!(bulk_pause_ms(25), 450);
         assert_eq!(bulk_pause_ms(50), 650);

@@ -1597,7 +1597,7 @@ async function checkForUpdates(): Promise<void> {
     // Sin red, sin release o placeholder sin reemplazar: no molestar.
   }
 }
-if (!IS_PANEL) void checkForUpdates();
+if (!IS_PANEL) window.setTimeout(() => void checkForUpdates(), 15000); // v0.9.8: no competir con el arranque
 
 /** Notas por contenedor (v0.7.9): log con fecha/hora persistente. */
 function formatNoteWhen(epochSecs: number): string {
