@@ -47,3 +47,43 @@ jobs:
           releaseBody: "Descarga el .dmg, ábrelo y arrastra Muse Hub a Aplicaciones. Primera vez: clic derecho → Abrir (DMG sin firma de Apple)."
           releaseDraft: false
           prerelease: false
+
+          args: --bundles dmg,app
+
+  release-windows:
+    name: Release Windows (NSIS/MSI)
+    needs: release-macos
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Instalar dependencias del frontend
+        run: npm install
+
+      - name: Restaurar icono base y generar iconos (incluye .ico)
+        shell: bash
+        run: |
+          mkdir -p src-tauri/icons
+          grep '^1024:' src-tauri/icons.b64.txt | cut -d: -f2- | base64 -d > src-tauri/icons/icon.png
+          npm run tauri icon src-tauri/icons/icon.png
+
+      - name: Compilar y publicar Release (Windows NSIS/MSI)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Muse Hub ${{ github.ref_name }}"
+          releaseBody: "Descarga el .dmg para macOS o el instalador .exe (NSIS) / .msi para Windows."
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: false
+          args: --bundles nsis,msi
