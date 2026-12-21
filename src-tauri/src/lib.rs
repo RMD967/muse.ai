@@ -2033,6 +2033,18 @@ fn popup_title(kind: &PopupProfile) -> String {
 /// authorize de GitHub/Google usa la sesión compartida persistente
 /// y el callback de muse.ai vuelve al perfil de esa pestaña, sin
 /// mezclar sesiones Muse entre las 25/50.
+
+/// Perfil persistente por pestaña: macOS usa profile_identifier;
+/// Windows (WebView2) usa carpeta de datos propia por perfil.
+fn profile_dir(app: &AppHandle, profile: [u8; 16]) -> std::path::PathBuf {
+    let hex: String = profile.iter().map(|b| format!("{b:02x}")).collect();
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("profiles")
+        .join(hex)
+}
+
 fn create_oauth_popup(
     app: &AppHandle,
     window_label: &str,
@@ -2055,8 +2067,15 @@ fn create_oauth_popup(
     let profile = popup_profile_bytes(&kind, tab_profile);
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title(forced_title.unwrap_or_else(|| popup_title(&kind)))
-        .inner_size(560.0, 720.0)
-        .profile_identifier(profile);
+        .inner_size(560.0, 720.0);
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.profile_identifier(profile);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.data_directory(profile_dir(app, profile));
+    }
     if let Some(features) = features {
         builder = builder.window_features(features);
     }
@@ -2170,9 +2189,17 @@ fn spawn_one_webview(
     let win_for_link = window_label.to_string();
     let app_for_nav = app.clone();
     let win_for_nav = window_label.to_string();
+    let mut child_builder = WebviewBuilder::new(label, WebviewUrl::External(url));
+    #[cfg(target_os = "macos")]
+    {
+        child_builder = child_builder.profile_identifier(profile);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        child_builder = child_builder.data_directory(profile_dir(app, profile));
+    }
     let result = window.add_child(
-        WebviewBuilder::new(label, WebviewUrl::External(url))
-            .profile_identifier(profile)
+        child_builder
             // OAuth sin popup (v0.6.11): si la propia pestaña
             // navega al login/authorize de un servicio compartido
             // activado, se intercepta y se abre el popup en el
@@ -3434,11 +3461,19 @@ async fn scroll_grid_by(
 #[tauri::command]
 async fn open_external(app: AppHandle, url: String) -> Result<(), String> {
     let url = normalize_url(&url)?;
-    std::process::Command::new("open")
+    #[cfg(target_os = "windows")]
+    let spawned = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url.as_str()])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(url.as_str()).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open")
         .arg(url.as_str())
-        .spawn()
+        .spawn();
+    spawned
         .map_err(|e| format!("No se pudo abrir el navegador: {e}"))?;
-    record_history_app(&app, url.as_str(), "", "Navegador de la Mac", "");
+    record_history_app(&app, url.as_str(), "", "Navegador del sistema", "");
     persist(&app);
     Ok(())
 }
@@ -3688,15 +3723,24 @@ async fn clear_shared_profile(app: AppHandle, id: String) -> Result<String, Stri
         use std::sync::atomic::{AtomicU64, Ordering};
         static CLEAR_SEQ: AtomicU64 = AtomicU64::new(1);
         let label = format!("shared-clear-{}", CLEAR_SEQ.fetch_add(1, Ordering::Relaxed));
-        let window = WebviewWindowBuilder::new(
+        let mut clear_builder = WebviewWindowBuilder::new(
             &app,
             &label,
             WebviewUrl::External(tauri::Url::parse("about:blank").map_err(|e| e.to_string())?),
         )
         .title("Limpiando perfil compartido")
         .inner_size(320.0, 240.0)
-        .visible(false)
-        .profile_identifier(shared_profile_id(&id))
+        .visible(false);
+        #[cfg(target_os = "macos")]
+        {
+            clear_builder = clear_builder.profile_identifier(shared_profile_id(&id));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            clear_builder =
+                clear_builder.data_directory(profile_dir(&app, shared_profile_id(&id)));
+        }
+        let window = clear_builder
         .build()
         .map_err(|e| format!("No se pudo abrir el perfil compartido: {e}"))?;
         let result = window

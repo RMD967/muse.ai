@@ -39,13 +39,20 @@
     },
     "targets": [
       "dmg",
-      "app"
+      "app",
+      "nsis",
+      "msi"
     ],
-    "createUpdaterArtifacts": false
+    "createUpdaterArtifacts": false,
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
   },
   "identifier": "com.musehub.app",
   "productName": "Muse Hub",
-  "version": "0.9.6",
+  "version": "0.9.7",
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdGMkExMTQ3MUU4NjVGNTIKUldSU1g0WWVSeEVxZi9BRTFLTHlPcGV1STl4TmJDYjZueDRNNnlyRS9WTVdlZktPUkZJVERWSHkK",

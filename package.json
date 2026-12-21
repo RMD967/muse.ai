@@ -4,7 +4,7 @@
     "@tauri-apps/plugin-updater": "^2",
     "@tauri-apps/plugin-process": "^2"
   },
-  "description": "Muse Hub: una ventana con una cuadr\u00edcula de pesta\u00f1as, cada una con sus propias cookies.",
+  "description": "Muse Hub: una ventana con una cuadrícula de pestañas, cada una con sus propias cookies.",
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
     "typescript": "^5.7.0",
@@ -19,5 +19,5 @@
     "tauri": "tauri"
   },
   "type": "module",
-  "version": "0.9.6"
+  "version": "0.9.7"
 }
