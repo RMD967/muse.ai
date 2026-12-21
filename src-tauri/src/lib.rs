@@ -1346,6 +1346,225 @@ fn invalidate_layout_cache(label: Option<&str>) {
     }
 }
 
+/// v0.9.10 splash de arranque + anti-crash al mover/redimensionar.
+/// Damian reportó crash moviendo la app mientras los contenedores
+/// abrían: cada spawn hacía relayout síncrono y cada Resized
+/// invalidaba TODA la caché y reposicionaba todos los webviews en el
+/// hilo principal, compitiendo con la creación de webviews.
+/// Ahora, en tandas grandes (>=6 contenedores, no paneles/solo):
+/// - compuerta por ventana: relayout no muestra webviews hijos
+///   mientras el splash está activo (nacen ocultos y cargan detrás);
+/// - progreso real done/total por evento "boot-progress" + comando
+///   get_boot_progress de respaldo;
+/// - al terminar: UN relayout final y el frontend desvanece el splash;
+/// - failsafe 90 s: si algo se traba, la compuerta se abre sola y se
+///   loguea (nunca dejar a Damian mirando un splash eterno).
+const BOOT_SPLASH_MIN_TABS: usize = 6;
+const BOOT_SPLASH_FAILSAFE_SECS: u64 = 90;
+
+#[derive(Clone, Serialize)]
+struct BootProgress {
+    window_label: String,
+    done: usize,
+    total: usize,
+    active: bool,
+}
+
+struct BootGate {
+    done: usize,
+    total: usize,
+    active: bool,
+    generation: u64,
+    hidden_applied: bool,
+}
+
+fn boot_gates() -> &'static Mutex<HashMap<String, BootGate>> {
+    use std::sync::OnceLock;
+    static GATES: OnceLock<Mutex<HashMap<String, BootGate>>> = OnceLock::new();
+    GATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn boot_progress_of(window_label: &str) -> BootProgress {
+    let (done, total, active) = boot_gates()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(window_label).map(|b| (b.done, b.total, b.active)))
+        .unwrap_or((0, 0, false));
+    BootProgress { window_label: window_label.to_string(), done, total, active }
+}
+
+fn emit_boot_progress(app: &AppHandle, window_label: &str) {
+    let payload = boot_progress_of(window_label);
+    let _ = app.emit_to(window_label, "boot-progress", payload);
+}
+
+/// (activa, ya se ocultaron los webviews existentes una vez)
+fn boot_gate_state(window_label: &str) -> (bool, bool) {
+    boot_gates()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(window_label).map(|b| (b.active, b.hidden_applied)))
+        .unwrap_or((false, false))
+}
+
+fn boot_finish(app: &AppHandle, window_label: &str, reason: &str) -> bool {
+    let (done, total) = {
+        let Ok(mut gates) = boot_gates().lock() else { return false };
+        match gates.get_mut(window_label) {
+            Some(gate) if gate.active => {
+                gate.active = false;
+                (gate.done, gate.total)
+            }
+            _ => return false,
+        }
+    };
+    hub_log(app, &format!("splash fin ventana={window_label} {done}/{total} motivo={reason}"));
+    emit_boot_progress(app, window_label);
+    // Un solo relayout final: revela los contenedores ya en su celda.
+    schedule_relayout(app, window_label);
+    true
+}
+
+fn boot_splash_wanted(window_label: &str, total: usize) -> bool {
+    total >= BOOT_SPLASH_MIN_TABS
+        && !window_label.starts_with("panel-")
+        && !window_label.starts_with("solo-")
+        && !window_label.starts_with("popup-")
+}
+
+fn boot_begin(app: &AppHandle, window_label: &str, total: usize) {
+    if !boot_splash_wanted(window_label, total) {
+        return;
+    }
+    let generation = {
+        let Ok(mut gates) = boot_gates().lock() else { return };
+        match gates.get_mut(window_label) {
+            // Segunda tanda grande con el splash ya activo: se suma al
+            // total; la compuerta se abre cuando done alcance el total.
+            Some(gate) if gate.active => {
+                gate.total += total;
+                // Ojo: emitir FUERA del lock (emit vuelve a leer la
+                // compuerta; Mutex no es reentrante = deadlock).
+                drop(gates);
+                emit_boot_progress(app, window_label);
+                return;
+            }
+            Some(gate) => {
+                gate.done = 0;
+                gate.total = total;
+                gate.active = true;
+                gate.hidden_applied = false;
+                gate.generation += 1;
+                gate.generation
+            }
+            None => {
+                gates.insert(window_label.to_string(), BootGate {
+                    done: 0, total, active: true, generation: 1, hidden_applied: false,
+                });
+                1
+            }
+        }
+    };
+    hub_log(app, &format!("splash inicio ventana={window_label} total={total}"));
+    emit_boot_progress(app, window_label);
+    // Failsafe: solo aplica a ESTA generación de splash.
+    let handle = app.clone();
+    let label = window_label.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(BOOT_SPLASH_FAILSAFE_SECS));
+        let still = boot_gates().lock().ok()
+            .and_then(|g| g.get(&label).map(|b| b.active && b.generation == generation))
+            .unwrap_or(false);
+        if still {
+            boot_finish(&handle, &label, "failsafe-90s");
+        }
+    });
+}
+
+fn boot_tick(app: &AppHandle, window_label: &str) {
+    let finished = {
+        let Ok(mut gates) = boot_gates().lock() else { return };
+        match gates.get_mut(window_label) {
+            Some(gate) if gate.active => {
+                gate.done = (gate.done + 1).min(gate.total);
+                gate.done >= gate.total
+            }
+            _ => return,
+        }
+    };
+    if finished {
+        boot_finish(app, window_label, "completo");
+    } else {
+        emit_boot_progress(app, window_label);
+    }
+}
+
+#[tauri::command]
+async fn get_boot_progress(window_label: String) -> BootProgress {
+    boot_progress_of(&window_label)
+}
+
+#[tauri::command]
+async fn dismiss_boot_splash(app: AppHandle, window_label: String) -> BootProgress {
+    // Botón "Entrar ahora": revela lo que ya abrió; el resto sigue
+    // abriendo detrás ya sin compuerta.
+    boot_finish(&app, &window_label, "entrar-ahora");
+    boot_progress_of(&window_label)
+}
+
+/// v0.9.10 anti-crash resize/move: último evento de resize/movimiento
+/// por ventana. La cola de spawn se pausa si hubo movimiento reciente
+/// y el relayout de resize se debounce hasta que se asienta.
+fn last_window_motion() -> &'static Mutex<HashMap<String, std::time::Instant>> {
+    use std::sync::OnceLock;
+    static LAST: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn note_window_motion(window_label: &str) {
+    if let Ok(mut last) = last_window_motion().lock() {
+        last.insert(window_label.to_string(), std::time::Instant::now());
+    }
+}
+
+fn window_motion_recent(window_label: &str, within_ms: u64) -> bool {
+    last_window_motion().lock().ok()
+        .and_then(|last| last.get(window_label).map(|t| t.elapsed().as_millis() < within_ms as u128))
+        .unwrap_or(false)
+}
+
+/// Relayout de resize con debounce (~350 ms sin eventos): durante un
+/// arrastre de borde/monitor llegan decenas de Resized por segundo;
+/// antes cada uno invalidaba toda la caché y reposicionaba todos los
+/// webviews. Ahora un solo hilo por ventana espera a que se asiente
+/// y hace UN relayout con el tamaño final.
+fn schedule_relayout_after_resize(app: &AppHandle, window_label: &str) {
+    use std::sync::OnceLock;
+    static SCHEDULED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    note_window_motion(window_label);
+    let scheduled = SCHEDULED.get_or_init(|| Mutex::new(HashSet::new()));
+    {
+        let Ok(mut guard) = scheduled.lock() else { return };
+        if !guard.insert(window_label.to_string()) {
+            return; // ya hay un hilo esperando; verá el último movimiento
+        }
+    }
+    let handle = app.clone();
+    let label = window_label.to_string();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            if !window_motion_recent(&label, 350) {
+                break;
+            }
+        }
+        if let Ok(mut guard) = scheduled.lock() {
+            guard.remove(&label);
+        }
+        schedule_relayout(&handle, &label);
+    });
+}
+
 /// Geometría completa de una ventana (v0.8.1): ÚNICA fuente de
 /// verdad. La usan relayout (webviews nativos) y get_layout
 /// (headers HTML en el frontend), así que header y webview de cada
@@ -1546,6 +1765,15 @@ fn relayout_atomic_needed(window_label: &str, sig: &str) -> bool {
 
 fn relayout(app: &AppHandle, window_label: &str) {
     let _t0 = std::time::Instant::now();
+    // v0.9.10 compuerta splash: mientras abre una tanda grande, los
+    // webviews hijos no se muestran encima del splash. Los nuevos
+    // nacen ocultos; los que ya existían se ocultan UNA vez y los
+    // relayouts siguientes salen de inmediato (sin trabajo O(n) por
+    // spawn/resize/sondeo durante el arranque).
+    let (boot_active, boot_hidden) = boot_gate_state(window_label);
+    if boot_active && boot_hidden {
+        return;
+    }
     let Some(window) = app.get_window(window_label) else {
         return;
     };
@@ -1558,6 +1786,29 @@ fn relayout(app: &AppHandle, window_label: &str) {
             None => return,
         }
     };
+    if boot_active {
+        for tab in &win.tabs {
+            for (_, inner_label, _) in tab.all_inners() {
+                let already_hidden = layout_cache().lock().map(|c| c.get(&inner_label) == Some(&(0, 0, 0, 0, false))).unwrap_or(false);
+                if !already_hidden {
+                    if let Some(wv) = app.get_webview(&inner_label) {
+                        let _ = wv.hide();
+                    }
+                    if let Ok(mut cache) = layout_cache().lock() {
+                        cache.insert(inner_label, (0, 0, 0, 0, false));
+                    }
+                }
+            }
+        }
+        if let Ok(mut gates) = boot_gates().lock() {
+            if let Some(gate) = gates.get_mut(window_label) {
+                if gate.active {
+                    gate.hidden_applied = true;
+                }
+            }
+        }
+        return;
+    }
     if win.tabs.is_empty() {
         return;
     }
@@ -1565,10 +1816,12 @@ fn relayout(app: &AppHandle, window_label: &str) {
     // (todas sus tabs internas); al volver a Todos reaparece.
     let visible = visible_tabs(&win);
     if visible.len() != win.tabs.len() {
+        // v0.9.10: set de visibles (antes búsqueda lineal por tab: O(n²)).
+        let visible_labels: HashSet<&str> = visible.iter().map(|v| v.label.as_str()).collect();
         for tab in win
             .tabs
             .iter()
-            .filter(|t| !visible.iter().any(|v| v.label == t.label))
+            .filter(|t| !visible_labels.contains(t.label.as_str()))
         {
             for (_, inner_label, _) in tab.all_inners() {
                 // v0.8.7: no mandar hide() a AppKit si la caché ya
@@ -1608,7 +1861,16 @@ fn relayout(app: &AppHandle, window_label: &str) {
                 if let Some(wv) = app.get_webview(&tab.active_label()) { let _ = wv.hide(); }
             }
         }
-        invalidate_layout_cache(None);
+        // v0.9.10: invalidar solo los webviews de ESTA ventana (antes
+        // se borraba la caché de todas las ventanas en cada cambio
+        // atómico, forzando reposicionar también las demás).
+        if let Ok(mut cache) = layout_cache().lock() {
+            for tab in &win.tabs {
+                for (_, inner_label, _) in tab.all_inners() {
+                    cache.remove(&inner_label);
+                }
+            }
+        }
     }
     for cell in &geom.cells {
         let Some(tab) = tab_by_label.get(cell.label.as_str()).copied() else {
@@ -2292,7 +2554,10 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
             }
         }
     }
-    relayout(app, window_label);
+    // v0.9.10: relayout diferido/coalescido, no síncrono dentro de la
+    // creación del webview (con splash activo la compuerta lo frena;
+    // sin splash, el nuevo contenedor aparece en el siguiente turno).
+    schedule_relayout(app, window_label);
     opened
 }
 
@@ -2303,10 +2568,13 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
 /// muchas (25-50) = más aire para que WKWebView no sature memoria/
 /// hilo principal cuando Damian hace varias cosas a la vez.
 fn spawn_pause_ms(total: usize) -> u64 {
-    // v0.9.8 arranque conservador: v0.9.7 crasheó al abrir en
-    // Mac y Windows restaurando muchas pestañas; crear 1 webview
-    // cada 1-3s reparte CPU/RAM y la UI respira entre tandas.
-    if total > 30 { 3000 } else if total > 15 { 2000 } else { 1000 }
+    // v0.9.8 arranque conservador: 1 webview cada 1-3 s.
+    // v0.9.10: con el splash protegiendo (webviews ocultos, sin
+    // relayout por spawn, cola pausada si Damian mueve/redimensiona),
+    // la pausa baja a 0.4-0.9 s: 25 contenedores ≈16 s de splash en
+    // vez de ≈50 s. Sigue siendo 1 webview a la vez en el hilo
+    // principal y solo 12 URLs activas (resto about:blank dormido).
+    if total > 30 { 900 } else if total > 15 { 650 } else { 400 }
 }
 
 fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) {
@@ -2321,14 +2589,26 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
         schedule_relayout(app, window_label);
         return;
     }
+    // v0.9.10: splash solo en tandas grandes (arranque/restauración/
+    // grupo); abrir 1 pestaña suelta no muestra splash.
+    boot_begin(app, window_label, tabs.len());
     let handle = app.clone();
     let label = window_label.to_string();
     let tabs: Vec<TabInfo> = tabs.to_vec();
     std::thread::spawn(move || {
-        // v0.9.8: dejar pintar la ventana principal antes del
+        // Dejar pintar la ventana principal (y el splash) antes del
         // primer webview hijo.
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        std::thread::sleep(std::time::Duration::from_millis(800));
         for chunk in tabs.chunks(1) {
+            // v0.9.10 anti-crash: si Damian está moviendo/redimensionando
+            // la ventana, la cola espera a que se asiente (tope 10 s
+            // para no trabarse si el movimiento nunca para).
+            let motion_wait_start = std::time::Instant::now();
+            while window_motion_recent(&label, 400)
+                && motion_wait_start.elapsed() < std::time::Duration::from_secs(10)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             while SPAWN_BUSY
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
@@ -2347,10 +2627,14 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                     hub_log(&h, &format!("spawn panic recuperado ventana={l}"));
                 }
                 SPAWN_BUSY.store(false, Ordering::SeqCst);
+                // Progreso real del splash: contenedor ya creado (o
+                // intento recuperado) en el hilo principal.
+                boot_tick(&h, &l);
             });
             if queued.is_err() {
                 SPAWN_BUSY.store(false, Ordering::SeqCst);
                 hub_log(&handle, "spawn: hilo principal no aceptó la tanda");
+                boot_tick(&handle, &label);
             }
             std::thread::sleep(std::time::Duration::from_millis(spawn_pause_ms(tabs.len()))); // v0.9.3 pausa adaptativa
         }
@@ -2428,9 +2712,20 @@ fn watch_resize(app: &AppHandle, window_label: &str) {
         let handle = app.clone();
         let label = window_label.to_string();
         window.on_window_event(move |event| match event {
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            // v0.9.10: Resized ya NO invalida toda la caché ni hace
+            // relayout por evento; debounce hasta asentarse. Solo un
+            // cambio de escala (otro monitor) invalida la caché.
+            WindowEvent::Resized(_) => {
+                schedule_relayout_after_resize(&handle, &label);
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
                 invalidate_layout_cache(None);
-                schedule_relayout(&handle, &label);
+                schedule_relayout_after_resize(&handle, &label);
+            }
+            // Mover la ventana no necesita relayout, pero pausa la
+            // cola de spawn mientras Damian la está moviendo.
+            WindowEvent::Moved(_) => {
+                note_window_motion(&label);
             }
             WindowEvent::Focused(true) => {
                 mark_last_window(&handle, &label);
@@ -3153,35 +3448,52 @@ async fn get_layout(
     }
     let mut changed = false;
     let mut navigated: Vec<(String, String)> = Vec::new();
+    // v0.9.10: tamaño real antes del lock para calcular la geometría
+    // dentro del mismo lock (antes: segundo lock + clone completo de
+    // la ventana con todas sus tabs en cada sondeo).
+    let window_size = app.get_window(&window_label).and_then(|window| {
+        match (window.inner_size(), window.scale_factor()) {
+            (Ok(inner), Ok(scale)) => Some((inner.width as f64 / scale, inner.height as f64 / scale)),
+            _ => None,
+        }
+    });
     let layout = {
         let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
         let default_url = guard.default_url.clone();
         let restore_last_window_only = guard.restore_last_window_only;
+        // v0.9.10: conteos por grupo en UNA pasada (antes: por cada
+        // grupo se recorrían todas las ventanas/tabs: O(grupos×tabs)
+        // en cada sondeo de layout).
+        let mut group_counts: HashMap<&str, (usize, usize)> = HashMap::new();
+        for w in &guard.windows {
+            for t in &w.tabs {
+                if !t.group_id.is_empty() {
+                    let entry = group_counts.entry(t.group_id.as_str()).or_default();
+                    entry.0 += 1;
+                    if w.label == window_label {
+                        entry.1 += 1;
+                    }
+                }
+            }
+        }
         let groups_info: Vec<BotGroupInfo> = guard
             .groups
             .iter()
-            .map(|g| BotGroupInfo {
-                id: g.id.clone(),
-                name: g.name.clone(),
-                color: g.color.clone(),
-                total: guard
-                    .windows
-                    .iter()
-                    .flat_map(|w| w.tabs.iter())
-                    .filter(|t| t.group_id == g.id)
-                    .count(),
-                here: guard
-                    .windows
-                    .iter()
-                    .find(|w| w.label == window_label)
-                    .map(|w| w.tabs.iter().filter(|t| t.group_id == g.id).count())
-                    .unwrap_or(0),
-                window_label: guard
-                    .windows
-                    .iter()
-                    .find(|w| w.group_id == g.id)
-                    .map(|w| w.label.clone())
-                    .unwrap_or_default(),
+            .map(|g| {
+                let (total, here) = group_counts.get(g.id.as_str()).copied().unwrap_or((0, 0));
+                BotGroupInfo {
+                    id: g.id.clone(),
+                    name: g.name.clone(),
+                    color: g.color.clone(),
+                    total,
+                    here,
+                    window_label: guard
+                        .windows
+                        .iter()
+                        .find(|w| w.group_id == g.id)
+                        .map(|w| w.label.clone())
+                        .unwrap_or_default(),
+                }
             })
             .collect();
         let win = guard
@@ -3238,31 +3550,10 @@ async fn get_layout(
             search_preview_labels: win.search_preview_labels.clone(),
             toolkit_collapsed: win.toolkit_collapsed,
             restore_last_window_only,
-            geometry: None,
+            // v0.8.1 geometría autoritativa: rects exactos de Rust.
+            geometry: window_size.and_then(|(w, h)| compute_geometry(win, w, h)),
         }
     };
-    // v0.8.1: geometría autoritativa con el tamaño real de la
-    // ventana; el frontend dibuja headers con estos rects exactos.
-    let mut layout = layout;
-    if let Some(window) = app.get_window(&window_label) {
-        if let (Ok(inner), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
-            let win_snapshot = {
-                let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
-                guard
-                    .windows
-                    .iter()
-                    .find(|w| w.label == window_label)
-                    .cloned()
-            };
-            if let Some(win_snapshot) = win_snapshot {
-                layout.geometry = compute_geometry(
-                    &win_snapshot,
-                    inner.width as f64 / scale,
-                    inner.height as f64 / scale,
-                );
-            }
-        }
-    }
     // v0.7.7: cada navegación real entra al historial (dedupe por URL).
     for (url, name) in &navigated {
         record_history_app(&app, url, name, "Navegación", &window_label);
@@ -7892,6 +8183,8 @@ pub fn run() {
             set_grid,
             set_scroll,
             relayout_window,
+            get_boot_progress,
+            dismiss_boot_splash,
             set_container_webview_visible,
             set_container_menu_overlay,
             scroll_grid_by,
@@ -8802,6 +9095,20 @@ mod tests {
         assert_eq!(snap_scroll_offset(f64::NAN, 100.0, 900.0, 900.0), 0.0);
         assert_eq!(snap_scroll_offset(f64::INFINITY, 100.0, 900.0, 900.0), 0.0);
         assert_eq!(snap_scroll_offset(-500.0, 100.0, 900.0, 900.0), 0.0);
+    }
+
+    #[test]
+    fn splash_solo_tandas_grandes_v0910() {
+        assert!(!boot_splash_wanted("main", 1));
+        assert!(!boot_splash_wanted("main", 5));
+        assert!(boot_splash_wanted("main", 6));
+        assert!(boot_splash_wanted("grupo-2", 25));
+        assert!(!boot_splash_wanted("solo-3", 25));
+        assert!(!boot_splash_wanted("panel-tools", 25));
+        // Pausas v0.9.10: splash de 25 ≈16 s, nunca más lentas que v0.9.8.
+        assert_eq!(spawn_pause_ms(25), 650);
+        assert!(spawn_pause_ms(50) < 3000);
+        assert!(spawn_pause_ms(6) < 1000);
     }
 
     #[test]

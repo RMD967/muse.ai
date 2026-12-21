@@ -15,6 +15,80 @@ const WINDOW_LABEL = IS_PANEL
   : OWN_LABEL;
 if (IS_PANEL) document.body.classList.add('panel-window', `panel-${PANEL_KIND}`);
 
+/** Splash de arranque (v0.9.10): Rust abre una compuerta por ventana
+ * en tandas grandes (>=6 contenedores): los webviews nacen ocultos
+ * detrás de este overlay y se revelan con un solo relayout al
+ * terminar. Progreso real por evento "boot-progress" + sondeo de
+ * respaldo (por si el evento llegó antes de registrar el listener).
+ * "Entrar ahora" abre la compuerta de inmediato. Failsafe en Rust
+ * (90 s) y aquí (95 s): nunca splash eterno. */
+interface BootProgress { window_label: string; done: number; total: number; active: boolean }
+let bootVisible = false;
+let bootShownAt = 0;
+let bootPollTimer: number | undefined;
+let bootPollDeadline = 0;
+function renderBoot(progress: BootProgress): void {
+  const splash = document.getElementById('boot-splash');
+  if (!splash || IS_PANEL || WINDOW_LABEL.startsWith('solo-')) return;
+  if (progress.active) {
+    if (!bootVisible) { bootVisible = true; bootShownAt = Date.now(); }
+    splash.hidden = false;
+    splash.classList.remove('boot-fading');
+    const total = Math.max(progress.total, 1);
+    const pct = Math.min(100, Math.round((progress.done / total) * 100));
+    const fill = document.getElementById('boot-bar-fill');
+    if (fill) fill.style.width = `${pct}%`;
+    const text = document.getElementById('boot-progress-text');
+    if (text) text.textContent = `${progress.done} de ${progress.total} contenedores (${pct}%)`;
+    return;
+  }
+  if (bootVisible) {
+    bootVisible = false;
+    splash.classList.add('boot-fading');
+    window.setTimeout(() => { splash.hidden = true; splash.classList.remove('boot-fading'); }, 380);
+    void refreshLayout(true);
+    void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
+  }
+}
+async function pollBoot(): Promise<void> {
+  try {
+    const progress = await invoke<BootProgress>('get_boot_progress', { windowLabel: WINDOW_LABEL });
+    renderBoot(progress);
+    if (progress.active) {
+      bootPollDeadline = Date.now() + 3000;
+      // Failsafe frontend: si Rust no cerró la compuerta en 95 s, entrar.
+      if (bootVisible && Date.now() - bootShownAt > 95000) {
+        const done = await invoke<BootProgress>('dismiss_boot_splash', { windowLabel: WINDOW_LABEL });
+        renderBoot(done);
+      }
+    } else if (!bootVisible && Date.now() > bootPollDeadline && bootPollTimer !== undefined) {
+      window.clearInterval(bootPollTimer);
+      bootPollTimer = undefined;
+    }
+  } catch { /* ventana aún naciendo; el siguiente sondeo lo resuelve */ }
+}
+function startBootPoll(graceMs = 4000): void {
+  bootPollDeadline = Math.max(bootPollDeadline, Date.now() + graceMs);
+  if (bootPollTimer === undefined) {
+    bootPollTimer = window.setInterval(() => { void pollBoot(); }, 600);
+  }
+  void pollBoot();
+}
+if (!IS_PANEL && !WINDOW_LABEL.startsWith('solo-')) {
+  void listen<BootProgress>('boot-progress', (event) => {
+    if (event.payload.window_label !== WINDOW_LABEL) return;
+    renderBoot(event.payload);
+    if (event.payload.active) startBootPoll();
+  });
+  document.getElementById('boot-enter')?.addEventListener('click', () => {
+    void invoke<BootProgress>('dismiss_boot_splash', { windowLabel: WINDOW_LABEL })
+      .then(renderBoot)
+      .catch(() => undefined);
+  });
+  startBootPoll();
+}
+
+
 /**
  * Barra de control + encabezados por pestaña de Muse Hub.
  *
@@ -1233,14 +1307,20 @@ async function refreshLayoutInner(force = false, forceUrlSync = false): Promise<
     || document.activeElement?.classList.contains('tab-pos')
     || document.activeElement?.classList.contains('tab-rename-input')
     || document.activeElement?.classList.contains('list-name-input');
-  if (!editingUrl && (force || sig !== lastLayoutSig)) {
+  const layoutChanged = force || sig !== lastLayoutSig;
+  if (!editingUrl && layoutChanged) {
     lastLayoutSig = sig;
     renderHeaders();
     if (listMode) renderListPanel();
   }
   updateSearchCount();
-  renderCards();
-  renderGroupChips();
+  // v0.9.10: tarjetas/chips solo si el layout cambió (antes se
+  // reconstruía el DOM de tarjetas en cada sondeo aunque nada
+  // hubiera cambiado).
+  if (layoutChanged) {
+    renderCards();
+    renderGroupChips();
+  }
   if (IS_PANEL && PANEL_KIND === 'groups') renderGroupsPanel();
 }
 
@@ -1553,19 +1633,19 @@ if (!IS_PANEL && WINDOW_LABEL.startsWith('solo-')) {
 }
 let resizeQueued = false;
 window.addEventListener('resize', () => {
-  if (resizeQueued) return;
-  resizeQueued = true;
-  requestAnimationFrame(() => {
-    resizeQueued = false;
-    positionHeaders();
-    // v0.8.1: geometría fresca de Rust + bounds reaplicados tras
-    // resize/fullscreen/cambio de pantalla (antes el desfase
-    // quedaba permanente).
+  // Headers al instante con la geometría conocida; el trabajo caro
+  // (get_layout + relayout nativo) se debounce hasta que el resize
+  // se asienta (v0.9.10 anti-crash: antes refreshLayout corría en
+  // cada evento de un arrastre de borde).
+  if (!resizeQueued) {
+    resizeQueued = true;
+    requestAnimationFrame(() => { resizeQueued = false; positionHeaders(); });
+  }
+  window.clearTimeout((window as unknown as {__rz?: number}).__rz);
+  (window as unknown as {__rz?: number}).__rz = window.setTimeout(() => {
     void refreshLayout();
-    window.clearTimeout((window as unknown as {__rz?: number}).__rz);
-    (window as unknown as {__rz?: number}).__rz = window.setTimeout(() =>
-      void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined), 180);
-  });
+    void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
+  }, 400);
 });
 void refreshLayout();
 // v0.6.21: sin flotador que espejar, sondeo tranquilo cada 4s
@@ -1578,7 +1658,9 @@ window.setInterval(() => {
     // HTML del diálogo si reaparecen).
     const dialogOpen = document.querySelector('.link-dialog:not([hidden])')
       || document.querySelector('.tabs-menu:not([hidden])');
-    if (!IS_PANEL && !dialogOpen) {
+    // v0.9.10: auto-sanación de bounds solo con foco; una ventana
+    // detrás de otra app no necesita reposicionar webviews cada 20 s.
+    if (!IS_PANEL && !dialogOpen && document.hasFocus()) {
       void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
     }
   }
@@ -3386,6 +3468,8 @@ async function renderLive(refetch = true): Promise<void> {
 async function pollLive(): Promise<void> {
   const statusEl = document.getElementById('live-status');
   if (!statusEl) return;
+  // v0.9.10: sin sondear Live cada 2 s con Herramientas cerrado.
+  if (document.getElementById('tools-dialog')?.hidden) return;
   let status: LiveStatus;
   try {
     status = await invoke<LiveStatus>('live_status');

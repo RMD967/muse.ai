@@ -1115,3 +1115,19 @@ body:not(.toolkit-collapsed) .message{flex:1 1 40px!important;min-width:0}
 #array-template,#array-items{width:100%;box-sizing:border-box;resize:vertical}
 #array-preview{white-space:pre-wrap;max-height:260px;overflow:auto;border:1px solid var(--border,#333);border-radius:8px;padding:8px;margin:8px 0}
 #array-preview:empty{display:none}
+
+/* Splash de arranque v0.9.10: overlay completo sobre toolbar y
+   cuadrícula. Los webviews nativos están ocultos por la compuerta
+   de Rust mientras esto se ve; al terminar se desvanece. */
+.boot-splash{position:fixed;inset:0;z-index:200;background:#191830;display:flex;align-items:center;justify-content:center;opacity:1;transition:opacity .35s ease}
+.boot-splash[hidden]{display:none}
+.boot-splash.boot-fading{opacity:0;pointer-events:none}
+.boot-card{text-align:center;max-width:min(440px,90vw);padding:36px 40px;border:1px solid #3a3760;border-radius:20px;background:#1e1b3a;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.boot-logo{font-family:"League Spartan",-apple-system,"Segoe UI",sans-serif;font-weight:900;font-size:42px;letter-spacing:.5px;color:#A259FF;line-height:1.05}
+.boot-title{margin:14px 0 0;font-size:18px;font-weight:700;color:#f2f0ff}
+.boot-bar{margin:22px auto 0;height:12px;border-radius:999px;background:#2a2650;overflow:hidden}
+.boot-bar-fill{height:100%;width:0%;border-radius:999px;background:#A259FF;transition:width .3s ease}
+.boot-progress-text{margin:12px 0 0;font-size:15px;color:#cfc9f5;font-variant-numeric:tabular-nums}
+.boot-hint{margin:10px 0 0;font-size:13px;color:#b9b4d9}
+.boot-enter{margin-top:22px;padding:11px 22px;font-size:15px}
+body.panel-window .boot-splash{display:none!important}

@@ -366,6 +366,22 @@
       </div>
     </div>
 
+    <!-- Splash de arranque (v0.9.10): cubre la ventana mientras abre
+         una tanda grande de contenedores. Los webviews hijos nacen
+         ocultos detrás (compuerta en Rust) y se revelan de una vez
+         al terminar; mover/redimensionar durante el splash pausa la
+         apertura en vez de crashear. -->
+    <div id="boot-splash" class="boot-splash" hidden role="status" aria-live="polite" aria-label="Abriendo contenedores">
+      <div class="boot-card">
+        <div class="boot-logo">Muse Hub</div>
+        <p class="boot-title">Abriendo contenedores…</p>
+        <div class="boot-bar" aria-hidden="true"><div id="boot-bar-fill" class="boot-bar-fill"></div></div>
+        <p id="boot-progress-text" class="boot-progress-text">Preparando…</p>
+        <p class="boot-hint">Puedes mover la ventana: la apertura se pausa sola mientras la mueves.</p>
+        <button id="boot-enter" class="primary boot-enter" type="button">Entrar ahora</button>
+      </div>
+    </div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
