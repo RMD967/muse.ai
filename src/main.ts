@@ -1897,6 +1897,63 @@ async function sendBroadcast(labels: string[] | null, textOverride?: string): Pr
 }
 
 broadcastAllEl.addEventListener('click', () => void sendBroadcast(null));
+/** v0.9.9 Lista/array: un item distinto por contenedor, en orden visible. */
+function arrayTargets(): TabInfo[] {
+  const tabs=[...(layout?.tabs ?? [])].sort((a,b)=>posOf(a)-posOf(b)||a.slot-b.slot);
+  const selected=selectedLabels();
+  if(selected.length) return tabs.filter(t=>selected.includes(t.label));
+  const active=activeGroup();
+  return active ? tabs.filter(t=>t.group_id===active.id) : tabs;
+}
+function arrayData(): {template:string;items:string[];targets:TabInfo[];messages:string[]} {
+  const template=(document.getElementById('array-template') as HTMLTextAreaElement|null)?.value.trim() ?? '';
+  const items=((document.getElementById('array-items') as HTMLTextAreaElement|null)?.value ?? '')
+    .split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const targets=arrayTargets();
+  const messages=items.slice(0,targets.length).map((item,i)=>
+    template.replaceAll('{item}',item).replaceAll('{n}',String(i+1)));
+  return {template,items,targets,messages};
+}
+function renderArrayPreview(): boolean {
+  const el=document.getElementById('array-preview'); if(!el) return false;
+  const {template,items,targets,messages}=arrayData();
+  if(!template){el.textContent='Escribe la plantilla, ej. Revisa {item}';return false;}
+  if(!template.includes('{item}')&&!template.includes('{n}')){el.textContent='La plantilla necesita {item} o {n}.';return false;}
+  if(!items.length){el.textContent='Pega la lista, un item por línea.';return false;}
+  if(!targets.length){el.textContent='No hay contenedores destino.';return false;}
+  const lines=messages.map((m,i)=>`${i+1}. Contenedor ${posOf(targets[i])}${targets[i].name?` (${targets[i].name})`:''} → ${m}`);
+  if(items.length>targets.length) lines.push(`⚠️ Sobran ${items.length-targets.length} item(s): no se enviarán.`);
+  if(items.length<targets.length) lines.push(`ℹ️ Solo ${items.length} de ${targets.length} contenedores reciben.`);
+  el.textContent=lines.join('\n');
+  return true;
+}
+async function sendArrayBroadcast(): Promise<void> {
+  if(sending) return;
+  await refreshLayout(true,true);
+  if(!renderArrayPreview()) return;
+  const {template,items,targets}=arrayData();
+  const labels=targets.map(t=>t.label);
+  sending=true; broadcastAllEl.disabled=true;
+  showMessage(`Enviando lista a ${Math.min(items.length,targets.length)} contenedor(es)…`,false);
+  try{
+    const result=await invoke<BroadcastResult>('broadcast_list',{
+      windowLabel:WINDOW_LABEL,template,items,labels,delaySecs:dripDelaySecs(),
+    });
+    showMessage(`Enviando lista gota a gota a ${result.total}, uno cada ${dripDelaySecs()} s…`,false);
+    (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden=false;
+    broadcastPaused=false; broadcastPauseEl.textContent='⏸ Pausar'; broadcastPauseEl.hidden=false;
+    pendingBroadcastText=`Lista (${result.total}): ${template} | ${items.slice(0,result.total).join(' , ')}`;
+    if(!IS_PANEL) await closeTools();
+  }catch(error){
+    showMessage(String(error),true); sending=false; broadcastAllEl.disabled=false;
+  }
+}
+document.getElementById('array-preview-btn')?.addEventListener('click',()=>{void refreshLayout(true,true).then(()=>renderArrayPreview());});
+document.getElementById('array-send')?.addEventListener('click',()=>void sendArrayBroadcast());
+for(const id of ['array-template','array-items']){
+  document.getElementById(id)?.addEventListener('input',()=>renderArrayPreview());
+}
+
 broadcastPauseEl.addEventListener('click', () => {
   broadcastPaused = !broadcastPaused;
   broadcastPauseEl.textContent = broadcastPaused ? '▶ Reanudar' : '⏸ Pausar';

@@ -1110,3 +1110,8 @@ body:not(.toolkit-collapsed) .message{flex:1 1 40px!important;min-width:0}
 @media (max-width:1200px){body:not(.toolkit-collapsed) #search-tab,body:not(.toolkit-collapsed) .drip-delay,body:not(.toolkit-collapsed) #open-groups{display:none}body:not(.toolkit-collapsed) .control-bar button{padding:7px 8px;font-size:13px}}
 @media (max-width:1020px){body:not(.toolkit-collapsed) .scroll-arrows,body:not(.toolkit-collapsed) #group-select{display:none}}
 @media (max-width:880px){body:not(.toolkit-collapsed) .global-zoom,body:not(.toolkit-collapsed) #back-all-tabs{display:none}}
+
+/* v0.9.9 lista por contenedor */
+#array-template,#array-items{width:100%;box-sizing:border-box;resize:vertical}
+#array-preview{white-space:pre-wrap;max-height:260px;overflow:auto;border:1px solid var(--border,#333);border-radius:8px;padding:8px;margin:8px 0}
+#array-preview:empty{display:none}

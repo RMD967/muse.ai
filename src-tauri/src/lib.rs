@@ -4054,6 +4054,47 @@ async fn broadcast_message(
     start_broadcast(&app, window_label, message, labels, delay_secs)
 }
 
+/// v0.9.9 Lista/array: plantilla {item}/{n}, un item por contenedor
+/// en orden visible (position, luego slot). Sobrantes no se envían;
+/// si hay menos items, solo los primeros contenedores reciben.
+#[tauri::command]
+async fn broadcast_list(
+    app: AppHandle,
+    window_label: String,
+    template: String,
+    items: Vec<String>,
+    labels: Option<Vec<String>>,
+    delay_secs: Option<f64>,
+) -> Result<BroadcastResult, String> {
+    let template = template.trim().to_string();
+    if !template.contains("{item}") && !template.contains("{n}") {
+        return Err("La plantilla necesita {item} o {n}.".into());
+    }
+    let items: Vec<String> = items.into_iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+    if items.is_empty() { return Err("Pega la lista, un item por línea.".into()); }
+    let tabs: Vec<TabInfo> = {
+        let state = app.state::<Mutex<AppState>>();
+        let locked = state.lock();
+        match &locked {
+            Ok(guard) => guard.windows.iter().find(|w| w.label == window_label)
+                .map(|w| w.tabs.clone())
+                .ok_or_else(|| "Esa ventana ya no existe.".to_string())?,
+            Err(_) => return Err("Estado bloqueado.".into()),
+        }
+    };
+    let mut selected: Vec<TabInfo> = match &labels {
+        Some(list) if !list.is_empty() => tabs.into_iter().filter(|t| list.contains(&t.label)).collect(),
+        _ => tabs,
+    };
+    selected.sort_by_key(|t| (if t.position == 0 { t.slot } else { t.position }, t.slot));
+    let assignments: Vec<(TabInfo, String)> = selected.into_iter().zip(items.iter()).enumerate()
+        .map(|(i, (tab, item))| {
+            let msg = template.replace("{item}", item).replace("{n}", &(i + 1).to_string());
+            (tab, msg)
+        }).collect();
+    start_broadcast_assignments(&app, window_label, assignments, delay_secs)
+}
+
 /// Núcleo compartido UI/API local (v0.6.14): mismo drip, cancelación
 /// y verificación, sin duplicar lógica de envío.
 fn start_broadcast(
@@ -4097,12 +4138,21 @@ fn start_broadcast_tabs(
     selected: Vec<TabInfo>,
     delay_secs: Option<f64>,
 ) -> Result<BroadcastResult, String> {
+    let assignments = selected.into_iter().map(|t| (t, message.clone())).collect();
+    start_broadcast_assignments(app, window_label, assignments, delay_secs)
+}
+
+fn start_broadcast_assignments(
+    app: &AppHandle,
+    window_label: String,
+    selected: Vec<(TabInfo, String)>,
+    delay_secs: Option<f64>,
+) -> Result<BroadcastResult, String> {
     let app = app.clone();
-    let message = message.trim().to_string();
-    if message.is_empty() {
+    if selected.iter().any(|(_, m)| m.trim().is_empty()) {
         return Err("Escribe el mensaje primero.".into());
     }
-    if message.chars().count() > 4000 {
+    if selected.iter().any(|(_, m)| m.chars().count() > 4000) {
         return Err("Mensaje demasiado largo (máx. 4000 caracteres).".into());
     }
     if BROADCAST_RUNNING.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -4128,14 +4178,19 @@ fn start_broadcast_tabs(
             .unwrap_or(0),
         BROADCAST_SEQ.fetch_add(1, Ordering::Relaxed)
     );
-    let js = broadcast_js(&message, &broadcast_id);
-    let check_js = broadcast_check_js(&broadcast_id);
+    // v0.9.9: JS por contenedor (mensaje distinto en lista/array).
+    let jobs: Vec<(TabInfo, String, String)> = selected.into_iter().enumerate().map(|(i, (tab, msg))| {
+        let id = format!("{broadcast_id}-{i}");
+        let js = broadcast_js(msg.trim(), &id);
+        let check = broadcast_check_js(&id);
+        (tab, js, check)
+    }).collect();
     let handle = app.clone();
     std::thread::spawn(move || {
         let mut sent = 0usize;
         let mut details: Vec<String> = Vec::new();
         let mut cancelled = false;
-        for (i, tab) in selected.iter().enumerate() {
+        for (i, (tab, js, check_js)) in jobs.iter().enumerate() {
             // Pausa (v0.6.8): espera sin enviar; cancelar sigue funcionando.
             let mut announced_pause = false;
             while BROADCAST_PAUSED.load(Ordering::Relaxed)
@@ -4158,7 +4213,7 @@ fn start_broadcast_tabs(
                 cancelled = true;
                 break;
             }
-            let detail = drip_one(&handle, tab, &js, &check_js);
+            let detail = drip_one(&handle, tab, js, check_js);
             if detail.contains(": ok:") {
                 sent += 1;
             }
@@ -7852,6 +7907,7 @@ pub fn run() {
             probe_passkeys,
             set_tabs_visible,
             broadcast_message,
+            broadcast_list,
             broadcast_cancel,
             broadcast_pause,
             broadcast_set_delay,

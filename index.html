@@ -260,6 +260,19 @@
         <label>Mensaje para seleccionadas / plantillas / programar
           <input id="tools-message" type="text" placeholder="Mensaje para las Muse…" autocomplete="off" />
         </label>
+        <h3>📋 Lista: un item por contenedor</h3>
+        <p class="tools-small">Pega una lista (un sitio/item por línea). Cada contenedor recibe UNO distinto, en orden. Usa {item} y {n} en la plantilla. Si marcas pestañas abajo, usa solo esas; si no, el grupo activo o todas.</p>
+        <label>Plantilla
+          <textarea id="array-template" rows="2" placeholder="Revisa esta página y dime si está bien: {item}">Revisa esta página y dime si está bien: {item}</textarea>
+        </label>
+        <label>Lista (uno por línea)
+          <textarea id="array-items" rows="6" placeholder="https://sitio1.com&#10;https://sitio2.com&#10;https://sitio3.com"></textarea>
+        </label>
+        <div class="tools-row">
+          <button id="array-preview-btn">Vista previa</button>
+          <button id="array-send" class="primary">Enviar lista escalonado</button>
+        </div>
+        <div id="array-preview" class="tools-small"></div>
         <div class="tools-actions">
           <button id="tools-reload-all">Recargar todas</button>
           <button id="tools-open-url-all">Abrir URL de arriba en todas</button>
@@ -341,7 +354,7 @@
           <div><b>⊞ Tarjetas</b><span>Cada bot con su avatar/logo, nombre, grupo y estado. Clic enfoca; ↩ Vista normal regresa.</span></div>
           <div><b>Cuadrícula</b><span>Columnas/Filas libres, Tamaño Libre o fijo, zoom general, ▲▼ y rueda por fila.</span></div>
           <div><b>Grupos</b><span>Toolbar por grupo, ventana separada por pantalla, colores y orden persistentes.</span></div>
-          <div><b>Mensaje a todas</b><span>Broadcast gota a gota con pausa/cancelar, plantillas y programados.</span></div>
+          <div><b>Mensaje a todas / Lista</b><span>Broadcast gota a gota, o lista con un item distinto por contenedor ({item}/{n}) y vista previa.</span></div>
           <div><b>Lista e historial</b><span>Buscar bots, restaurar cerradas, historial de broadcasts segmentado.</span></div>
           <div><b>🔴 Live</b><span>Una fuente (OBS/cámara/pantalla/archivo) a Kick, Twitch, TikTok, Facebook, YouTube, Instagram y Tonakayo.</span></div>
           <div><b>Sesiones</b><span>Cada contenedor con sus cookies; tabs internas, notas, suspender inactivas.</span></div>
