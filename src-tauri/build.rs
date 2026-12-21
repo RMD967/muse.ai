@@ -86,6 +86,38 @@ fn write_icons() {
         icns.extend_from_slice(&body);
         let _ = std::fs::write(icons_dir.join("icon.icns"), icns);
     }
+    // icon.ico (Windows NSIS/MSI): contenedor ICONDIR con PNG embebido
+    // por tamaño (16/24/32/48/64/128/256) desde el mismo icono aprobado.
+    // 256 se codifica como 0 en los bytes de ancho/alto (formato ICO).
+    let ico_sizes: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
+    let ico_pngs: Vec<(u32, &Vec<u8>)> = ico_sizes
+        .iter()
+        .filter_map(|size| pngs.get(size).map(|png| (*size, png)))
+        .collect();
+    if !ico_pngs.is_empty() {
+        let header_len = 6 + ico_pngs.len() * 16;
+        let mut ico: Vec<u8> = Vec::new();
+        ico.extend_from_slice(&0u16.to_le_bytes()); // reservado
+        ico.extend_from_slice(&1u16.to_le_bytes()); // tipo: icono
+        ico.extend_from_slice(&(ico_pngs.len() as u16).to_le_bytes());
+        let mut offset = header_len as u32;
+        for (size, png) in &ico_pngs {
+            let dim = if *size >= 256 { 0u8 } else { *size as u8 };
+            ico.push(dim); // ancho
+            ico.push(dim); // alto
+            ico.push(0); // paleta
+            ico.push(0); // reservado
+            ico.extend_from_slice(&1u16.to_le_bytes()); // planos
+            ico.extend_from_slice(&32u16.to_le_bytes()); // bits por píxel
+            ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
+            ico.extend_from_slice(&offset.to_le_bytes());
+            offset += png.len() as u32;
+        }
+        for (_, png) in &ico_pngs {
+            ico.extend_from_slice(png);
+        }
+        let _ = std::fs::write(icons_dir.join("icon.ico"), ico);
+    }
 }
 
 fn main() {
