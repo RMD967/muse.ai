@@ -1123,6 +1123,8 @@ body:not(.toolkit-collapsed) .message{flex:1 1 40px!important;min-width:0}
 .boot-splash[hidden]{display:none}
 .boot-splash.boot-fading{opacity:0;pointer-events:none}
 .boot-card{text-align:center;max-width:min(440px,90vw);padding:36px 40px;border:1px solid #3a3760;border-radius:20px;background:#1e1b3a;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.boot-logo-img{display:block;margin:0 auto 10px;width:132px;height:132px;border-radius:28px}
+.boot-version{margin:6px 0 0;font-size:14px;font-weight:700;color:#b9b4d9;letter-spacing:.4px}
 .boot-logo{font-family:"League Spartan",-apple-system,"Segoe UI",sans-serif;font-weight:900;font-size:42px;letter-spacing:.5px;color:#A259FF;line-height:1.05}
 .boot-title{margin:14px 0 0;font-size:18px;font-weight:700;color:#f2f0ff}
 .boot-bar{margin:22px auto 0;height:12px;border-radius:999px;background:#2a2650;overflow:hidden}

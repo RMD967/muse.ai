@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
+import { getVersion } from '@tauri-apps/api/app';
+import { SPLASH_LOGO } from './splash-logo';
 
 const OWN_LABEL = getCurrentWindow().label;
 /** Paneles en ventana aparte (v0.6.15): ?panel=tools|groups|list&
@@ -75,6 +77,12 @@ function startBootPoll(graceMs = 4000): void {
   void pollBoot();
 }
 if (!IS_PANEL && !WINDOW_LABEL.startsWith('solo-')) {
+  const bootImg = document.getElementById('boot-logo-img') as HTMLImageElement | null;
+  if (bootImg) bootImg.src = SPLASH_LOGO;
+  void getVersion().then((v) => {
+    const el = document.getElementById('boot-version');
+    if (el && v) el.textContent = `v${v}`;
+  }).catch(() => undefined);
   void listen<BootProgress>('boot-progress', (event) => {
     if (event.payload.window_label !== WINDOW_LABEL) return;
     renderBoot(event.payload);
