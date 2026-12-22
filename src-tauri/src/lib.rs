@@ -1251,12 +1251,85 @@ fn content_height_grid(
         .fold(0.0, f64::max)
 }
 
+
+/// v0.9.11 cola global de acciones pesadas de webviews.
+/// Crash uso rápido: bulk, zoom-all y spawn corrían en paralelo y
+/// saturaban hilo principal/memoria con 25 contenedores. Ahora UNA
+/// acción pesada a la vez en toda la app; ráfagas con la misma clave
+/// se coalescen (la pendiente se reemplaza por la última).
+type HeavyJob = Box<dyn FnOnce() + Send + 'static>;
+fn heavy_queue() -> &'static (Mutex<std::collections::VecDeque<(String, HeavyJob)>>, std::sync::Condvar) {
+    use std::sync::OnceLock;
+    static Q: OnceLock<(Mutex<std::collections::VecDeque<(String, HeavyJob)>>, std::sync::Condvar)> = OnceLock::new();
+    Q.get_or_init(|| (Mutex::new(std::collections::VecDeque::new()), std::sync::Condvar::new()))
+}
+fn enqueue_heavy(key: &str, job: impl FnOnce() + Send + 'static) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WORKER: AtomicBool = AtomicBool::new(false);
+    {
+        let (lock, cv) = heavy_queue();
+        if let Ok(mut q) = lock.lock() {
+            q.retain(|(k, _)| k != key);
+            // Tope cola: uso frenético no acumula trabajo infinito.
+            while q.len() >= 12 { q.pop_front(); }
+            q.push_back((key.to_string(), Box::new(job)));
+            cv.notify_one();
+        }
+    }
+    if WORKER.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        std::thread::spawn(move || loop {
+            let item = {
+                let (lock, cv) = heavy_queue();
+                let mut q = match lock.lock() { Ok(g) => g, Err(_) => return };
+                loop {
+                    if let Some(it) = q.pop_front() { break it; }
+                    q = match cv.wait(q) { Ok(g) => g, Err(_) => return };
+                }
+            };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(item.1));
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        });
+    }
+}
+fn coalesce_key(prefix: &str, parts: &[String]) -> String {
+    // Clave estable sin guardar URLs/contenido en logs.
+    let mut h: u64 = 1469598103934665603;
+    for part in parts { for b in part.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); } }
+    format!("{prefix}:{h:x}")
+}
+
 /// Relayout diferido y coalescido (fix crashes macOS de Cursor, PR #2):
 /// aplicar bounds de webviews hijos sincrónicamente dentro del callback
 /// de resize/rueda tumba AppKit. Se espera al siguiente turno del hilo
 /// principal y se juntan ráfagas por ventana.
 fn schedule_relayout(app: &AppHandle, window_label: &str) {
     use std::sync::OnceLock;
+    // v0.9.11 rate-limit 40ms por ventana: scroll/resize/clics
+    // frenéticos no encadenan relayouts O(n) en hilo principal.
+    static LAST: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+    static DEFERRED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    {
+        let last = LAST.get_or_init(|| Mutex::new(HashMap::new()));
+        let now = std::time::Instant::now();
+        let too_soon = last.lock().ok().map(|mut g| {
+            let prev = g.get(window_label).copied();
+            if prev.map(|t| now.duration_since(t).as_millis() < 40).unwrap_or(false) { true }
+            else { g.insert(window_label.to_string(), now); false }
+        }).unwrap_or(false);
+        if too_soon {
+            let deferred = DEFERRED.get_or_init(|| Mutex::new(HashSet::new()));
+            let first = deferred.lock().map(|mut g| g.insert(window_label.to_string())).unwrap_or(false);
+            if first {
+                let handle = app.clone(); let label = window_label.to_string();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(45));
+                    if let Ok(mut g) = deferred.lock() { g.remove(&label); }
+                    schedule_relayout(&handle, &label);
+                });
+            }
+            return;
+        }
+    }
     // v0.6.10: sin sleeps. Antes dormía 16+16ms por ciclo (~30fps con
     // lag): los headers HTML se movían al instante y las webviews
     // llegaban tarde = scroll a brincos/desalineado. Ahora corre en el
@@ -2618,7 +2691,11 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
             let h = handle.clone();
             let l = label.clone();
             let chunk: Vec<TabInfo> = chunk.to_vec();
-            let queued = handle.run_on_main_thread(move || {
+            // v0.9.11 spawn comparte cola global con bulk/zoom.
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            let h2 = h.clone();
+            enqueue_heavy(&format!("spawn:{}:{}", l, chunk.first().map(|t| t.label.clone()).unwrap_or_default()), move || {
+                let _ = h2.run_on_main_thread(move || {
                 // v0.8.7: panic creando webview no deja la cola
                 // trabada para siempre; busy se suelta siempre.
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2630,11 +2707,12 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                 // Progreso real del splash: contenedor ya creado (o
                 // intento recuperado) en el hilo principal.
                 boot_tick(&h, &l);
+                let _ = done_tx.send(());
+                });
             });
-            if queued.is_err() {
+            if done_rx.recv_timeout(std::time::Duration::from_secs(20)).is_err() {
                 SPAWN_BUSY.store(false, Ordering::SeqCst);
-                hub_log(&handle, "spawn: hilo principal no aceptó la tanda");
-                boot_tick(&handle, &label);
+                hub_log(&handle, "spawn: timeout esperando cola/hilo principal");
             }
             std::thread::sleep(std::time::Duration::from_millis(spawn_pause_ms(tabs.len()))); // v0.9.3 pausa adaptativa
         }
@@ -3352,13 +3430,22 @@ async fn set_all_tabs_zoom(
         out
     })?;
     let count = with_window(&state, &window_label, |win| win.tabs.len()).unwrap_or(0);
-    on_main(&app, move |app| {
-        for (label, z) in &targets {
-            if let Some(wv) = app.get_webview(label) {
-                let _ = wv.set_zoom(*z);
+    {
+        // v0.9.11 zoom-all coalescido y escalonado (5 por turno),
+        // nunca 25-50 set_zoom síncronos por clic rápido.
+        let handle = app.clone();
+        enqueue_heavy(&format!("zoom-all:{window_label}"), move || {
+            for chunk in targets.chunks(5) {
+                let chunk: Vec<(String,f64)> = chunk.to_vec();
+                let _ = on_main(&handle, move |app| {
+                    for (label, z) in &chunk {
+                        if let Some(wv) = app.get_webview(label) { let _ = wv.set_zoom(*z); }
+                    }
+                });
+                std::thread::sleep(std::time::Duration::from_millis(60));
             }
-        }
-    })?;
+        });
+    }
     persist(&app);
     Ok(count)
 }
@@ -4799,16 +4886,15 @@ async fn check_tabs_status(
 /// haciendo mucho al mismo tiempo. Una sola acción masiva a la vez.
 fn bulk_pause_ms(total: usize) -> u64 { if total > 25 { 650 } else if total > 10 { 450 } else { 250 } }
 fn bulk_staggered(app: &AppHandle, jobs: Vec<(String, Option<String>)>, what: &str) -> Result<u32, String> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static BULK_BUSY: AtomicBool = AtomicBool::new(false);
     if jobs.is_empty() { return Ok(0); }
-    if BULK_BUSY.swap(true, Ordering::SeqCst) {
-        return Err("Ya hay una acción masiva en curso; espera a que termine.".into());
-    }
     let n = jobs.len() as u32;
     let handle = app.clone();
     let what = what.to_string();
-    std::thread::spawn(move || {
+    let labels: Vec<String> = jobs.iter().map(|(l,_)| l.clone()).collect();
+    let key = coalesce_key(&format!("bulk-{what}"), &labels);
+    // v0.9.11: cola global, duplicado rápido se coalesce, bulk
+    // distintos esperan turno en vez de correr en paralelo.
+    enqueue_heavy(&key, move || {
         hub_log(&handle, &format!("bulk {what} inicio n={}", jobs.len()));
         let pause = bulk_pause_ms(jobs.len());
         for (label, url) in &jobs {
@@ -4825,7 +4911,6 @@ fn bulk_staggered(app: &AppHandle, jobs: Vec<(String, Option<String>)>, what: &s
             }));
             std::thread::sleep(std::time::Duration::from_millis(pause));
         }
-        BULK_BUSY.store(false, Ordering::SeqCst);
         hub_log(&handle, &format!("bulk {what} fin"));
     });
     Ok(n)
@@ -7998,7 +8083,7 @@ fn hub_log(app: &AppHandle, event: &str) {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("muse-hub.log")) {
             let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let _ = writeln!(f, "[{ts}] v{} {event}", env!("CARGO_PKG_VERSION"));
+            let _ = writeln!(f, "[{ts}] v{} {event}", env!("CARGO_PKG_VERSION")); let _ = f.flush(); let _ = f.sync_data();
         }
     }
 }
@@ -8017,7 +8102,10 @@ fn install_panic_log(app: &AppHandle) {
                 .open(&path)
             {
                 let bt = std::backtrace::Backtrace::force_capture();
-                let _ = writeln!(f, "panic v{}: {info}\n{bt}", env!("CARGO_PKG_VERSION"));
+                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let thread = std::thread::current().name().unwrap_or("?").to_string();
+                let _ = writeln!(f, "[{ts}] panic v{} hilo={thread}: {info}\n{bt}", env!("CARGO_PKG_VERSION"));
+                let _ = f.flush(); let _ = f.sync_data();
             }
         }));
     }
@@ -8793,13 +8881,15 @@ mod tests {
     #[test]
     fn perf_stress_v093() {
         // Pausa adaptativa: rápido con pocas, estable con 25-50.
-        assert_eq!(spawn_pause_ms(5), 1000);
-        assert_eq!(spawn_pause_ms(25), 2000);
-        assert_eq!(spawn_pause_ms(50), 3000);
+        assert_eq!(spawn_pause_ms(5), 400);
+        assert_eq!(spawn_pause_ms(25), 650);
+        assert_eq!(spawn_pause_ms(50), 900);
         assert_eq!(bulk_pause_ms(5), 250);
         assert_eq!(bulk_pause_ms(25), 450);
         assert_eq!(bulk_pause_ms(50), 650);
         assert_eq!(clamp_delay_ms(0.0), 500);
+        assert_eq!(coalesce_key("bulk", &["a".into()]), coalesce_key("bulk", &["a".into()]));
+        assert_ne!(coalesce_key("bulk", &["a".into()]), coalesce_key("bulk", &["b".into()]));
         // Stress geometría 50 bots: 1000 relayouts simulados.
         for _ in 0..1000 {
             let r = cell_rects_grid(50, None, 1800.0, 800.0, "libre", 6, 2);

@@ -1466,8 +1466,18 @@ function syncGlobalZoom(tabs: TabInfo[]): void {
     if (el) el.disabled = zooms.length === 0;
   });
 }
+let zoomTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingZoomDelta = 0;
 function applyGlobalZoom(delta: number, zoom: number | null, label: string): void {
-  void invoke<number>('set_all_tabs_zoom', { windowLabel: WINDOW_LABEL, delta, zoom })
+  // v0.9.11 debounce/coalesce clics rápidos de zoom.
+  if (zoom === null) {
+    pendingZoomDelta += delta;
+    clearTimeout(zoomTimer);
+    zoomTimer = setTimeout(() => { const d = pendingZoomDelta; pendingZoomDelta = 0; applyGlobalZoom(d, 0.0001, label); }, 250);
+    return;
+  }
+  const finalZoom = zoom === 0.0001 ? null : zoom;
+  void invoke<number>('set_all_tabs_zoom', { windowLabel: WINDOW_LABEL, delta, zoom: finalZoom })
     .then((n) => showMessage(`Zoom ${label}: ${n} contenedor(es) de esta ventana.`, false))
     .catch((error: unknown) => showMessage(String(error), true))
     .finally(() => void refreshLayout(true));
@@ -3623,6 +3633,7 @@ document.getElementById('tools-status')?.addEventListener('click', () => void re
 // el panel de estado es manual desde Herramientas.
 
 const armedTools = new Map<string, number>();
+const toolsInFlight = new Set<string>();
 async function toolsAction(command: string, args: Record<string, unknown>, confirmText: string | null, done: (n: number) => string, btn?: HTMLButtonElement): Promise<void> {
   // v0.8.9: window.confirm NO abre en WKWebView/Tauri (botones
   // muertos). Confirmación en 2 clics con feedback visible.
@@ -3633,6 +3644,8 @@ async function toolsAction(command: string, args: Record<string, unknown>, confi
     return;
   }
   armedTools.delete(command);
+  if (toolsInFlight.has(command)) return;
+  toolsInFlight.add(command);
   showMessage('Trabajando…', false);
   try {
     const n = await invoke<number>(command, { windowLabel: WINDOW_LABEL, ...args });
@@ -3640,6 +3653,7 @@ async function toolsAction(command: string, args: Record<string, unknown>, confi
   } catch (error) {
     showMessage(String(error), true);
   }
+  toolsInFlight.delete(command);
   await refreshLayout(true);
   renderToolsTabs();
 }
