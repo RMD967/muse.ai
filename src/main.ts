@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { SPLASH_LOGO } from './splash-logo';
+import { SPLASH_VIDEO } from './splash-video';
 
 const OWN_LABEL = getCurrentWindow().label;
 /** Paneles en ventana aparte (v0.6.15): ?panel=tools|groups|list&
@@ -202,6 +203,8 @@ function startBootPoll(graceMs = 4000): void {
   void pollBoot();
 }
 if (!IS_PANEL && !WINDOW_LABEL.startsWith('solo-')) {
+  const bootVideo = document.getElementById('boot-video') as HTMLVideoElement | null;
+  if (bootVideo && !bootVideo.src) { bootVideo.src = SPLASH_VIDEO; void bootVideo.play().catch(() => undefined); }
   const bootImg = document.getElementById('boot-logo-img') as HTMLImageElement | null;
   if (bootImg) bootImg.src = SPLASH_LOGO;
   void getVersion().then((v) => {
@@ -344,9 +347,24 @@ try {
     if (entry && typeof entry.percent === 'number') usageByLabel.set(label, entry);
   }
 } catch { /* sin guardado: chips en —% hasta la primera ronda */ }
+function expectedPacePercent(entry: UsageEntry): number {
+  // Ritmo esperado del ciclo semanal: fracción transcurrida hasta el reset.
+  const now = Date.now() / 1000;
+  if (entry.resetsAt > now) {
+    const start = entry.resetsAt - 7 * 24 * 3600;
+    return Math.min(100, Math.max(0, ((now - start) / (7 * 24 * 3600)) * 100));
+  }
+  const day = (new Date().getDay() + 6) % 7; // lunes=0
+  return ((day + 1) / 7) * 100;
+}
+function paceState(entry: UsageEntry): 'ok' | 'over' {
+  return entry.percent <= expectedPacePercent(entry) + 5 ? 'ok' : 'over';
+}
 function usageChipText(label: string): string {
   const entry = usageByLabel.get(label);
-  return entry ? `${Math.round(entry.percent)}%` : '—%';
+  if (!entry) return '—%';
+  const exp = Math.round(expectedPacePercent(entry));
+  return `${Math.round(entry.percent)}% · ritmo ${exp}% ${paceState(entry) === 'ok' ? '✓ va bien' : '⚠ va arriba'}`;
 }
 function usageChipTitle(label: string): string {
   const entry = usageByLabel.get(label);
@@ -355,7 +373,8 @@ function usageChipTitle(label: string): string {
     ? ` · reinicia ${new Date(entry.resetsAt * 1000).toLocaleString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`
     : '';
   const at = new Date(entry.at).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' });
-  return t(`Uso semanal muse.ai: ${Math.round(entry.percent)}%${reset} · leído ${at}. Clic para actualizar todos.`,`Weekly muse.ai usage: ${Math.round(entry.percent)}%${reset} · read ${at}. Click to refresh all.`);
+  const exp = Math.round(expectedPacePercent(entry)); const pace = paceState(entry) === 'ok' ? t('va bien','on pace') : t('va arriba del ritmo','above pace');
+  return t(`Uso semanal: ${Math.round(entry.percent)}% real vs ${exp}% esperado a hoy del ciclo semanal — ${pace}${reset} · leído ${at}. Clic para actualizar todos.`,`Weekly usage: ${Math.round(entry.percent)}% actual vs ${exp}% expected by today in the weekly cycle — ${pace}${reset} · read ${at}. Click to refresh all.`);
 }
 function paintUsageChips(): void {
   document.querySelectorAll<HTMLElement>('[data-usage-label]').forEach((chip) => {
@@ -366,6 +385,9 @@ function paintUsageChips(): void {
     chip.classList.toggle('warn', !!entry && entry.percent >= 75 && entry.percent < 90);
     chip.classList.toggle('hot', !!entry && entry.percent >= 90);
     chip.classList.toggle('unknown', !entry);
+    chip.classList.toggle('pace-ok', !!entry && paceState(entry) === 'ok');
+    chip.classList.toggle('pace-over', !!entry && paceState(entry) === 'over');
+    chip.setAttribute('aria-label', chip.title);
   });
 }
 let usageInFlight = false;
@@ -773,7 +795,7 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
     ? Math.min(columns, n)
     : custom
       ? wantedCols
-      : Math.min(wantedCols, Math.max(1, Math.floor(width / MIN_CELL_WIDTH)));
+      : Math.min(wantedCols, Math.max(1, Math.floor(width / MIN_CELL_WIDTH)), width <= 1180 ? (width < height ? 1 : 2) : 20); // v0.12 iPad portrait 1 / landscape 2
   const rows = Math.ceil(n / cols);
   const cellW = width / cols;
   // v0.7.0 sin espacio muerto ni sobreposición: el alto nunca deja
@@ -1016,7 +1038,13 @@ document.addEventListener('click', (event) => {
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && tabsMenuEl) void closeTabsMenu();
 });
-window.addEventListener('resize', () => { if (tabsMenuEl) void closeTabsMenu(); });
+let resizeRaf = 0;
+window.addEventListener('resize', () => {
+  if (tabsMenuEl) void closeTabsMenu();
+  // v0.12.0 estabilidad resize: un relayout por frame, sin tormenta de reflows.
+  if (resizeRaf) return;
+  resizeRaf = window.requestAnimationFrame(() => { resizeRaf = 0; positionHeaders(); });
+});
 
 /** Dibuja los encabezados alineados con las celdas que Rust posiciona. */
 function renderHeaders(): void {
@@ -1169,6 +1197,8 @@ function renderHeaders(): void {
     usageChip.classList.toggle('warn', !!usageEntry && usageEntry.percent >= 75 && usageEntry.percent < 90);
     usageChip.classList.toggle('hot', !!usageEntry && usageEntry.percent >= 90);
     usageChip.classList.toggle('unknown', !usageEntry);
+    usageChip.classList.toggle('pace-ok', !!usageEntry && paceState(usageEntry) === 'ok');
+    usageChip.classList.toggle('pace-over', !!usageEntry && paceState(usageEntry) === 'over');
     usageChip.setAttribute('aria-label', usageChip.title);
     usageChip.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -2141,6 +2171,13 @@ const searchTabEl = document.getElementById('search-tab') as HTMLInputElement;
 const toolsDialog = document.getElementById('tools-dialog') as HTMLElement;
 const listPanelEl = document.getElementById('list-panel') as HTMLElement;
 let sending = false;
+function setBulkIndicator(text: string): void {
+  const el = document.getElementById('broadcast-progress-indicator');
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
+  el.title = text ? `Envío en lote: ${text}` : '';
+}
 let pendingBroadcastText = '';
 let broadcastPaused = false;
 const broadcastPauseEl = document.getElementById('broadcast-pause') as HTMLButtonElement;
@@ -2220,6 +2257,7 @@ async function sendBroadcast(labels: string[] | null, textOverride?: string): Pr
     // Gota a gota: esto solo confirma inicio; progreso y resultado
     // final llegan por evento broadcast-progress.
     showMessage(`Enviando gota a gota a ${result.total} pestaña(s), una cada ${dripDelaySecs()} s…`, false);
+    setBulkIndicator(`0 de ${result.total}`);
     (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden = false;
     broadcastPaused = false;
     broadcastPauseEl.textContent = '⏸ Pausar';
@@ -2276,6 +2314,7 @@ async function sendArrayBroadcast(): Promise<void> {
       windowLabel:WINDOW_LABEL,template,items,labels,delaySecs:dripDelaySecs(),
     });
     showMessage(`Enviando lista gota a gota a ${result.total}, uno cada ${dripDelaySecs()} s…`,false);
+    setBulkIndicator(`0 de ${result.total}`);
     (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden=false;
     broadcastPaused=false; broadcastPauseEl.textContent='⏸ Pausar'; broadcastPauseEl.hidden=false;
     pendingBroadcastText=`Lista (${result.total}): ${template} | ${items.slice(0,result.total).join(' , ')}`;
@@ -2305,9 +2344,11 @@ void listen<{ done: number; total: number; sent: number; detail: string; details
   (event) => {
     const p = event.payload;
     if (!p.finished) {
-      showMessage(p.detail === 'pausado' ? `Pausado ${p.done}/${p.total} · ${p.sent} ok` : `Enviando ${p.done}/${p.total} · ${p.sent} ok · ${p.detail}`, false);
+      setBulkIndicator(`${p.done} de ${p.total}${p.detail && p.detail !== 'pausado' ? ` · ${p.detail}` : ''}`);
+      showMessage(p.detail === 'pausado' ? `Pausado ${p.done} de ${p.total} · ${p.sent} ok` : `Enviando ${p.done} de ${p.total} · ${p.sent} ok · ${p.detail}`, false);
       return;
     }
+    setBulkIndicator(`${p.done} de ${p.total} · listo`);
     sending = false;
     broadcastAllEl.disabled = false;
     (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden = true;
@@ -4085,6 +4126,7 @@ window.addEventListener('keydown', (event) => {
     (key === 'b' ? broadcastTextEl : searchTabEl).focus();
   }
   if (key === 'l') { event.preventDefault(); void toggleList(); }
+  if (key === 'f') { event.preventDefault(); if (!IS_PANEL && toolkitCollapsed) void setToolkitCollapsed(false); searchTabEl.focus(); searchTabEl.select(); }
   // v0.10.0 atajos: Cmd/Ctrl+1..9 enfoca contenedor N visible.
   if (/^[1-9]$/.test(key)) {
     const tab = visibleTabs()[Number(key) - 1];

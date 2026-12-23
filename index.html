@@ -97,6 +97,7 @@
         <button data-tool="broadcast-send" id="broadcast-all" class="primary" title="Enviar a todas las pestañas muse.ai de esta ventana">Enviar a todas</button>
         <button id="broadcast-pause" hidden title="Pausar/reanudar envío gota a gota">⏸ Pausar</button>
         <button id="broadcast-cancel" class="danger" hidden title="Cancelar envío gota a gota">Cancelar envío</button>
+        <span id="broadcast-progress-indicator" class="broadcast-progress-indicator" role="status" aria-live="polite" hidden></span>
         <label class="drip-delay" data-tool="broadcast-delay" title="Tiempo entre pestañas del envío gota a gota">Cada <input id="broadcast-delay" type="number" min="0" max="60" step="0.5" value="5" aria-label="Segundos entre pestañas" /> s</label>
         <button data-tool="all-tabs" id="back-all-tabs" title="Regresar a todas las tabs: quita enfoque, búsqueda y filtro de grupo">↩ Todas las tabs</button>
         <button id="restore-grid" class="restore-grid" hidden title="Salir del modo enfocado (Esc)">⊞ Restaurar cuadrícula</button>
@@ -402,23 +403,11 @@
          al terminar; mover/redimensionar durante el splash pausa la
          apertura en vez de crashear. -->
     <div id="boot-splash" class="boot-splash" hidden role="status" aria-live="polite" aria-label="Abriendo contenedores">
-      <div class="boot-runner-scene" aria-hidden="true">
-        <div class="boot-speed-lines"><i></i><i></i><i></i><i></i><i></i></div>
-        <svg class="boot-runner" viewBox="0 0 240 180" role="img" aria-label="">
-          <circle class="runner-head" cx="142" cy="38" r="22"/>
-          <path class="runner-body" d="M128 58 L104 98 L132 112 L154 82 L184 96"/>
-          <path class="runner-arm runner-arm-a" d="M126 72 L88 92 L70 70"/>
-          <path class="runner-arm runner-arm-b" d="M132 76 L166 62 L194 78"/>
-          <path class="runner-leg runner-leg-a" d="M118 106 L82 132 L48 126"/>
-          <path class="runner-leg runner-leg-b" d="M126 110 L154 140 L190 136"/>
-          <path class="runner-scarf" d="M122 52 C92 42 70 52 42 38 C66 66 94 68 120 66"/>
-        </svg>
-        <div class="boot-ground"></div>
-      </div>
+      <video id="boot-video" class="boot-video" autoplay muted loop playsinline aria-hidden="true"></video>
       <div class="boot-card">
         <img id="boot-logo-img" class="boot-logo-img" alt="Muse Hub" width="132" height="132" />
         <div class="boot-logo">Muse Hub</div>
-        <p id="boot-version" class="boot-version">v0.11.0</p>
+        <p id="boot-version" class="boot-version">v0.12.0</p>
         <p class="boot-title">Abriendo contenedores…</p>
         <div class="boot-bar" aria-hidden="true"><div id="boot-bar-fill" class="boot-bar-fill"></div></div>
         <p id="boot-progress-text" class="boot-progress-text">Preparando…</p>

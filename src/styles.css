@@ -1210,3 +1210,25 @@ body::before{content:'';position:fixed;inset:0;background:var(--tonakayo-og-bg) 
 .boot-splash::before{content:'';position:absolute;inset:0;z-index:0;background:var(--tonakayo-og-bg) center/cover no-repeat;opacity:.22;pointer-events:none}
 .boot-splash>.boot-card{position:relative;z-index:2}
 .boot-splash>.boot-runner-scene{position:absolute;inset:0;z-index:3;overflow:hidden;pointer-events:none}
+
+/* v0.12.0 cola: splash video, ritmo footer, bulk X de N, iPad */
+.boot-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;pointer-events:none}
+.boot-splash>.boot-card{z-index:2}
+.usage-chip.pace-ok{color:#8affc1!important;border-color:#1f7a4d!important;background:#0f2a1c!important}
+.usage-chip.pace-over{color:#ffd28a!important;border-color:#8a6a2a!important;background:#2a2113!important}
+.broadcast-progress-indicator{font-weight:900;color:#fff;background:#A259FF;border-radius:999px;padding:5px 12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (max-width:1180px){
+  /* iPad: toolbar max 2 filas, secundarios ocultos (viven en Más/Herramientas), touch grande, sin scroll horizontal */
+  html,body{overflow-x:hidden}
+  body:not(.toolkit-collapsed) .control-bar{height:auto!important;max-height:118px;overflow:hidden}
+  body:not(.toolkit-collapsed) .tool-row{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+  body:not(.toolkit-collapsed) .tool-row::-webkit-scrollbar{display:none}
+  .control-bar button,.control-bar input,.control-bar select{min-height:44px;font-size:15px}
+  .tab-row button{min-width:44px;min-height:40px}
+  .subtitle,.cat-label,.preset-word,.zoom-word,.quick-actions{display:none!important}
+  .brand h1{font-size:17px;white-space:nowrap}
+}
+@media (max-width:1180px) and (orientation:portrait){
+  .tab-title{max-width:38vw}
+}
+@media (prefers-reduced-motion:reduce){.boot-video{display:none}}

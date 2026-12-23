@@ -1167,7 +1167,7 @@ fn cell_rects_grid(
     } else if custom.is_some() {
         wanted_cols
     } else {
-        wanted_cols.min(((width / MIN_CELL_WIDTH).floor() as usize).max(1))
+        wanted_cols.min(((width / MIN_CELL_WIDTH).floor() as usize).max(1)).min(if width <= 1180.0 { if width < area_height { 1 } else { 2 } } else { 20 }) // v0.12 iPad
     };
     let rows = n.div_ceil(cols);
     let cell_w = width / cols as f64;
