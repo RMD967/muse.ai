@@ -17,6 +17,131 @@ const WINDOW_LABEL = IS_PANEL
   : OWN_LABEL;
 if (IS_PANEL) document.body.classList.add('panel-window', `panel-${PANEL_KIND}`);
 
+/** Idioma EN/ES + tooltips notorios + colores Tonakayo. */
+type HubLang = 'es' | 'en';
+let hubLang: HubLang = (() => { try { return localStorage.getItem('musehub-lang') === 'en' ? 'en' : 'es'; } catch { return 'es'; } })();
+const t = (es: string, en: string): string => hubLang === 'en' ? en : es;
+const I18N: [string, string, string, ('text'|'title'|'placeholder'|'aria')?][] = [
+  ['.subtitle','Cada pestaña, sus propias cookies.','Every tab, its own cookies.'],
+  ['#toggle-toolkit','▲ Colapsar','▲ Collapse'],
+  ['.tool-row-1 .cat-label','Ventana','Window'],['.tool-row-2 .cat-label:first-child','Mensaje','Message'],
+  ['#open-n','＋ Abrir 1','＋ Open 1'],['.preset-word','Tamaño','Size'],
+  ['#preset option[value="libre"]','Libre','Free'],['#preset option[value="1:1"]','Cuadrado','Square'],['#preset option[value="custom"]','Custom…','Custom…'],
+  ['.columns-label .preset-word','Columnas','Columns'],['[data-tool="rows"] .preset-word','Filas','Rows'],
+  ['#custom-apply','Aplicar','Apply'],['#zoom-all-out','− Zoom','− Zoom'],['#zoom-all-in','＋ Zoom','＋ Zoom'],
+  ['#scroll-up','▲ Subir','▲ Up'],['#scroll-down','▼ Bajar','▼ Down'],['#open-group','Nuevo grupo','New group'],
+  ['#return-solo','↩ Regresar a origen','↩ Return to source'],['#quick-restart','↻ Reiniciar','↻ Restart all'],
+  ['#quick-reload','Recargar','Reload'],['#quick-cards','⊞ Tarjetas','⊞ Cards'],['#quick-list','Lista','List'],
+  ['#quick-tools','Herramientas','Tools'],['#quick-live','🔴 Live','🔴 Live'],['#quick-groups','👥 Grupos','👥 Groups'],
+  ['#quick-all-tabs','↩ Todas','↩ All'],['.status-word','Pestañas: ','Tabs: '],['#close-all','Cerrar','Close'],
+  ['#broadcast-text','Mensaje para todas las Muse…','Message for all Muses…','placeholder'],
+  ['#broadcast-all','Enviar','Send'],['#broadcast-pause','⏸ Pausar','⏸ Pause'],
+  ['#broadcast-cancel','Cancelar envío','Cancel send'],['#back-all-tabs','↩ Todas','↩ All'],
+  ['#restore-grid','⊞ Restaurar cuadrícula','⊞ Restore grid'],
+  ['#search-tab','Buscar bot, cuenta…','Search bot, account…','placeholder'],
+  ['#open-groups','Grupos','Groups'],['#toggle-cards','⊞ Tarjetas','⊞ Cards'],['#back-normal','↩ Normal','↩ Normal'],
+  ['#toggle-list','Lista','List'],['#open-tools','Herramientas','Tools'],['#refresh-usage','% Uso','% Usage'],
+  ['#open-more','⋯ Más','⋯ More'],['#cards-title','Tarjetas','Cards'],['#cards-usage','% Uso','% Usage'],['#cards-groups','👥 Grupos','👥 Groups'],
+  ['[data-dock="usage"]','% Uso','% Usage'],['[data-dock="cards"]','⊞ Tarjetas','⊞ Cards'],['[data-dock="list"]','Lista','List'],
+  ['[data-dock="groups"]','👥 Grupos','👥 Groups'],['[data-dock="tools"]','Herramientas','Tools'],
+  ['[data-dock="all"]','↩ Todas','↩ All'],['[data-dock="up"]','▲ Subir','▲ Up'],['[data-dock="down"]','▼ Bajar','▼ Down'],
+  ['#list-search','Nombre, cuenta, grupo, URL…','Name, account, group, URL…','placeholder'],
+  ['#list-refresh-identities','Actualizar nombres/pfp','Refresh names/avatars'],['#list-top','↑ Inicio','↑ Top'],
+  ['#list-bottom','↓ Final','↓ Bottom'],['#list-close','Cerrar lista','Close list'],
+  ['#list-empty','Sin bots que coincidan con la búsqueda/filtro.','No bots match the search/filter.'],
+  ['.boot-title','Abriendo contenedores…','Opening containers…'],
+  ['.boot-hint','Puedes mover la ventana: la apertura se pausa sola mientras la mueves.','You can move the window: opening pauses while you move it.'],
+  ['#boot-enter','Entrar ahora','Enter now'],
+  ['#groups-dialog h2','Grupos de bots','Bot groups'],['#new-group-create','Crear grupo','Create group'],['#groups-close','Cerrar','Close'],
+  ['#tools-dialog h2','Herramientas','Tools'],['#tools-close','Cerrar','Close'],
+  ['#toggle-cards','Ver Tarjetas en esta misma ventana, opciones arriba','View Cards in this same window, options on top','title'],
+  ['#toggle-list','Ver Lista en esta misma ventana, opciones arriba (Cmd/Ctrl+L)','View List in this same window, options on top (Cmd/Ctrl+L)','title'],
+  ['#open-groups','Grupos y colores rápidos Tonakayo','Groups and Tonakayo quick colors','title'],
+  ['#refresh-usage','Actualizar % de uso semanal de todos los bots','Refresh weekly usage % for every bot','title'],
+  ['#language-toggle','Cambiar a English','Switch to Spanish','title'],
+  ['#dock-language','Cambiar a English','Switch to Spanish','title'],
+];
+function applyLanguage(rerender = false): void {
+  document.documentElement.lang = hubLang;
+  for (const [sel, es, en, attr] of I18N) {
+    document.querySelectorAll<HTMLElement>(sel).forEach((el) => {
+      const value = hubLang === 'en' ? en : es;
+      if (attr === 'title') { el.dataset.tip = value; el.removeAttribute('title'); el.setAttribute('aria-label', value); }
+      else if (attr === 'placeholder') (el as HTMLInputElement).placeholder = value;
+      else if (attr === 'aria') el.setAttribute('aria-label', value);
+      else el.textContent = value;
+    });
+  }
+  document.querySelectorAll<HTMLElement>('[data-view-switch]').forEach((el) => {
+    const kind = el.dataset.viewSwitch;
+    el.textContent = kind === 'cards' ? t('⊞ Tarjetas','⊞ Cards') : kind === 'list' ? t('Lista','List') : t('↩ Normal','↩ Normal');
+    el.dataset.tip = kind === 'cards' ? t('Tarjetas en esta misma ventana','Cards in this same window')
+      : kind === 'list' ? t('Lista en esta misma ventana','List in this same window')
+      : t('Volver a contenedores normales','Back to normal containers');
+  });
+  for (const id of ['language-toggle','dock-language']) {
+    const b = document.getElementById(id); if (b) b.textContent = hubLang === 'en' ? 'ES' : 'EN';
+  }
+  try { localStorage.setItem('musehub-lang', hubLang); } catch { /* ok */ }
+  if (rerender) {
+    renderCards();
+    if (listMode) renderListPanel();
+    renderGroupsPanel();
+    positionHeaders();
+  }
+}
+function toggleLanguage(): void { hubLang = hubLang === 'en' ? 'es' : 'en'; applyLanguage(true); }
+
+/** Tooltip propio: rápido, grande y notorio (el nativo tarda y se pierde). */
+function initTooltips(): void {
+  const tip = document.createElement('div'); tip.id = 'hub-tooltip'; tip.setAttribute('role','tooltip'); tip.hidden = true;
+  document.body.appendChild(tip);
+  let timer = 0;
+  const hide = () => { window.clearTimeout(timer); tip.hidden = true; };
+  const show = (el: HTMLElement) => {
+    const text = el.dataset.tip || el.getAttribute('title') || '';
+    if (!text) return;
+    if (el.hasAttribute('title')) { el.dataset.tip = text; el.removeAttribute('title'); }
+    tip.textContent = text; tip.hidden = false;
+    const r = el.getBoundingClientRect(); const tr = tip.getBoundingClientRect();
+    tip.style.left = `${Math.max(8, Math.min(window.innerWidth - tr.width - 8, r.left + r.width / 2 - tr.width / 2))}px`;
+    tip.style.top = r.bottom + tr.height + 14 < window.innerHeight ? `${r.bottom + 9}px` : `${Math.max(8, r.top - tr.height - 9)}px`;
+  };
+  document.addEventListener('pointerover', (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[title],[data-tip]');
+    hide(); if (!el) return;
+    timer = window.setTimeout(() => show(el), 110);
+  });
+  document.addEventListener('pointerout', hide);
+  document.addEventListener('focusin', (e) => { const el = (e.target as HTMLElement).closest<HTMLElement>('[title],[data-tip]'); if (el) show(el); });
+  document.addEventListener('focusout', hide);
+  document.addEventListener('click', hide, true);
+  window.addEventListener('resize', hide);
+}
+
+/** Preset colors Tonakayo: acceso rápido en selector de grupos. */
+const TONAKAYO_COLORS: [string, string, string][] = [
+  ['#A259FF','Morado Tonakayo','Tonakayo purple'],['#191830','Noche Tonakayo','Tonakayo night'],
+  ['#FFD166','Amarillo','Yellow'],['#2EC4B6','Verde','Green'],['#EF476F','Rosa','Pink'],
+  ['#4CC9F0','Azul','Blue'],['#F78C6B','Naranja','Orange'],['#FFFFFF','Blanco','White'],
+];
+function makeColorPresets(current: string, onPick: (color: string) => void): HTMLElement {
+  const wrap = document.createElement('span'); wrap.className = 'color-presets';
+  wrap.setAttribute('aria-label', t('Colores rápidos Tonakayo','Tonakayo quick colors'));
+  for (const [value, es, en] of TONAKAYO_COLORS) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'color-swatch';
+    b.style.background = value; b.dataset.color = value;
+    b.classList.toggle('selected', current.toLowerCase() === value.toLowerCase());
+    b.dataset.tip = `${t(es,en)} ${value}`; b.setAttribute('aria-label', b.dataset.tip);
+    b.addEventListener('click', () => {
+      wrap.querySelectorAll('.color-swatch').forEach((x) => x.classList.toggle('selected', x === b));
+      onPick(value);
+    });
+    wrap.appendChild(b);
+  }
+  return wrap;
+}
+
 /** Splash de arranque (v0.9.10): Rust abre una compuerta por ventana
  * en tandas grandes (>=6 contenedores): los webviews nacen ocultos
  * detrás de este overlay y se revelan con un solo relayout al
@@ -47,7 +172,7 @@ function renderBoot(progress: BootProgress): void {
   if (bootVisible) {
     bootVisible = false;
     splash.classList.add('boot-fading');
-    window.setTimeout(() => { splash.hidden = true; splash.classList.remove('boot-fading'); }, 380);
+    window.setTimeout(() => { splash.hidden = true; splash.classList.remove('boot-fading'); }, 120);
     void refreshLayout(true);
     void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
   }
@@ -72,7 +197,7 @@ async function pollBoot(): Promise<void> {
 function startBootPoll(graceMs = 4000): void {
   bootPollDeadline = Math.max(bootPollDeadline, Date.now() + graceMs);
   if (bootPollTimer === undefined) {
-    bootPollTimer = window.setInterval(() => { void pollBoot(); }, 600);
+    bootPollTimer = window.setInterval(() => { void pollBoot(); }, 250);
   }
   void pollBoot();
 }
@@ -199,6 +324,80 @@ interface TabStatus {
   suspended: boolean;
   muted: boolean;
   detail: string;
+}
+
+/** % de uso semanal muse.ai por contenedor (check_tabs_usage en
+ * Rust: server action fetchSubscriptionAction dentro de cada
+ * webview con su sesión). Se guarda el último valor conocido para
+ * pintar el chip al arrancar sin esperar la primera ronda. */
+interface TabUsage {
+  label: string;
+  percent_used: number | null;
+  resets_at: number;
+  detail: string;
+}
+interface UsageEntry { percent: number; resetsAt: number; at: number }
+const usageByLabel = new Map<string, UsageEntry>();
+try {
+  const saved = JSON.parse(localStorage.getItem('musehub-usage-v1') ?? '{}') as Record<string, UsageEntry>;
+  for (const [label, entry] of Object.entries(saved)) {
+    if (entry && typeof entry.percent === 'number') usageByLabel.set(label, entry);
+  }
+} catch { /* sin guardado: chips en —% hasta la primera ronda */ }
+function usageChipText(label: string): string {
+  const entry = usageByLabel.get(label);
+  return entry ? `${Math.round(entry.percent)}%` : '—%';
+}
+function usageChipTitle(label: string): string {
+  const entry = usageByLabel.get(label);
+  if (!entry) return t('Uso semanal muse.ai: sin dato todavía. Clic para actualizar todos.','Weekly muse.ai usage: no data yet. Click to refresh all.');
+  const reset = entry.resetsAt > 0
+    ? ` · reinicia ${new Date(entry.resetsAt * 1000).toLocaleString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`
+    : '';
+  const at = new Date(entry.at).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' });
+  return t(`Uso semanal muse.ai: ${Math.round(entry.percent)}%${reset} · leído ${at}. Clic para actualizar todos.`,`Weekly muse.ai usage: ${Math.round(entry.percent)}%${reset} · read ${at}. Click to refresh all.`);
+}
+function paintUsageChips(): void {
+  document.querySelectorAll<HTMLElement>('[data-usage-label]').forEach((chip) => {
+    const label = chip.dataset.usageLabel ?? '';
+    const entry = usageByLabel.get(label);
+    chip.textContent = usageChipText(label);
+    chip.title = usageChipTitle(label);
+    chip.classList.toggle('warn', !!entry && entry.percent >= 75 && entry.percent < 90);
+    chip.classList.toggle('hot', !!entry && entry.percent >= 90);
+    chip.classList.toggle('unknown', !entry);
+  });
+}
+let usageInFlight = false;
+async function refreshUsage(): Promise<void> {
+  if (usageInFlight || IS_PANEL) return;
+  usageInFlight = true;
+  try {
+    const rows = await invoke<TabUsage[]>('check_tabs_usage', { windowLabel: WINDOW_LABEL });
+    if (rows.length === 0) {
+      // Otra ventana está en su ronda (guard global en Rust):
+      // reintentar en 90 s en vez de esperar el ciclo de 15 min.
+      window.setTimeout(() => { if (!document.hidden) void refreshUsage(); }, 90000);
+    }
+    let changed = false;
+    for (const row of rows) {
+      if (typeof row.percent_used === 'number') {
+        usageByLabel.set(row.label, {
+          percent: row.percent_used,
+          resetsAt: row.resets_at || usageByLabel.get(row.label)?.resetsAt || 0,
+          at: Date.now(),
+        });
+        changed = true;
+      }
+    }
+    if (changed) {
+      try {
+        localStorage.setItem('musehub-usage-v1', JSON.stringify(Object.fromEntries(usageByLabel)));
+      } catch { /* localStorage lleno: el chip igual se pinta */ }
+      paintUsageChips();
+    }
+  } catch { /* ronda fallida: quedan los últimos valores conocidos */ }
+  usageInFlight = false;
 }
 
 interface BotGroupInfo {
@@ -855,6 +1054,7 @@ function renderHeaders(): void {
     const frame = document.createElement('div');
     const matches = tabMatches(tab);
     frame.className = `tab-frame${isFocused ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
+    frame.dataset.loading = `${displayName(tab)} · cargando…`;
     frame.style.borderColor = tab.color || groupById(tab.group_id)?.color || '';
     frag.appendChild(frame);
 
@@ -957,6 +1157,24 @@ function renderHeaders(): void {
     statusDot.setAttribute('aria-label', statusDot.title);
     row1.appendChild(statusDot);
     row1.appendChild(title);
+    // Chip % uso semanal muse.ai de ESTE contenedor (clic =
+    // actualizar todos; ronda escalonada en Rust, sin prisa).
+    const usageChip = document.createElement('button');
+    usageChip.type = 'button';
+    usageChip.className = 'usage-chip';
+    usageChip.dataset.usageLabel = tab.label;
+    usageChip.textContent = usageChipText(tab.label);
+    usageChip.title = usageChipTitle(tab.label);
+    const usageEntry = usageByLabel.get(tab.label);
+    usageChip.classList.toggle('warn', !!usageEntry && usageEntry.percent >= 75 && usageEntry.percent < 90);
+    usageChip.classList.toggle('hot', !!usageEntry && usageEntry.percent >= 90);
+    usageChip.classList.toggle('unknown', !usageEntry);
+    usageChip.setAttribute('aria-label', usageChip.title);
+    usageChip.addEventListener('click', (event) => {
+      event.stopPropagation();
+      void refreshUsage();
+    });
+    row1.appendChild(usageChip);
 
     // v0.8.1: tabs internas en MENÚ DROPDOWN compacto (Damian:
     // los chips 1 2 3 + tab ocupaban el header y empujaban el
@@ -1244,6 +1462,7 @@ function positionHeaders(): void {
  * apiladas vacías). Botón Vista normal regresa. */
 function renderCards(): void {
   const el = document.getElementById('cards-overlay') as HTMLElement | null;
+  const host = document.getElementById('cards-grid-host') as HTMLElement | null;
   const back = document.getElementById('back-normal') as HTMLElement | null;
   if (!el || IS_PANEL) return;
   const tabs = visibleTabs();
@@ -1252,7 +1471,7 @@ function renderCards(): void {
   const show = !!layout?.cards_mode || side;
   el.hidden = !show;
   if (back) back.hidden = !layout?.cards_mode;
-  if (!show) { el.replaceChildren(); return; }
+  if (!show) { host?.replaceChildren(); return; }
   el.classList.toggle('side', side);
   const list = side ? tabs.filter((t) => t.label !== focused) : tabs;
   const grid = document.createElement('div'); grid.className = 'cards-grid';
@@ -1261,14 +1480,14 @@ function renderCards(): void {
     if (tab.color) card.style.borderColor = tab.color;
     const name = document.createElement('b'); name.textContent = `${posOf(tab)}. ${displayName(tab)}`;
     const meta = document.createElement('small');
-    meta.textContent = [groupById(tab.group_id)?.name, accountOf(tab)].filter(Boolean).join(' · ') || 'Sin grupo';
+    meta.textContent = [groupById(tab.group_id)?.name, accountOf(tab)].filter(Boolean).join(' · ') || t('Sin grupo','No group');
     const estado = document.createElement('span'); estado.className = 'estado';
-    estado.textContent = tab.suspended ? '⏸ Suspendida' : '● Activa';
+    estado.textContent = tab.suspended ? t('⏸ Suspendida','⏸ Suspended') : t('● Activa','● Active');
     card.append(avatarEl(tab), name, meta, estado);
     card.addEventListener('click', () => void tabAction('set_focus', { label: tab.label }, `${displayName(tab)} enfocado; ↩ Todas las tabs para regresar.`));
     grid.appendChild(card);
   }
-  el.replaceChildren(grid);
+  (host ?? el).replaceChildren(grid);
 }
 let lastLayoutSig = '';
 let refreshInFlight: Promise<void> | null = null;
@@ -1481,7 +1700,7 @@ function applyGlobalZoom(delta: number, zoom: number | null, label: string): voi
   if (zoom === null) {
     pendingZoomDelta += delta;
     clearTimeout(zoomTimer);
-    zoomTimer = setTimeout(() => { const d = pendingZoomDelta; pendingZoomDelta = 0; applyGlobalZoom(d, 0.0001, label); }, 250);
+    zoomTimer = setTimeout(() => { const d = pendingZoomDelta; pendingZoomDelta = 0; applyGlobalZoom(d, 0.0001, label); }, 70);
     return;
   }
   const finalZoom = zoom === 0.0001 ? null : zoom;
@@ -1666,6 +1885,22 @@ window.addEventListener('resize', () => {
   }, 250); // v0.10.0 settle más corto; nativo ya sigue en vivo
 });
 void refreshLayout();
+// % uso por contenedor: primera ronda a los 10 s (ya asentó el
+// arranque) y luego cada 15 min con la ventana visible. La ronda
+// en Rust va escalonada contenedor por contenedor.
+window.setTimeout(() => { if (!document.hidden) void refreshUsage(); }, 10000);
+window.setInterval(() => { if (!document.hidden) void refreshUsage(); }, 15 * 60 * 1000);
+// Botón Uso (toolbar) + dock inferior de iconos: usa la franja
+// muerta de abajo, sin barra desperdiciada.
+document.getElementById('refresh-usage')?.addEventListener('click', () => void refreshUsage());
+document.querySelectorAll<HTMLButtonElement>('[data-dock]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const map: Record<string, string> = { cards: 'toggle-cards', list: 'toggle-list', groups: 'open-groups', tools: 'open-tools', live: 'open-live', all: 'back-all-tabs', up: 'scroll-up', down: 'scroll-down' };
+    if (btn.dataset.dock === 'usage') { void refreshUsage(); return; }
+    const id = map[btn.dataset.dock ?? ''];
+    if (id) document.getElementById(id)?.click();
+  });
+});
 // v0.6.21: sin flotador que espejar, sondeo tranquilo cada 4s
 // (antes 2s para el espejo del flotador, que además trababa).
 window.setInterval(() => {
@@ -1675,7 +1910,8 @@ window.setInterval(() => {
     // diálogo/dropdown abierto (los webviews nativos taparían el
     // HTML del diálogo si reaparecen).
     const dialogOpen = document.querySelector('.link-dialog:not([hidden])')
-      || document.querySelector('.tabs-menu:not([hidden])');
+      || document.querySelector('.tabs-menu:not([hidden])')
+      || (listMode && !IS_PANEL) || !!layout?.cards_mode;
     // v0.9.10: auto-sanación de bounds solo con foco; una ventana
     // detrás de otra app no necesita reposicionar webviews cada 20 s.
     if (!IS_PANEL && !dialogOpen && document.hasFocus()) {
@@ -2375,7 +2611,10 @@ async function renderListHistory(): Promise<void> {
   box.replaceChildren(...nodes);
 }
 async function toggleList(next?: boolean): Promise<void> {
-  if (!IS_PANEL) { await openPanel('list'); return; }
+  // Lista en la MISMA ventana (opciones arriba), sin ventana aparte.
+  if (!IS_PANEL && (next ?? !listMode)) {
+    if (layout?.cards_mode) await invoke('set_cards_mode', { windowLabel: WINDOW_LABEL, enabled: false }).catch(() => undefined);
+  }
   listMode = next ?? !listMode;
   listPanelEl.hidden = !listMode;
   document.getElementById('toggle-list')?.setAttribute('aria-expanded', String(listMode));
@@ -2391,6 +2630,14 @@ async function toggleList(next?: boolean): Promise<void> {
 }
 document.getElementById('toggle-list')?.addEventListener('click', () => void toggleList());
 document.getElementById('list-close')?.addEventListener('click', () => { if (IS_PANEL) void getCurrentWindow().close(); else void toggleList(false); });
+document.querySelectorAll<HTMLButtonElement>('[data-view-switch]').forEach((btn) => btn.addEventListener('click', () => {
+  const kind = btn.dataset.viewSwitch;
+  if (kind === 'list') void toggleList(true);
+  else if (kind === 'cards') { void toggleList(false).then(() => invoke('set_cards_mode', { windowLabel: WINDOW_LABEL, enabled: true })).then(() => refreshLayout(true)); }
+  else { void toggleList(false).then(() => invoke('set_cards_mode', { windowLabel: WINDOW_LABEL, enabled: false })).then(() => refreshLayout(true)); }
+}));
+document.getElementById('cards-usage')?.addEventListener('click', () => void refreshUsage());
+document.getElementById('cards-groups')?.addEventListener('click', () => void openPanel('groups'));
 document.getElementById('list-search')?.addEventListener('input', (event) => {
   listSearch = (event.target as HTMLInputElement).value;
   renderListPanel();
@@ -2407,9 +2654,9 @@ document.getElementById('list-status-filter')?.addEventListener('change', (event
   listStatusFilter = (event.target as HTMLSelectElement).value;
   renderListPanel();
 });
-document.getElementById('list-top')?.addEventListener('click', () => listPanelEl.scrollTo({ top: 0, behavior: 'smooth' }));
+document.getElementById('list-top')?.addEventListener('click', () => listPanelEl.scrollTo({ top: 0, behavior: 'auto' }));
 document.getElementById('list-bottom')?.addEventListener('click', () =>
-  listPanelEl.scrollTo({ top: listPanelEl.scrollHeight, behavior: 'smooth' }));
+  listPanelEl.scrollTo({ top: listPanelEl.scrollHeight, behavior: 'auto' }));
 document.getElementById('list-refresh-identities')?.addEventListener('click', () => {
   showMessage('Actualizando nombres, cuentas, pfp y estado…', false);
   void refreshStatus(false).then(() => {
@@ -3681,7 +3928,7 @@ const TOOLBAR_ITEMS: [string,string][] = [
   ['groups','Grupos'],['cards','⊞ Tarjetas'],['list','Lista'],['tools','Herramientas'],['live','🔴 Live'],
 ];
 const QUICK_ITEMS: [string,string][] = [
-  ['quick-restart','↻ Reiniciar todas'],['quick-reload','Recargar'],['quick-cards','⊞ Tarjetas'],
+  ['quick-restart','↻ Reiniciar'],['quick-reload','Recargar'],['quick-cards','⊞ Tarjetas'],
   ['quick-list','Lista'],['quick-tools','Herramientas'],['quick-live','🔴 Live'],
   ['quick-groups','👥 Grupos'],['quick-all-tabs','↩ Todas'],
 ];
@@ -3980,7 +4227,7 @@ function renderGroupsPanel(): void {
     colorHex.setAttribute('aria-label',`Hexadecimal del grupo ${g.name}`);
     color.addEventListener('input',()=>{colorHex.value=color.value.toUpperCase();row.style.borderColor=color.value;});
     colorHex.addEventListener('input',()=>{if(/^#[0-9a-f]{6}$/i.test(colorHex.value)){color.value=colorHex.value.toLowerCase();row.style.borderColor=colorHex.value;}});
-    colorWrap.append(color,colorHex);
+    colorWrap.append(color,colorHex, makeColorPresets(g.color, (picked) => { color.value = picked.toLowerCase(); colorHex.value = picked.toUpperCase(); row.style.borderColor = picked; }));
     const save = document.createElement('button');
     save.type = 'button';
     save.textContent = 'Guardar';
@@ -4109,6 +4356,8 @@ document.getElementById('groups-close')?.addEventListener('click', () => {
 {
   const picker=document.getElementById('new-group-color') as HTMLInputElement|null;
   const hex=document.getElementById('new-group-color-hex') as HTMLInputElement|null;
+  const presetHost=document.getElementById('new-group-presets');
+  if(presetHost&&picker&&hex) presetHost.replaceChildren(makeColorPresets(picker.value,(picked)=>{picker.value=picked.toLowerCase();hex.value=picked.toUpperCase();}));
   picker?.addEventListener('input',()=>{if(hex)hex.value=picker.value.toUpperCase();});
   hex?.addEventListener('input',()=>{if(picker&&/^#[0-9a-f]{6}$/i.test(hex.value))picker.value=hex.value.toLowerCase();});
 }
@@ -4157,7 +4406,7 @@ if (IS_PANEL) {
  * con marca, contador, aviso y botón ▼ Expandir. El estado se
  * guarda por ventana en Rust (state.json) y Rust reposiciona los
  * webviews nativos debajo de la franja: nunca tapan el toolkit. */
-const TOOLKIT_EXPANDED_H = 116; // coincide con CONTROL_BAR_EXPANDED en lib.rs
+const TOOLKIT_EXPANDED_H = 92; // coincide con CONTROL_BAR_EXPANDED en lib.rs
 const TOOLKIT_COLLAPSED_H = 40; // coincide con CONTROL_BAR_COLLAPSED en lib.rs
 let toolkitCollapsed = false;
 let toolkitSyncing = false;
@@ -4252,7 +4501,7 @@ document.querySelector<HTMLElement>('.control-bar')?.addEventListener('wheel', (
   const maxTop = bar.scrollHeight - bar.clientHeight;
   const target = Math.min(maxTop, Math.max(0,
     Math.round(bar.scrollTop / TOOL_ROW_PITCH) * TOOL_ROW_PITCH + dir * TOOL_ROW_PITCH));
-  bar.scrollTo({ top: target, behavior: 'smooth' });
+  bar.scrollTo({ top: target, behavior: 'auto' });
 }, { passive: false });
 // Primer pintado con el último estado conocido de esta ventana;
 // refreshLayout lo corrige con el estado persistido en Rust.
@@ -4276,3 +4525,8 @@ document.getElementById('default-url-save')?.addEventListener('click', () => {
     })
     .catch((e: unknown) => showMessage(String(e), true));
 });
+
+initTooltips();
+applyLanguage(false);
+document.getElementById('language-toggle')?.addEventListener('click', toggleLanguage);
+document.getElementById('dock-language')?.addEventListener('click', toggleLanguage);

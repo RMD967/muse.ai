@@ -55,8 +55,11 @@ use tauri::{
 /// relayout posiciona los webviews nativos debajo de la franja que
 /// toque, para que nunca tapen el toolkit. Coincide con
 /// --control-bar-height / TOOLKIT_*_H en el frontend.
-const CONTROL_BAR_EXPANDED: f64 = 116.0;
+const CONTROL_BAR_EXPANDED: f64 = 92.0;
 const CONTROL_BAR_COLLAPSED: f64 = 40.0;
+/// Dock inferior de iconos (Uso/Tarjetas/Lista/Grupos/...): ocupa
+/// la franja muerta de abajo; la cuadrícula termina encima de él.
+const BOTTOM_DOCK_HEIGHT: f64 = 46.0;
 
 fn control_bar_height_win(win: &WindowState) -> f64 {
     if win.bar_h_measured.is_finite() && win.bar_h_measured >= 36.0 {
@@ -1671,7 +1674,7 @@ fn compute_geometry(win: &WindowState, width: f64, height: f64) -> Option<GridGe
     if !width.is_finite() || !height.is_finite() || width < 50.0 || height < bar_h + 50.0 {
         return None;
     }
-    let area_height = (height - bar_h).max(0.0);
+    let area_height = (height - bar_h - BOTTOM_DOCK_HEIGHT).max(0.0);
     let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
     let visible = visible_tabs(win);
     let focused = win
@@ -1807,7 +1810,7 @@ fn webview_rect_overlay(
     let y = (geom.bar_h + header_top + cell.header_h - GAP / 2.0 + 2.0)
         .max(geom.bar_h + cell.header_h - GAP / 2.0 + 2.0)
         + extra_top.max(0.0);
-    let bottom = (geom.bar_h + cell_bottom - GAP / 2.0).min(window_height);
+    let bottom = (geom.bar_h + cell_bottom - GAP / 2.0).min(window_height - BOTTOM_DOCK_HEIGHT);
     let x = (cell.x + GAP / 2.0).max(0.0);
     let right = (cell.x + cell.w - GAP / 2.0).min(geom.grid_width);
     let w = right - x;
@@ -2561,7 +2564,7 @@ fn spawn_one_webview(
     // archivos/imágenes llega como HTML5 al contenedor (muse.ai
     // lo adjunta igual que en navegador). Con handler, Tauri lo
     // interceptaba y la imagen nunca caía en el contenedor.
-    let mut child_builder = WebviewBuilder::new(label, WebviewUrl::External(url)).disable_drag_drop_handler();
+    let mut child_builder = WebviewBuilder::new(label, WebviewUrl::External(url)).disable_drag_drop_handler().background_color(tauri::webview::Color(25, 24, 48, 255));
     #[cfg(target_os = "macos")]
     {
         child_builder = child_builder.profile_identifier(profile);
@@ -3790,7 +3793,7 @@ async fn set_scroll(
             };
             (
                 (inner.width as f64 / scale - SCROLLBAR_WIDTH).max(0.0),
-                (inner.height as f64 / scale - collapsed).max(0.0),
+                (inner.height as f64 / scale - collapsed - BOTTOM_DOCK_HEIGHT).max(0.0),
             )
         }
         None => (0.0, 0.0),
@@ -3848,7 +3851,7 @@ async fn scroll_grid_by(
             .map(|w| control_bar_height_win(w))
             .unwrap_or(CONTROL_BAR_EXPANDED)
     };
-    let area_height = (inner.height as f64 / scale - collapsed).max(0.0);
+    let area_height = (inner.height as f64 / scale - collapsed - BOTTOM_DOCK_HEIGHT).max(0.0);
     // v0.7.1: mismo ancho útil que relayout (sin scrollbar principal).
     let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
     let applied = with_window(&state, &window_label, |win| {
@@ -4912,6 +4915,278 @@ async fn check_tabs_status(
     Ok(statuses)
 }
 
+/// % de uso semanal por contenedor (pedido Damian 2026-12-22).
+/// Fuente real: muse.ai no tiene API pública de uso; el dato
+/// vive en Settings → General → Usage y lo sirve la server action
+/// `fetchSubscriptionAction` del diálogo de Settings (POST
+/// same-origin a `/`, header Next-Action, body
+/// `[{"includeAgreement":false}]`, respuesta text/x-component con
+/// `percentUsed` y `resetsAt`). El ID de la action cambia en cada
+/// deploy: se descubre buscando `fetchSubscriptionAction` en los
+/// chunks `_next/static/...` de la propia página (sin cookies en
+/// los chunks estáticos) y se reusa en los demás contenedores.
+/// Todo corre DENTRO de cada webview con su sesión; ninguna cookie
+/// sale del contenedor. Si Settings ya está abierto, se lee el
+/// "% used" del DOM y no se hace POST.
+#[derive(Serialize, Clone)]
+struct TabUsage {
+    label: String,
+    percent_used: Option<f64>,
+    resets_at: i64,
+    detail: String,
+}
+
+static USAGE_ACTION_ID: Mutex<Option<String>> = Mutex::new(None);
+static USAGE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+const USAGE_JS: &str = r#"
+(() => {
+  const KNOWN = __ACTION_ID_JSON__;
+  window.__museHubUsage = { state: 'pending', detail: '' };
+  const done = (o) => { window.__museHubUsage = o; };
+  (async () => {
+    try {
+      if (!(location.hostname === 'muse.ai' || location.hostname.endsWith('.muse.ai'))) {
+        return done({ state: 'error', detail: 'no-muse' });
+      }
+      const text = (document.body && document.body.innerText || '');
+      if (/weekly limit|usage|uso semanal/i.test(text)) {
+        const m = text.match(/(\d{1,3})\s*%\s*(?:used|usado)/i);
+        if (m) return done({ state: 'ok', percentUsed: Math.min(100, +m[1]), resetsAt: 0, actionId: KNOWN || '', detail: 'settings-dom' });
+      }
+      const parse = (t) => {
+        const pm = t.match(/percentUsed\\?"?\s*:\s*([0-9]+(?:\.[0-9]+)?)/);
+        if (!pm) return null;
+        const rm = t.match(/resetsAt\\?"?\s*:\s*([0-9]{9,})/);
+        return {
+          percentUsed: Math.max(0, Math.min(100, parseFloat(pm[1]))),
+          resetsAt: rm ? parseInt(rm[1], 10) : 0,
+        };
+      };
+      const tryId = async (id) => {
+        if (!id) return null;
+        const r = await fetch('/', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Next-Action': id, 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: '[{"includeAgreement":false}]',
+        });
+        if (r.status === 429) return { rateLimited: true, status: 429 };
+        const p = parse(await r.text());
+        if (p) return { ...p, actionId: id, status: r.status };
+        return { stale: [400, 404, 409].includes(r.status), status: r.status };
+      };
+      let res = await tryId(KNOWN || window.__museHubUsageActionId || '');
+      if (res && res.percentUsed !== undefined) return done({ state: 'ok', ...res, detail: 'server-action' });
+      if (res && res.rateLimited) return done({ state: 'error', detail: 'rate-limit' });
+      // Descubrimiento del ID (cambia por deploy): chunks de la
+      // página + chunks que esos chunks referencian (loader de
+      // Settings), acotado y en lotes chicos.
+      const seen = new Set();
+      const queue = [];
+      const add = (u) => {
+        try {
+          const abs = new URL(u, location.origin).pathname;
+          if (/_next\/static\/(?:immutable\/)?chunks\/.+\.js$/.test(abs)
+            && !seen.has(abs) && seen.size < 224) {
+            seen.add(abs);
+            queue.push(abs);
+          }
+        } catch (e) { /* URL inválida: fuera */ }
+      };
+      const harvest = (t) => {
+        const un = t.replace(/\\\//g, '/');
+        for (const m of un.matchAll(/_next\/static\/(?:immutable\/)?chunks\/[A-Za-z0-9._\/-]+\.js/g)) add('/' + m[0]);
+        for (const m of un.matchAll(/(?:^|["'(])((?:static\/)?chunks\/[A-Za-z0-9._\/-]+\.js)/g)) {
+          add('/_next/' + (m[1].startsWith('static/') ? m[1] : 'static/' + m[1]));
+        }
+      };
+      document.querySelectorAll('script[src]').forEach((s) => add(s.getAttribute('src')));
+      try {
+        const html = await (await fetch('/', { credentials: 'same-origin' })).text();
+        harvest(html);
+      } catch (e) { /* sin HTML igual se intenta con los scripts */ }
+      const findId = (t) => {
+        let idx = t.indexOf('fetchSubscriptionAction');
+        while (idx >= 0) {
+          const from = Math.max(0, idx - 500);
+          const win = t.slice(from, idx + 500);
+          const ids = [...win.matchAll(/[0-9a-f]{40,}/gi)]
+            .map((m) => ({ id: m[0], dist: Math.abs(from + m.index - idx) }));
+          if (ids.length) {
+            ids.sort((a, b) => a.dist - b.dist);
+            return ids[0].id;
+          }
+          idx = t.indexOf('fetchSubscriptionAction', idx + 1);
+        }
+        return '';
+      };
+      let found = '';
+      while (queue.length && !found) {
+        const batch = queue.splice(0, 6);
+        const texts = await Promise.all(batch.map(async (u) => {
+          try {
+            const r = await fetch(u, { credentials: 'omit' });
+            return r.ok ? await r.text() : '';
+          } catch (e) { return ''; }
+        }));
+        for (const t of texts) {
+          if (!t) continue;
+          found = findId(t);
+          if (found) break;
+          harvest(t);
+        }
+      }
+      if (!found) return done({ state: 'error', detail: 'action-no-encontrada' });
+      window.__museHubUsageActionId = found;
+      res = await tryId(found);
+      if (res && res.percentUsed !== undefined) return done({ state: 'ok', ...res, detail: 'server-action-descubierta' });
+      if (res && res.rateLimited) return done({ state: 'error', detail: 'rate-limit', actionId: found });
+      return done({ state: 'error', detail: 'sin-percentUsed-' + ((res && res.status) || '?'), actionId: found });
+    } catch (e) {
+      done({ state: 'error', detail: String((e && e.message) || e).slice(0, 120) });
+    }
+  })();
+  return 'pending';
+})()
+"#;
+
+/// Lee el % de uso de cada contenedor muse.ai de la ventana,
+/// UNO por vez con pausa (anti-crash y anti rate-limit: si un
+/// contenedor responde 429 se corta la ronda). El descubrimiento
+/// del action ID lo hace el primer contenedor que lo necesite;
+/// los demás reusan el ID cacheado y solo hacen el POST.
+#[tauri::command]
+async fn check_tabs_usage(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+) -> Result<Vec<TabUsage>, String> {
+    if USAGE_RUNNING
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_err()
+    {
+        return Ok(Vec::new()); // ya hay una ronda corriendo
+    }
+    let result = check_tabs_usage_inner(&app, &state, &window_label);
+    USAGE_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    result
+}
+
+fn check_tabs_usage_inner(
+    app: &AppHandle,
+    state: &State<'_, Mutex<AppState>>,
+    window_label: &str,
+) -> Result<Vec<TabUsage>, String> {
+    let tabs: Vec<TabInfo> = with_window(state, window_label, |win| win.tabs.clone())?;
+    let mut out: Vec<TabUsage> = Vec::new();
+    let mut rate_limited = false;
+    for tab in &tabs {
+        let mut usage = TabUsage {
+            label: tab.label.clone(),
+            percent_used: None,
+            resets_at: 0,
+            detail: String::new(),
+        };
+        if tab.suspended {
+            usage.detail = "suspendida".into();
+            out.push(usage);
+            continue;
+        }
+        if rate_limited {
+            usage.detail = "rate-limit-espera".into();
+            out.push(usage);
+            continue;
+        }
+        let known_id = USAGE_ACTION_ID
+            .lock()
+            .map(|g| g.clone().unwrap_or_default())
+            .unwrap_or_default();
+        let js = USAGE_JS.replace(
+            "__ACTION_ID_JSON__",
+            &serde_json::to_string(&known_id).unwrap_or_else(|_| "\"\"".into()),
+        );
+        let label = tab.active_label();
+        let label2 = label.clone();
+        let started = on_main(app, move |app| {
+            app.get_webview(&label2).map(|wv| wv.eval(js).is_ok()).unwrap_or(false)
+        })
+        .unwrap_or(false);
+        if !started {
+            usage.detail = "no-existe".into();
+            out.push(usage);
+            continue;
+        }
+        // eval no espera promesas: sondear el resultado en la página.
+        // Con descubrimiento de chunks la primera vez tarda más.
+        let timeout = if known_id.is_empty() {
+            std::time::Duration::from_secs(60)
+        } else {
+            std::time::Duration::from_secs(20)
+        };
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            let label3 = label.clone();
+            let _ = on_main(app, move |app| {
+                if let Some(wv) = app.get_webview(&label3) {
+                    let _ = wv.eval_with_callback(
+                        "JSON.stringify(window.__museHubUsage || {state:'pending'})",
+                        move |raw| {
+                            let _ = tx.send(parse_eval_string(&raw));
+                        },
+                    );
+                }
+            });
+            let raw = rx
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap_or_default();
+            let value = serde_json::from_str::<serde_json::Value>(&raw)
+                .unwrap_or(serde_json::Value::Null);
+            let state_str = value.get("state").and_then(|x| x.as_str()).unwrap_or("");
+            if state_str == "ok" || state_str == "error" {
+                if let Some(id) = value.get("actionId").and_then(|x| x.as_str()) {
+                    if id.len() >= 40 {
+                        if let Ok(mut guard) = USAGE_ACTION_ID.lock() {
+                            *guard = Some(id.to_string());
+                        }
+                    }
+                }
+                usage.detail = value
+                    .get("detail")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if state_str == "ok" {
+                    usage.percent_used = value
+                        .get("percentUsed")
+                        .and_then(|x| x.as_f64())
+                        .map(|p| p.clamp(0.0, 100.0));
+                    usage.resets_at = value.get("resetsAt").and_then(|x| x.as_i64()).unwrap_or(0);
+                }
+                if usage.detail == "rate-limit" {
+                    rate_limited = true;
+                }
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                usage.detail = "timeout".into();
+                break;
+            }
+        }
+        out.push(usage);
+        // Pausa entre contenedores: nunca 25 POST de golpe.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+    Ok(out)
+}
+
 /// v0.9.4 anti-crash: acciones masivas ESCALONADAS, una webview
 /// por vez con pausa según cantidad. Antes recargar/abrir URL en
 /// 25 a la vez en el hilo principal saturaba memoria y crasheaba
@@ -5137,7 +5412,7 @@ async fn set_control_bar_height(
 ) -> Result<f64, String> {
     if !height.is_finite() { return Err("Alto inválido.".into()); }
     let applied = with_window(&state, &window_label, |win| {
-        let next = height.clamp(36.0, if win.toolkit_collapsed { 46.0 } else { 116.0 }); // v0.9.4 máximo 2 filas
+        let next = height.clamp(36.0, if win.toolkit_collapsed { 46.0 } else { 92.0 }); // v0.9.4 máximo 2 filas
         let changed = (win.bar_h_measured - next).abs() > 1.0;
         win.bar_h_measured = next;
         (next, changed)
@@ -8326,6 +8601,7 @@ pub fn run() {
             broadcast_pause,
             broadcast_set_delay,
             check_tabs_status,
+            check_tabs_usage,
             reload_all,
             restart_all_tabs,
             open_url_all,
@@ -8953,7 +9229,7 @@ mod tests {
     #[test]
     fn toolkit_bar_height_expand_collapse() {
         // v0.6.21: pegado expandido 116 (2 filas; angosta 3 con snap) / colapsado 40, sin flotante.
-        assert_eq!(control_bar_height(false), 116.0);
+        assert_eq!(control_bar_height(false), 92.0);
         assert_eq!(control_bar_height(true), 40.0);
         // Estado viejo sin toolkit_collapsed abre expandido.
         let win: WindowState =

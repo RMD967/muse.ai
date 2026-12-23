@@ -110,8 +110,10 @@
         <button id="back-normal" hidden title="Regresar a la vista normal de contenedores">↩ Vista normal</button>
         <button data-tool="list" id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
         <button data-tool="tools" id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>
+        <button data-tool="usage" id="refresh-usage" title="Actualizar % de uso semanal de todos los bots">% Uso</button>
         <button data-tool="live" id="open-live" title="Live: transmite una vez a Kick, Twitch, TikTok, Facebook, YouTube, Instagram y Tonakayo">🔴 Live</button>
         <button id="open-more" title="Más opciones en Herramientas">⋯ Más</button>
+        <button id="language-toggle" type="button" title="Cambiar idioma / Switch language">EN</button>
         <p id="message" class="message" role="status"></p>
       </div>
     </header>
@@ -121,7 +123,18 @@
          cuando no hay ninguna pestaña abierta. -->
     <main class="grid-area">
       <div id="headers"></div>
-      <section id="cards-overlay" hidden aria-label="Vista cuadriculada de bots"></section>
+      <section id="cards-overlay" hidden aria-label="Vista cuadriculada de bots">
+        <div class="view-toolbar" role="toolbar" aria-label="Opciones de Tarjetas">
+          <strong id="cards-title">Tarjetas</strong>
+          <button type="button" data-view-switch="cards" class="view-switch active" title="Vista Tarjetas en esta misma ventana">⊞ Tarjetas</button>
+          <button type="button" data-view-switch="list" class="view-switch" title="Vista Lista en esta misma ventana">Lista</button>
+          <button type="button" data-view-switch="normal" class="view-switch" title="Volver a contenedores normales">↩ Normal</button>
+          <span class="view-toolbar-spacer"></span>
+          <button type="button" id="cards-usage" title="Actualizar % de uso de todos los bots">% Uso</button>
+          <button type="button" id="cards-groups" title="Abrir grupos y colores">👥 Grupos</button>
+        </div>
+        <div id="cards-grid-host"></div>
+      </section>
       <section id="list-panel" class="list-panel" hidden aria-label="Lista completa de bots" tabindex="0">
         <div class="list-toolbar">
           <div>
@@ -156,6 +169,9 @@
           <button id="list-refresh-identities" type="button">Actualizar nombres/pfp</button>
           <button id="list-top" type="button" aria-label="Ir al inicio de la lista">↑ Inicio</button>
           <button id="list-bottom" type="button" aria-label="Ir al final de la lista">↓ Final</button>
+          <button type="button" data-view-switch="cards" class="view-switch" title="Vista Tarjetas en esta misma ventana">⊞ Tarjetas</button>
+          <button type="button" data-view-switch="list" class="view-switch active" title="Vista Lista en esta misma ventana">Lista</button>
+          <button type="button" data-view-switch="normal" class="view-switch" title="Volver a contenedores normales">↩ Normal</button>
           <button id="list-close" type="button">Cerrar lista</button>
         </div>
         <ul id="list-items" class="list-items"></ul>
@@ -174,6 +190,19 @@
       </p>
     </main>
 
+    <nav id="bottom-dock" class="bottom-dock" aria-label="Acciones rápidas">
+      <button type="button" data-dock="usage" title="Actualizar % de uso de todos">% Uso</button>
+      <button type="button" data-dock="cards" title="Tarjetas">⊞ Tarjetas</button>
+      <button type="button" data-dock="list" title="Lista de bots">Lista</button>
+      <button type="button" data-dock="groups" title="Grupos">👥 Grupos</button>
+      <button type="button" data-dock="tools" title="Herramientas">Herramientas</button>
+      <button type="button" data-dock="live" title="Live">🔴 Live</button>
+      <button type="button" data-dock="all" title="Todas las tabs">↩ Todas</button>
+      <button type="button" id="dock-language" title="Cambiar idioma / Switch language">EN</button>
+      <span class="dock-spacer"></span>
+      <button type="button" data-dock="up" title="Subir una fila">▲ Subir</button>
+      <button type="button" data-dock="down" title="Bajar una fila">▼ Bajar</button>
+    </nav>
     <!-- Selector de links externos (v0.6.1): popups/window.open de las
          pestañas preguntan dónde abrirse. -->
     <div id="link-dialog" class="link-dialog" hidden>
@@ -246,6 +275,7 @@
             <input id="new-group-color" type="color" value="#a259ff" aria-label="Color personalizado del grupo nuevo" />
             <input id="new-group-color-hex" type="text" value="#A259FF" maxlength="7" spellcheck="false" aria-label="Color hexadecimal del grupo nuevo" />
           </label>
+          <div id="new-group-presets" class="color-presets" aria-label="Colores rápidos Tonakayo"></div>
           <button id="new-group-create" class="primary">Crear grupo</button>
         </div>
         <button id="groups-close" class="danger">Cerrar</button>
@@ -372,10 +402,23 @@
          al terminar; mover/redimensionar durante el splash pausa la
          apertura en vez de crashear. -->
     <div id="boot-splash" class="boot-splash" hidden role="status" aria-live="polite" aria-label="Abriendo contenedores">
+      <div class="boot-runner-scene" aria-hidden="true">
+        <div class="boot-speed-lines"><i></i><i></i><i></i><i></i><i></i></div>
+        <svg class="boot-runner" viewBox="0 0 240 180" role="img" aria-label="">
+          <circle class="runner-head" cx="142" cy="38" r="22"/>
+          <path class="runner-body" d="M128 58 L104 98 L132 112 L154 82 L184 96"/>
+          <path class="runner-arm runner-arm-a" d="M126 72 L88 92 L70 70"/>
+          <path class="runner-arm runner-arm-b" d="M132 76 L166 62 L194 78"/>
+          <path class="runner-leg runner-leg-a" d="M118 106 L82 132 L48 126"/>
+          <path class="runner-leg runner-leg-b" d="M126 110 L154 140 L190 136"/>
+          <path class="runner-scarf" d="M122 52 C92 42 70 52 42 38 C66 66 94 68 120 66"/>
+        </svg>
+        <div class="boot-ground"></div>
+      </div>
       <div class="boot-card">
         <img id="boot-logo-img" class="boot-logo-img" alt="Muse Hub" width="132" height="132" />
         <div class="boot-logo">Muse Hub</div>
-        <p id="boot-version" class="boot-version">v0.10.0</p>
+        <p id="boot-version" class="boot-version">v0.11.0</p>
         <p class="boot-title">Abriendo contenedores…</p>
         <div class="boot-bar" aria-hidden="true"><div id="boot-bar-fill" class="boot-bar-fill"></div></div>
         <p id="boot-progress-text" class="boot-progress-text">Preparando…</p>
