@@ -1614,7 +1614,28 @@ fn window_motion_recent(window_label: &str, within_ms: u64) -> bool {
 fn schedule_relayout_after_resize(app: &AppHandle, window_label: &str) {
     use std::sync::OnceLock;
     static SCHEDULED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    static LAST_LIVE: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
     note_window_motion(window_label);
+    // v0.10.0 resize en vivo throttled (~11 fps): los contenedores
+    // siguen el borde sin esperar 350 ms (antes huecos negros y
+    // salto al soltar). Seguro ahora que resize no oculta/muestra
+    // todo: solo set_bounds de rects que cambiaron, coalescido por
+    // schedule_relayout (rate-limit 40 ms + dirty flag).
+    {
+        let last = LAST_LIVE.get_or_init(|| Mutex::new(HashMap::new()));
+        let due = last.lock().map(|mut g| {
+            let now = std::time::Instant::now();
+            if g.get(window_label).map(|t| now.duration_since(*t).as_millis() < 90).unwrap_or(false) {
+                false
+            } else {
+                g.insert(window_label.to_string(), now);
+                true
+            }
+        }).unwrap_or(false);
+        if due {
+            schedule_relayout(app, window_label);
+        }
+    }
     let scheduled = SCHEDULED.get_or_init(|| Mutex::new(HashSet::new()));
     {
         let Ok(mut guard) = scheduled.lock() else { return };
@@ -1626,8 +1647,8 @@ fn schedule_relayout_after_resize(app: &AppHandle, window_label: &str) {
     let label = window_label.to_string();
     std::thread::spawn(move || {
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(350));
-            if !window_motion_recent(&label, 350) {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if !window_motion_recent(&label, 250) {
                 break;
             }
         }
@@ -1922,7 +1943,13 @@ fn relayout(app: &AppHandle, window_label: &str) {
     let Some(geom) = compute_geometry(&win, width, height) else {
         return;
     };
-    let sig = format!("{}|{}|{}|{:?}|{}|{:?}|{}x{}", win.columns, win.rows, win.preset, win.focused_label, win.cards_mode, win.active_group_id, width.round(), height.round());
+    // v0.10.0: la firma atómica YA NO incluye ancho/alto. Antes cada
+    // resize ocultaba TODOS los webviews y los volvía a mostrar
+    // (parpadeo, huecos negros y churn AppKit = crash en movimientos
+    // bruscos). Ocultar/mostrar solo cuando cambia la estructura
+    // (preset/columnas/filas/enfoque/tarjetas/grupo); en resize solo
+    // se mueven bounds de los que cambiaron (caché por rect).
+    let sig = format!("{}|{}|{}|{:?}|{}|{:?}", win.columns, win.rows, win.preset, win.focused_label, win.cards_mode, win.active_group_id);
     let atomic = relayout_atomic_needed(window_label, &sig);
     // v0.9.3 índice label->tab: antes búsqueda lineal por celda
     // (25-50 x 25-50 comparaciones en cada scroll).
@@ -2407,7 +2434,8 @@ fn create_oauth_popup(
     let profile = popup_profile_bytes(&kind, tab_profile);
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title(forced_title.unwrap_or_else(|| popup_title(&kind)))
-        .inner_size(560.0, 720.0);
+        .inner_size(560.0, 720.0)
+        .disable_drag_drop_handler();
     #[cfg(target_os = "macos")]
     {
         builder = builder.profile_identifier(profile);
@@ -2529,7 +2557,11 @@ fn spawn_one_webview(
     let win_for_link = window_label.to_string();
     let app_for_nav = app.clone();
     let win_for_nav = window_label.to_string();
-    let mut child_builder = WebviewBuilder::new(label, WebviewUrl::External(url));
+    // v0.10.0 drag/drop: sin handler nativo de Tauri, el drop de
+    // archivos/imágenes llega como HTML5 al contenedor (muse.ai
+    // lo adjunta igual que en navegador). Con handler, Tauri lo
+    // interceptaba y la imagen nunca caía en el contenedor.
+    let mut child_builder = WebviewBuilder::new(label, WebviewUrl::External(url)).disable_drag_drop_handler();
     #[cfg(target_os = "macos")]
     {
         child_builder = child_builder.profile_identifier(profile);
@@ -8218,6 +8250,7 @@ pub fn run() {
                         &win.label,
                         WebviewUrl::App("index.html".into()),
                     )
+                    .disable_drag_drop_handler()
                     .title(window_title(win))
                     .inner_size(1400.0, 900.0)
                     .min_inner_size(800.0, 600.0)

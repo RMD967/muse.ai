@@ -1663,7 +1663,7 @@ window.addEventListener('resize', () => {
   (window as unknown as {__rz?: number}).__rz = window.setTimeout(() => {
     void refreshLayout();
     void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
-  }, 400);
+  }, 250); // v0.10.0 settle más corto; nativo ya sigue en vivo
 });
 void refreshLayout();
 // v0.6.21: sin flotador que espejar, sondeo tranquilo cada 4s
@@ -3838,6 +3838,11 @@ window.addEventListener('keydown', (event) => {
     (key === 'b' ? broadcastTextEl : searchTabEl).focus();
   }
   if (key === 'l') { event.preventDefault(); void toggleList(); }
+  // v0.10.0 atajos: Cmd/Ctrl+1..9 enfoca contenedor N visible.
+  if (/^[1-9]$/.test(key)) {
+    const tab = visibleTabs()[Number(key) - 1];
+    if (tab) { event.preventDefault(); void tabAction('set_focus', { label: tab.label }, `Enfocado: ${displayName(tab)}`); }
+  }
 });
 
 /** Grupos persistentes + paneles en ventana aparte (v0.6.15). */
