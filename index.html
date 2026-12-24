@@ -191,19 +191,7 @@
       </p>
     </main>
 
-    <nav id="bottom-dock" class="bottom-dock" aria-label="Acciones rápidas">
-      <button type="button" data-dock="usage" title="Actualizar % de uso de todos">% Uso</button>
-      <button type="button" data-dock="cards" title="Tarjetas">⊞ Tarjetas</button>
-      <button type="button" data-dock="list" title="Lista de bots">Lista</button>
-      <button type="button" data-dock="groups" title="Grupos">👥 Grupos</button>
-      <button type="button" data-dock="tools" title="Herramientas">Herramientas</button>
-      <button type="button" data-dock="live" title="Live">🔴 Live</button>
-      <button type="button" data-dock="all" title="Todas las tabs">↩ Todas</button>
-      <button type="button" id="dock-language" title="Cambiar idioma / Switch language">EN</button>
-      <span class="dock-spacer"></span>
-      <button type="button" data-dock="up" title="Subir una fila">▲ Subir</button>
-      <button type="button" data-dock="down" title="Bajar una fila">▼ Bajar</button>
-    </nav>
+    <!-- Sin dock global (Damian 2026-12-23): el footer va en cada contenedor. -->
     <!-- Selector de links externos (v0.6.1): popups/window.open de las
          pestañas preguntan dónde abrirse. -->
     <div id="link-dialog" class="link-dialog" hidden>
@@ -219,6 +207,18 @@
         <button id="link-open-new">Pestaña nueva en Muse Hub</button>
         <button id="link-copy">Copiar link</button>
         <button id="link-cancel" class="danger">Cancelar</button>
+      </div>
+    </div>
+
+    <!-- Recuperación tras crash (2026-12-23): selector de ventanas
+         guardadas con conteo, en vez de abrir la última en silencio. -->
+    <div id="recovery-dialog" class="link-dialog" hidden>
+      <div class="link-dialog-box recovery-box" role="dialog" aria-modal="true" aria-labelledby="recovery-title">
+        <h2 id="recovery-title">La app se cerró sin guardar</h2>
+        <p id="recovery-warning" class="recovery-warning" hidden></p>
+        <p class="group-hint">Tus ventanas guardadas siguen aquí, nada se borró. Elige cuál abrir:</p>
+        <div id="recovery-list" class="recovery-list"></div>
+        <button id="recovery-stay" class="primary">Quedarme en esta ventana</button>
       </div>
     </div>
 
@@ -407,7 +407,7 @@
       <div class="boot-card">
         <img id="boot-logo-img" class="boot-logo-img" alt="Muse Hub" width="132" height="132" />
         <div class="boot-logo">Muse Hub</div>
-        <p id="boot-version" class="boot-version">v0.12.0</p>
+        <p id="boot-version" class="boot-version">v0.13.0</p>
         <p class="boot-title">Abriendo contenedores…</p>
         <div class="boot-bar" aria-hidden="true"><div id="boot-bar-fill" class="boot-bar-fill"></div></div>
         <p id="boot-progress-text" class="boot-progress-text">Preparando…</p>

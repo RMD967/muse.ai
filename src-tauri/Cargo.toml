@@ -1,6 +1,6 @@
 [package]
 name = "muse-hub"
-version = "0.12.0"
+version = "0.13.0"
 description = "Muse Hub: una ventana con una cuadrícula de pestañas, cada una con sus propias cookies."
 edition = "2021"
 

@@ -140,8 +140,8 @@ button.danger {
   top: var(--control-bar-height);
   left: 0;
   right: 0;
-  bottom: 46px;
-  /* v0.6.5: nada de la cuadrícula se sale a tapar la barra superior. */
+  bottom: 0;
+  /* Sin dock global: la cuadrícula llega hasta abajo; cada contenedor trae su footer. */
   overflow: hidden;
 }
 
@@ -1148,10 +1148,6 @@ body:not(.toolkit-collapsed) .message{flex:1 1 40px!important;min-width:0}
 body.panel-window .boot-splash{display:none!important}
 
 /* Dock inferior + splash lleno + placeholder carga (sin deadspace) */
-.bottom-dock{position:fixed;left:0;right:0;bottom:0;height:46px;z-index:30;display:flex;align-items:center;gap:8px;padding:5px 10px;background:#1e1b3a;border-top:1px solid #3a3760}
-.bottom-dock button{padding:7px 12px;font-size:13.5px;border-radius:9px}
-.dock-spacer{flex:1}
-body.panel-window .bottom-dock{display:none!important}
 body.panel-window .grid-area{bottom:0}
 .tab-frame{background:#1e1b3a}
 .tab-frame::after{content:attr(data-loading);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#b9b4d9;font-weight:700;font-size:15px;pointer-events:none}
@@ -1232,3 +1228,138 @@ body::before{content:'';position:fixed;inset:0;background:var(--tonakayo-og-bg) 
   .tab-title{max-width:38vw}
 }
 @media (prefers-reduced-motion:reduce){.boot-video{display:none}}
+
+/* ============================================================
+   2026-12-23 (Damian): footer por contenedor, chip simple,
+   tableta de verdad y pulido UX/UI flat.
+   Sólido #191830 / #A259FF, sin gradientes ni glow.
+   ============================================================ */
+html,body{overflow-x:hidden}
+body{background:#191830}
+/* Foco visible siempre (teclado y tableta con teclado). */
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{
+  outline:3px solid #fff;outline-offset:1px;
+}
+/* Sin glow: sombras planas fuera en tarjetas/tooltip/diálogos. */
+.control-bar,.tabs-menu,#panel-toast,.boot-card{box-shadow:none}
+#hub-tooltip{
+  background:#232040;color:#fff;border:2px solid #A259FF;border-radius:10px;
+  box-shadow:none;font-size:14px;font-weight:700;padding:8px 12px;max-width:min(360px,90vw);
+}
+/* Chip de uso simple "32% · 3/7": verde discreto si va bien,
+   ROJO si el % va por encima de lo esperado al día del ciclo. */
+.usage-chip.pace-ok{color:#8affc1!important;border-color:#1f7a4d!important;background:#0f2a1c!important}
+.usage-chip.pace-over{color:#fff!important;border-color:#ff3b57!important;background:#b3122e!important}
+/* Footer por contenedor: franja sólida al fondo de la celda,
+   encima de la cual termina el webview (reserva en Rust). */
+.cell-footer{
+  position:absolute;z-index:6;display:flex;align-items:stretch;gap:4px;
+  padding:4px 6px;box-sizing:border-box;overflow:hidden;
+  background:#1e1b3a;border:1px solid #3a3760;border-top:2px solid #A259FF;
+  border-radius:0 0 8px 8px;
+}
+.cell-footer-btn{
+  flex:1 1 0;min-width:0;display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  padding:0 4px;border-radius:8px;border:1px solid #3a3760;background:#232040;color:#f2f0ff;
+  font-size:12px;font-weight:700;white-space:nowrap;cursor:pointer;
+}
+.cell-footer-btn:hover{border-color:#A259FF}
+.cell-footer-btn:active{background:#A259FF;color:#fff}
+.cell-footer-icon{font-size:13px;line-height:1}
+.cell-footer-text{overflow:hidden;text-overflow:ellipsis}
+.cell-footer.narrow .cell-footer-text{display:none}
+.cell-footer.tiny{gap:2px;padding:4px 3px}
+.cell-footer.tiny .cell-footer-btn{padding:0 2px;font-size:11px}
+/* Cargando claro: spinner CSS + texto con salida si tarda. */
+.tab-frame::after{
+  content:attr(data-loading);padding:24px;text-align:center;line-height:1.5;
+}
+.tab-frame::before{
+  content:'';position:absolute;left:50%;top:calc(50% - 52px);width:34px;height:34px;
+  margin-left:-17px;border-radius:50%;border:4px solid #3a3760;border-top-color:#A259FF;
+  animation:hub-spin .9s linear infinite;pointer-events:none;
+}
+@keyframes hub-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.tab-frame::before{animation:none}}
+
+/* ---------- Tableta (≤1180px): prioridad Damian ----------
+   Toolbar máximo 2 filas, targets 44px, SIN scroll horizontal
+   (antes .tool-row tenía overflow-x:auto y filas de 38px con
+   botones de 44px que se recortaban). Secundarios fuera: viven
+   en Herramientas/Más y en el footer de cada contenedor. */
+@media (max-width:1180px){
+  body:not(.toolkit-collapsed) .control-bar{
+    height:auto!important;max-height:none!important;overflow:hidden!important;
+    flex-direction:column!important;flex-wrap:nowrap!important;
+  }
+  body:not(.toolkit-collapsed) .tool-row{
+    display:flex!important;flex:0 0 48px!important;height:48px;min-height:48px;
+    flex-wrap:nowrap!important;overflow:hidden!important;align-items:center;gap:6px;
+  }
+  .control-bar button,.control-bar input,.control-bar select{
+    min-height:44px!important;font-size:14px;
+  }
+  .control-bar .brand,.control-bar .subtitle,.control-bar .cat-label,
+  .control-bar .preset-word,.control-bar .zoom-word,.control-bar .status-word,
+  .control-bar .quick-actions,.control-bar .message,
+  #group-window-select,#open-groups,.drip-delay{display:none!important}
+  /* Fila 1 tableta: colapsar, URL, abrir, tamaño/columnas/filas, zoom, contador/cerrar. */
+  #url{flex:1 1 120px;min-width:80px}
+  .global-zoom button{min-width:44px;padding:0 6px}
+  #zoom-all-reset{min-width:52px!important}
+  .scroll-arrows{display:none!important} /* Subir/Bajar viven en el footer */
+  /* Fila 2 tableta: mensaje, enviar, todas, buscar, grupo, tarjetas/lista/herramientas/%/live/EN. */
+  #broadcast-text{flex:1 1 140px;min-width:90px}
+  #search-tab{flex:0 1 150px;min-width:90px}
+  select.group-select{max-width:150px}
+  /* Header de contenedor táctil: botones 40px dentro de la
+     franja de 94px (2 filas de 40 + gaps), nombre legible. */
+  .tab-header .tab-row{flex:0 0 40px!important;height:40px}
+  .tab-row button.tab-btn{width:40px;min-width:40px;height:40px;font-size:14px}
+  .tab-row button.tabs-menu-btn{width:auto;min-width:64px;height:40px;font-size:12px}
+  .tab-row button.usage-chip{height:32px;min-width:64px;font-size:12px;padding:0 8px}
+  .tab-row input.tab-pos{width:40px;height:40px}
+  .tab-row .tab-title{font-size:15px}
+  .tab-row .tab-url{min-height:40px;font-size:13px}
+  /* Footer por contenedor táctil completo. */
+  .cell-footer{padding:0 6px;align-items:center}
+  .cell-footer-btn{min-height:44px;height:44px;font-size:13px}
+  .cell-footer-icon{font-size:15px}
+}
+@media (max-width:880px){
+  /* 768/834 vertical: fuera lo prescindible, queda lo esencial. */
+  .global-zoom,#preset,.columns-label,[data-tool="rows"],#open-more{display:none!important}
+  #search-tab{display:none!important} /* buscar sigue con Ctrl/Cmd+F y en Lista */
+  select.group-select{max-width:120px}
+  .control-bar button{padding:0 8px}
+}
+@media (max-width:1180px) and (orientation:portrait){
+  .tab-title{max-width:none}
+}
+/* Tableta fila 2 sin recorte: duplicados que ya viven en el
+   footer de cada contenedor salen de la toolbar según ancho. */
+@media (max-width:1180px){#open-more{display:none!important}}
+@media (max-width:1024px){#search-tab{display:none!important}}
+@media (max-width:880px){
+  #toggle-cards,#toggle-list,#back-all-tabs,#open-live{display:none!important}
+}
+@media (max-width:1180px){
+  /* Colapsada perfecta también en tableta: una franja, sin recorte. */
+  body.toolkit-collapsed .control-bar{height:44px!important;max-height:44px;overflow:hidden}
+  body.toolkit-collapsed .control-bar button{min-height:36px!important}
+}
+
+/* Recuperación tras crash (2026-12-23): encima del splash (z 200). */
+#recovery-dialog { z-index: 300; }
+.recovery-box { width: min(520px, 94vw); max-height: 92vh; }
+.recovery-warning {
+  margin: 0; padding: 10px 12px; border-radius: 8px;
+  background: #3a0d1e; border: 1px solid #b3122e; color: #ffd7e0; font-size: 14px;
+}
+.recovery-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+.recovery-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  text-align: left; min-height: 48px;
+}
+.recovery-row .recovery-count { color: #C9A4FF; font-size: 13px; white-space: nowrap; }
+.recovery-row.suggested { border-color: #fff; box-shadow: inset 0 0 0 1px #A259FF; }

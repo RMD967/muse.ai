@@ -57,9 +57,16 @@ use tauri::{
 /// --control-bar-height / TOOLKIT_*_H en el frontend.
 const CONTROL_BAR_EXPANDED: f64 = 92.0;
 const CONTROL_BAR_COLLAPSED: f64 = 40.0;
-/// Dock inferior de iconos (Uso/Tarjetas/Lista/Grupos/...): ocupa
-/// la franja muerta de abajo; la cuadrícula termina encima de él.
-const BOTTOM_DOCK_HEIGHT: f64 = 46.0;
+/// Footer POR CONTENEDOR (Damian 2026-12-23 15:53): ya no hay
+/// dock global abajo; cada celda reserva esta franja al fondo
+/// para su footer HTML (Uso/Tarjetas/Lista/Grupos/Herramientas/
+/// Live/Todas/EN/Subir/Bajar) y el webview nativo termina encima
+/// de él, sin taparlo. 44px = target táctil en tableta.
+/// Coincide con CELL_FOOTER_HEIGHT en main.ts.
+const CELL_FOOTER_HEIGHT: f64 = 44.0;
+/// Celdas más bajas que esto (pila lateral de enfoque, filas
+/// mínimas) no llevan footer: la franja comería el webview.
+const CELL_FOOTER_MIN_CELL_H: f64 = 300.0;
 
 fn control_bar_height_win(win: &WindowState) -> f64 {
     if win.bar_h_measured.is_finite() && win.bar_h_measured >= 36.0 {
@@ -299,6 +306,15 @@ struct WindowState {
     /// container 3); al cerrar vuelve exacto. No se persiste.
     #[serde(skip)]
     menu_overlay: Option<(String, f64)>,
+    /// Overlay HTML abierto (tooltip/help card, Damian
+    /// 2026-12-23 "se esconde atrás del contenedor"): rect en
+    /// coordenadas de ventana. Los webviews nativos pintan
+    /// SIEMPRE encima del HTML (z-index no aplica entre capas
+    /// nativas), así que relayout recorta/achica el webview que
+    /// intersecte el overlay para que el HTML se vea completo.
+    /// No se persiste.
+    #[serde(skip)]
+    html_overlay: Option<(f64, f64, f64, f64)>,
 }
 
 impl WindowState {
@@ -322,6 +338,7 @@ impl WindowState {
             bar_h_measured: 0.0,
             solo_origin: String::new(),
             menu_overlay: None,
+            html_overlay: None,
         }
     }
     fn free_slot(&self) -> Option<u64> {
@@ -776,22 +793,93 @@ fn state_path(app: &AppHandle) -> Option<std::path::PathBuf> {
     Some(dir.join("state.json"))
 }
 
+/// Backups rotativos con fecha (incidente 2026-12-23: el único
+/// state.json.bak se sobrescribía en CADA guardado; un estado malo
+/// guardado dos veces borraba el bueno). Ahora: .bak sigue siendo el
+/// paso anterior, y además un backup con fecha en backups/ como
+/// máximo cada 10 min, conservando los últimos 10. load_state cae a
+/// ellos si principal y .bak fallan.
+const DATED_BACKUP_EVERY_SECS: u64 = 600;
+const DATED_BACKUP_KEEP: usize = 10;
+
+fn dated_backup_name(epoch_secs: u64) -> String {
+    format!("state-backup-{epoch_secs:010}.json")
+}
+
+fn should_dated_backup(last: u64, now: u64) -> bool {
+    last == 0 || now.saturating_sub(last) >= DATED_BACKUP_EVERY_SECS
+}
+
+/// De una lista de nombres de backup, cuáles sobran (los más viejos)
+/// para conservar `keep`. Orden lexicográfico = cronológico por el
+/// epoch con ceros a la izquierda.
+fn backups_to_prune(names: &[String], keep: usize) -> Vec<String> {
+    let mut sorted: Vec<String> = names
+        .iter()
+        .filter(|n| n.starts_with("state-backup-") && n.ends_with(".json"))
+        .cloned()
+        .collect();
+    sorted.sort();
+    let excess = sorted.len().saturating_sub(keep);
+    sorted.into_iter().take(excess).collect()
+}
+
+fn rotate_dated_backup(path: &std::path::Path) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = now_secs();
+    if !should_dated_backup(LAST.load(Ordering::Relaxed), now) {
+        return;
+    }
+    let Some(dir) = path.parent().map(|d| d.join("backups")) else { return };
+    if std::fs::create_dir_all(&dir).is_err() || !path.exists() {
+        return;
+    }
+    if std::fs::copy(path, dir.join(dated_backup_name(now))).is_err() {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let names: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        for name in backups_to_prune(&names, DATED_BACKUP_KEEP) {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+}
+
 fn save_state(app: &AppHandle, state: &AppState) {
     // Escritura atómica (v0.6.5): si la app crashea a mitad de guardar,
     // state.json no queda corrupto y no entra en loop de crash al abrir.
     // v0.7.7: antes de reemplazar, el state.json bueno anterior queda
     // en state.json.bak; si el principal se corrompe/borra, al abrir
     // se recupera del backup y no se pierden las pestañas.
+    // Optimización 2026-12-23: persist() se llama muchísimo (cada
+    // acción/sondeo con cambio); si el JSON es idéntico al último
+    // guardado no se toca disco, y el .bak se copia sin leer+parsear
+    // el estado completo en cada guardado (antes O(tamaño) por save).
+    use std::hash::{Hash, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_HASH: AtomicU64 = AtomicU64::new(0);
     if let Some(path) = state_path(app) {
         if let Ok(json) = serde_json::to_string_pretty(state) {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            json.hash(&mut hasher);
+            let hash = hasher.finish();
+            if hash != 0 && LAST_HASH.load(Ordering::Relaxed) == hash && path.exists() {
+                return;
+            }
             let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                if let Ok(prev) = std::fs::read_to_string(&path) {
-                    if serde_json::from_str::<AppState>(&prev).is_ok() {
-                        let _ = std::fs::write(path.with_extension("json.bak"), prev);
-                    }
+            if std::fs::write(&tmp, &json).is_ok() {
+                if path.exists() {
+                    rotate_dated_backup(&path);
+                    let _ = std::fs::copy(&path, path.with_extension("json.bak"));
                 }
-                let _ = std::fs::rename(&tmp, &path);
+                if std::fs::rename(&tmp, &path).is_ok() {
+                    LAST_HASH.store(hash, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -1023,9 +1111,26 @@ fn sanitize_avatar_url(raw: &str) -> String {
 
 fn load_state(app: &AppHandle) -> AppState {
     if let Some(path) = state_path(app) {
-        // Principal primero; si falta o está corrupto, el backup
-        // (v0.7.7) recupera ventanas/pestañas/historial.
-        for candidate in [path.clone(), path.with_extension("json.bak")] {
+        // Principal primero; si falta o está corrupto, el .bak
+        // (v0.7.7) y luego los backups rotativos con fecha, del más
+        // nuevo al más viejo (2026-12-23).
+        let mut candidates = vec![path.clone(), path.with_extension("json.bak")];
+        if let Some(dir) = path.parent().map(|d| d.join("backups")) {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                let mut dated: Vec<std::path::PathBuf> = entries
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().starts_with("state-backup-"))
+                            .unwrap_or(false)
+                    })
+                    .collect();
+                dated.sort();
+                dated.reverse();
+                candidates.extend(dated);
+            }
+        }
+        for candidate in candidates {
             if let Ok(text) = std::fs::read_to_string(&candidate) {
                 if let Ok(state) = serde_json::from_str::<AppState>(&text) {
                     return sanitize_state(state);
@@ -1162,12 +1267,29 @@ fn cell_rects_grid(
     // Custom explícito); igual que main.ts.
     // v0.7.9: Columnas 2-6 elegidas por Damian mandan sobre el
     // preset/ancho mínimo: 4 = exactamente 4 a lo ancho.
-    let cols = if (1..=20).contains(&columns) {
+    let cols_wanted = if (1..=20).contains(&columns) {
         (columns as usize).min(n)
     } else if custom.is_some() {
         wanted_cols
     } else {
-        wanted_cols.min(((width / MIN_CELL_WIDTH).floor() as usize).max(1)).min(if width <= 1180.0 { if width < area_height { 1 } else { 2 } } else { 20 }) // v0.12 iPad
+        wanted_cols.min(((width / MIN_CELL_WIDTH).floor() as usize).max(1))
+    };
+    // Tableta (Damian 2026-12-23 "sigue sin verse bien en
+    // tableta"): en ≤1180px mandan 1 columna vertical / 2
+    // horizontal AUNQUE haya Columnas explícitas guardadas de
+    // escritorio (5 columnas en iPad = contenedores ilegibles
+    // encimados). El ajuste guardado no se toca; solo se topa
+    // la geometría en este ancho. Igual en main.ts.
+    let cols = if width <= 1180.0 {
+        cols_wanted.min(if width < area_height { 1 } else { 2 }).max(1)
+    } else if width <= 1366.0 {
+        // iPad Pro horizontal (1194/1366): nunca celdas <320px
+        // aunque Columnas guardadas digan 5-6.
+        cols_wanted
+            .min(((width / MIN_CELL_WIDTH).floor() as usize).max(1))
+            .max(1)
+    } else {
+        cols_wanted
     };
     let rows = n.div_ceil(cols);
     let cell_w = width / cols as f64;
@@ -1674,7 +1796,7 @@ fn compute_geometry(win: &WindowState, width: f64, height: f64) -> Option<GridGe
     if !width.is_finite() || !height.is_finite() || width < 50.0 || height < bar_h + 50.0 {
         return None;
     }
-    let area_height = (height - bar_h - BOTTOM_DOCK_HEIGHT).max(0.0);
+    let area_height = (height - bar_h).max(0.0);
     let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
     let visible = visible_tabs(win);
     let focused = win
@@ -1810,7 +1932,14 @@ fn webview_rect_overlay(
     let y = (geom.bar_h + header_top + cell.header_h - GAP / 2.0 + 2.0)
         .max(geom.bar_h + cell.header_h - GAP / 2.0 + 2.0)
         + extra_top.max(0.0);
-    let bottom = (geom.bar_h + cell_bottom - GAP / 2.0).min(window_height - BOTTOM_DOCK_HEIGHT);
+    // Footer por contenedor: el webview termina ENCIMA de la
+    // franja del footer HTML (misma regla que el header arriba).
+    let footer_h = if cell.focused_side || cell.h < CELL_FOOTER_MIN_CELL_H {
+        0.0
+    } else {
+        CELL_FOOTER_HEIGHT
+    };
+    let bottom = (geom.bar_h + cell_bottom - GAP / 2.0 - footer_h).min(window_height);
     let x = (cell.x + GAP / 2.0).max(0.0);
     let right = (cell.x + cell.w - GAP / 2.0).min(geom.grid_width);
     let w = right - x;
@@ -1827,6 +1956,39 @@ fn webview_rect_overlay(
 /// normal (no always-on-top, no visible en todos los Spaces) y sin
 /// protección de contenido, para que macOS capture normal sin
 /// ocultar nada. Una vez por ventana.
+/// Recorta un rect de webview para NO tapar un overlay HTML
+/// (tooltip/help card): si intersectan, se queda con el segmento
+/// libre más grande (arriba/abajo/izquierda/derecha del overlay).
+/// None si no queda segmento usable (webview se oculta mientras
+/// el overlay está abierto). Función pura testeada.
+fn avoid_overlay(
+    rect: (f64, f64, f64, f64),
+    overlay: Option<(f64, f64, f64, f64)>,
+) -> Option<(f64, f64, f64, f64)> {
+    let (x, y, w, h) = rect;
+    let Some((ox, oy, ow, oh)) = overlay else {
+        return Some(rect);
+    };
+    if ![ox, oy, ow, oh].iter().all(|v| v.is_finite()) || ow <= 0.0 || oh <= 0.0 {
+        return Some(rect);
+    }
+    let (r, b, orr, ob) = (x + w, y + h, ox + ow, oy + oh);
+    if orr <= x || ox >= r || ob <= y || oy >= b {
+        return Some(rect);
+    }
+    // Segmentos libres: arriba, abajo, izquierda, derecha.
+    let candidates = [
+        (x, y, w, oy - y),
+        (x, ob, w, b - ob),
+        (x, y, ox - x, h),
+        (orr, y, r - orr, h),
+    ];
+    candidates
+        .into_iter()
+        .filter(|c| c.2 >= 8.0 && c.3 >= 8.0)
+        .max_by(|a, b| (a.2 * a.3).partial_cmp(&(b.2 * b.3)).unwrap_or(std::cmp::Ordering::Equal))
+}
+
 fn normalize_window_level(window: &tauri::Window) {
     use std::collections::HashSet;
     use std::sync::OnceLock;
@@ -1871,6 +2033,11 @@ fn relayout(app: &AppHandle, window_label: &str) {
     if boot_active && boot_hidden {
         return;
     }
+    // Un solo lock de la cache de layout para todo el relayout
+    // (antes: lock/unlock por tab interna, decenas por pasada).
+    let mut cache_guard = layout_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(window) = app.get_window(window_label) else {
         return;
     };
@@ -1879,19 +2046,29 @@ fn relayout(app: &AppHandle, window_label: &str) {
         let state = app.state::<Mutex<AppState>>();
         let Ok(guard) = state.lock() else { return };
         match guard.windows.iter().find(|w| w.label == window_label) {
-            Some(w) => w.clone(),
+            Some(w) => {
+                // Clone ligero: relayout corre en cada scroll/resize
+                // y no usa notas ni avatar (data-uri de hasta 400 KB
+                // por contenedor); clonarlos era el costo oculto.
+                let mut light = w.clone();
+                for tab in light.tabs.iter_mut() {
+                    tab.notes.clear();
+                    tab.avatar_url.clear();
+                }
+                light
+            }
             None => return,
         }
     };
     if boot_active {
         for tab in &win.tabs {
             for (_, inner_label, _) in tab.all_inners() {
-                let already_hidden = layout_cache().lock().map(|c| c.get(&inner_label) == Some(&(0, 0, 0, 0, false))).unwrap_or(false);
+                let already_hidden = cache_guard.get(&inner_label) == Some(&(0, 0, 0, 0, false));
                 if !already_hidden {
                     if let Some(wv) = app.get_webview(&inner_label) {
                         let _ = wv.hide();
                     }
-                    if let Ok(mut cache) = layout_cache().lock() {
+                    { let cache = &mut *cache_guard;
                         cache.insert(inner_label, (0, 0, 0, 0, false));
                     }
                 }
@@ -1923,12 +2100,12 @@ fn relayout(app: &AppHandle, window_label: &str) {
             for (_, inner_label, _) in tab.all_inners() {
                 // v0.8.7: no mandar hide() a AppKit si la caché ya
                 // dice oculto (churn en cada relayout/scroll).
-                let already_hidden = layout_cache().lock().map(|c| c.get(&inner_label) == Some(&(0, 0, 0, 0, false))).unwrap_or(false);
+                let already_hidden = cache_guard.get(&inner_label) == Some(&(0, 0, 0, 0, false));
                 if !already_hidden {
                     if let Some(wv) = app.get_webview(&inner_label) {
                         let _ = wv.hide();
                     }
-                    if let Ok(mut cache) = layout_cache().lock() {
+                    { let cache = &mut *cache_guard;
                         cache.insert(inner_label, (0, 0, 0, 0, false));
                     }
                 }
@@ -1967,7 +2144,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
         // v0.9.10: invalidar solo los webviews de ESTA ventana (antes
         // se borraba la caché de todas las ventanas en cada cambio
         // atómico, forzando reposicionar también las demás).
-        if let Ok(mut cache) = layout_cache().lock() {
+        { let cache = &mut *cache_guard;
             for tab in &win.tabs {
                 for (_, inner_label, _) in tab.all_inners() {
                     cache.remove(&inner_label);
@@ -1985,12 +2162,12 @@ fn relayout(app: &AppHandle, window_label: &str) {
             if inner_label != active {
                 // v0.8.7: no mandar hide() a AppKit si la caché ya
                 // dice oculto (churn en cada relayout/scroll).
-                let already_hidden = layout_cache().lock().map(|c| c.get(&inner_label) == Some(&(0, 0, 0, 0, false))).unwrap_or(false);
+                let already_hidden = cache_guard.get(&inner_label) == Some(&(0, 0, 0, 0, false));
                 if !already_hidden {
                     if let Some(wv) = app.get_webview(&inner_label) {
                         let _ = wv.hide();
                     }
-                    if let Ok(mut cache) = layout_cache().lock() {
+                    { let cache = &mut *cache_guard;
                         cache.insert(inner_label, (0, 0, 0, 0, false));
                     }
                 }
@@ -2008,19 +2185,21 @@ fn relayout(app: &AppHandle, window_label: &str) {
         // el frontend pinta tarjetas con avatar/nombre/grupo.
         if win.cards_mode || cell.focused_side {
             // v0.9.3: no hide() repetido a AppKit si ya está oculto.
-            let already = layout_cache().lock().map(|c| c.get(&active) == Some(&(0,0,0,0,false))).unwrap_or(false);
+            let already = cache_guard.get(&active) == Some(&(0,0,0,0,false));
             if !already {
                 let _ = webview.hide();
-                if let Ok(mut cache) = layout_cache().lock() { cache.insert(active.clone(), (0,0,0,0,false)); }
+                cache_guard.insert(active.clone(), (0, 0, 0, 0, false));
             }
             continue;
         }
-        match webview_rect_overlay(cell, &geom, height, extra_top) {
+        match webview_rect_overlay(cell, &geom, height, extra_top)
+            .and_then(|rect| avoid_overlay(rect, win.html_overlay))
+        {
             None => {
-                let already = layout_cache().lock().map(|c| c.get(&active) == Some(&(0,0,0,0,false))).unwrap_or(false);
+                let already = cache_guard.get(&active) == Some(&(0,0,0,0,false));
                 if !already {
                     let _ = webview.hide();
-                    if let Ok(mut cache) = layout_cache().lock() {
+                    { let cache = &mut *cache_guard;
                         cache.insert(active.clone(), (0, 0, 0, 0, false));
                     }
                 }
@@ -2037,11 +2216,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
                     (h * 2.0).round() as i64,
                     true,
                 );
-                if layout_cache()
-                    .lock()
-                    .map(|c| c.get(&active) == Some(&key))
-                    .unwrap_or(false)
-                {
+                if cache_guard.get(&active) == Some(&key) {
                     continue;
                 }
                 // v0.8.1 SIN salto por caché y bounds ATÓMICOS:
@@ -2083,7 +2258,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
                         }
                     }
                 }
-                if let Ok(mut cache) = layout_cache().lock() {
+                { let cache = &mut *cache_guard;
                     cache.insert(
                         active.clone(),
                         (
@@ -2173,6 +2348,30 @@ async fn set_container_menu_overlay(
     if let Some(active) = active {
         invalidate_layout_cache(Some(&active));
     }
+    schedule_relayout(&app, &window_label);
+    Ok(())
+}
+
+/// Overlay HTML (tooltip/help card) abierto/cerrado: rect en
+/// coordenadas de ventana o None. Relayout recorta los webviews
+/// nativos que lo intersecten (avoid_overlay) para que el HTML
+/// quede SIEMPRE encima y completo; al cerrar, los webviews
+/// vuelven a su rect exacto. Sin esto la help card se escondía
+/// atrás del contenedor (los webviews nativos pintan encima del
+/// HTML sin importar z-index).
+#[tauri::command]
+async fn set_html_overlay(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    rect: Option<(f64, f64, f64, f64)>,
+) -> Result<(), String> {
+    with_window(&state, &window_label, |win| {
+        win.html_overlay = rect.filter(|r| {
+            [r.0, r.1, r.2, r.3].iter().all(|v| v.is_finite()) && r.2 > 0.0 && r.3 > 0.0
+        });
+    })?;
+    invalidate_layout_cache(None);
     schedule_relayout(&app, &window_label);
     Ok(())
 }
@@ -2770,6 +2969,114 @@ fn startup_window_labels(state: &AppState) -> Vec<String> {
         vec![state.last_window_label.clone()]
     } else {
         vec!["main".to_string()]
+    }
+}
+
+/// Recuperación tras crash (incidente 2026-12-23): al reabrir tras
+/// una salida no limpia, el frontend muestra un selector de ventanas
+/// guardadas con conteo de contenedores en vez de abrir la última en
+/// silencio (Damian vio "solo 6" porque la última era Soporte Tona,
+/// 26 contenedores sin nombre; sus 25 bots vivían en otra ventana).
+/// También avisa si la ventana restaurada es mayormente contenedores
+/// sin nombre/cuenta habiendo otra con bots nombrados.
+#[derive(Clone, Serialize)]
+struct SavedWindowInfo {
+    label: String,
+    title: String,
+    tabs: usize,
+    named: usize,
+    unnamed: usize,
+}
+
+#[derive(Clone, Serialize)]
+struct StartupRecovery {
+    unclean_exit: bool,
+    safe_mode: bool,
+    restored_label: String,
+    warning: Option<String>,
+    suggested_label: Option<String>,
+    windows: Vec<SavedWindowInfo>,
+}
+
+fn tab_is_named(tab: &TabInfo) -> bool {
+    !tab.name.trim().is_empty() || !tab.account.trim().is_empty()
+}
+
+fn build_startup_recovery(
+    state: &AppState,
+    restored_label: &str,
+    unclean_exit: bool,
+    safe_mode: bool,
+) -> StartupRecovery {
+    let windows: Vec<SavedWindowInfo> = state
+        .windows
+        .iter()
+        .filter(|w| !w.tabs.is_empty() || w.label == "main")
+        .map(|w| {
+            let named = w.tabs.iter().filter(|t| tab_is_named(t)).count();
+            SavedWindowInfo {
+                label: w.label.clone(),
+                title: if w.title.trim().is_empty() {
+                    window_title(w)
+                } else {
+                    w.title.clone()
+                },
+                tabs: w.tabs.len(),
+                named,
+                unnamed: w.tabs.len() - named,
+            }
+        })
+        .collect();
+    let restored = windows.iter().find(|w| w.label == restored_label);
+    let best_other = windows
+        .iter()
+        .filter(|w| w.label != restored_label)
+        .max_by_key(|w| w.named);
+    let (warning, suggested_label) = match (restored, best_other) {
+        (Some(r), Some(other))
+            if r.tabs >= 4
+                && r.unnamed * 2 > r.tabs
+                && other.named >= 4
+                && other.named > r.named =>
+        {
+            (
+                Some(format!(
+                    "La ventana restaurada ({}) trae {} contenedores y {} sin nombre/sesión.                      Tus bots con nombre están en {} ({} nombrados). Nada se borró.",
+                    r.title, r.tabs, r.unnamed, other.title, other.named
+                )),
+                Some(other.label.clone()),
+            )
+        }
+        _ => (None, None),
+    };
+    StartupRecovery {
+        unclean_exit,
+        safe_mode,
+        restored_label: restored_label.to_string(),
+        warning,
+        suggested_label,
+        windows,
+    }
+}
+
+fn startup_recovery() -> &'static Mutex<Option<StartupRecovery>> {
+    use std::sync::OnceLock;
+    static RECOVERY: OnceLock<Mutex<Option<StartupRecovery>>> = OnceLock::new();
+    RECOVERY.get_or_init(|| Mutex::new(None))
+}
+
+/// El frontend de la ventana restaurada pide esto al arrancar; si
+/// hubo salida no limpia o aviso de ventana sin nombres, muestra el
+/// selector. Al cerrarlo llama dismiss para no repetirlo.
+#[tauri::command]
+async fn get_startup_recovery() -> Option<StartupRecovery> {
+    startup_recovery().lock().ok().and_then(|g| g.clone())
+}
+
+#[tauri::command]
+async fn dismiss_startup_recovery() {
+    if let Ok(mut guard) = startup_recovery().lock() {
+        *guard = None;
     }
 }
 
@@ -3793,7 +4100,7 @@ async fn set_scroll(
             };
             (
                 (inner.width as f64 / scale - SCROLLBAR_WIDTH).max(0.0),
-                (inner.height as f64 / scale - collapsed - BOTTOM_DOCK_HEIGHT).max(0.0),
+                (inner.height as f64 / scale - collapsed).max(0.0),
             )
         }
         None => (0.0, 0.0),
@@ -3851,7 +4158,7 @@ async fn scroll_grid_by(
             .map(|w| control_bar_height_win(w))
             .unwrap_or(CONTROL_BAR_EXPANDED)
     };
-    let area_height = (inner.height as f64 / scale - collapsed - BOTTOM_DOCK_HEIGHT).max(0.0);
+    let area_height = (inner.height as f64 / scale - collapsed).max(0.0);
     // v0.7.1: mismo ancho útil que relayout (sin scrollbar principal).
     let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
     let applied = with_window(&state, &window_label, |win| {
@@ -8453,6 +8760,24 @@ pub fn run() {
             // suspende el resto (sesiones intactas, ▶ reanuda).
             let startup_marker = app.path().app_data_dir().ok().map(|d| d.join("startup.pending"));
             let safe_mode = startup_marker.as_ref().map(|m| m.exists()).unwrap_or(false);
+            // Salida no limpia (2026-12-23): app.running vive TODA la
+            // sesión y solo se borra en salida limpia (RunEvent::Exit).
+            // Antes solo existía startup.pending (30 s): un crash a
+            // los 5 min no se detectaba y al reabrir se restauraba la
+            // última ventana en silencio (incidente "solo 6").
+            let running_marker = app.path().app_data_dir().ok().map(|d| d.join("app.running"));
+            let unclean_exit = safe_mode
+                || running_marker.as_ref().map(|m| m.exists()).unwrap_or(false);
+            if let Some(marker) = &running_marker {
+                if let Some(parent) = marker.parent() { let _ = std::fs::create_dir_all(parent); }
+                let _ = std::fs::write(marker, b"running");
+                if let Ok(mut slot) = running_marker_path().lock() {
+                    *slot = Some(marker.clone());
+                }
+            }
+            if unclean_exit && !safe_mode {
+                hub_log(app.handle(), "salida anterior no limpia: se ofrece selector de ventanas guardadas");
+            }
             if let Some(marker) = &startup_marker {
                 if let Some(parent) = marker.parent() { let _ = std::fs::create_dir_all(parent); }
                 let _ = std::fs::write(marker, b"pending");
@@ -8475,8 +8800,15 @@ pub fn run() {
             // nace suspendido y se despierta solo, 1 cada 5s desde
             // los 20s. Restaurar 50 muse.ai a la vez crasheaba.
             let startup_cap = if safe_mode { 8 } else { 12 };
+            // Solo se suspende en ventanas que SE VAN A ABRIR: antes
+            // el cap mutaba también ventanas dormidas y el persist
+            // del wake les dejaba pestañas suspendidas guardadas.
+            let to_open_early = startup_window_labels(&restored);
             let mut wake_queue: Vec<(String, String, String)> = Vec::new();
             for win in restored.windows.iter_mut() {
+                if !to_open_early.contains(&win.label) {
+                    continue;
+                }
                 for (i, tab) in win.tabs.iter_mut().enumerate() {
                     if i >= startup_cap && !tab.suspended {
                         tab.suspended = true;
@@ -8489,7 +8821,8 @@ pub fn run() {
                 let wake_app = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(20));
-                    for (win_label, tab_label, url) in wake_queue {
+                    let total_wake = wake_queue.len();
+                    for (wake_i, (win_label, tab_label, url)) in wake_queue.into_iter().enumerate() {
                         let h = wake_app.clone();
                         let wl = win_label.clone();
                         let tl = tab_label.clone();
@@ -8506,13 +8839,30 @@ pub fn run() {
                                     let _ = wv.navigate(target);
                                 }
                             }
-                            persist(&h);
+                            // Persist por lotes: antes cada despertar
+                            // reescribía state.json completo.
+                            if wake_i % 6 == 5 || wake_i + 1 == total_wake {
+                                persist(&h);
+                            }
                         });
-                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        std::thread::sleep(std::time::Duration::from_secs(4));
                     }
                 });
             }
             let to_open = startup_window_labels(&restored);
+            // Selector/aviso de recuperación: solo si hubo crash o la
+            // ventana restaurada es casi toda sin nombre habiendo otra
+            // con bots nombrados. En arranque limpio normal, None.
+            {
+                let restored_label = to_open.last().cloned().unwrap_or_else(|| "main".into());
+                let recovery =
+                    build_startup_recovery(&restored, &restored_label, unclean_exit, safe_mode);
+                if recovery.unclean_exit || recovery.warning.is_some() {
+                    if let Ok(mut slot) = startup_recovery().lock() {
+                        *slot = Some(recovery);
+                    }
+                }
+            }
             let windows = restored.windows.clone();
             match app.state::<Mutex<AppState>>().lock() {
                 Ok(mut g) => *g = restored,
@@ -8580,9 +8930,12 @@ pub fn run() {
             set_scroll,
             relayout_window,
             get_boot_progress,
+            get_startup_recovery,
+            dismiss_startup_recovery,
             dismiss_boot_splash,
             set_container_webview_visible,
             set_container_menu_overlay,
+            set_html_overlay,
             scroll_grid_by,
             open_external,
             navigate_tab,
@@ -8658,8 +9011,25 @@ pub fn run() {
             live::live_open_privacy,
             get_layout
         ])
-        .run(tauri::generate_context!())
-        .expect("error al iniciar Muse Hub");
+        .build(tauri::generate_context!())
+        .expect("error al iniciar Muse Hub")
+        .run(|_app, event| {
+            // Salida limpia: borrar app.running para que el próximo
+            // arranque no se marque como crash.
+            if let tauri::RunEvent::Exit = event {
+                if let Ok(slot) = running_marker_path().lock() {
+                    if let Some(marker) = slot.as_ref() {
+                        let _ = std::fs::remove_file(marker);
+                    }
+                }
+            }
+        });
+}
+
+fn running_marker_path() -> &'static Mutex<Option<std::path::PathBuf>> {
+    use std::sync::OnceLock;
+    static PATH: OnceLock<Mutex<Option<std::path::PathBuf>>> = OnceLock::new();
+    PATH.get_or_init(|| Mutex::new(None))
 }
 
 #[cfg(test)]
@@ -9123,7 +9493,13 @@ mod tests {
                     geom.area_height
                 );
                 let (_, y, _, h) = webview_rect(cell, &geom, 982.0).unwrap();
-                assert!(y + h >= 982.0 - GAP, "bottom={}", y + h);
+                // Footer por contenedor: el webview termina encima
+                // de la franja de 44px, sin taparla ni hueco extra.
+                assert!(
+                    (y + h - (982.0 - GAP / 2.0 - CELL_FOOTER_HEIGHT)).abs() < 0.01,
+                    "bottom={}",
+                    y + h
+                );
             }
         }
         // Stress simulado: 50 contenedores x columnas/presets sin
@@ -9324,6 +9700,55 @@ mod tests {
         assert_eq!(startup_window_labels(&state), vec!["main"]);
         let old: AppState = serde_json::from_str(r#"{"windows":[],"next_group":2}"#).unwrap();
         assert!(old.restore_last_window_only);
+    }
+
+    #[test]
+    fn backups_rotativos_y_recuperacion_tras_crash() {
+        // Rotación: conserva los 10 más nuevos, poda los viejos.
+        let names: Vec<String> = (0..13).map(|i| dated_backup_name(1_700_000_000 + i * 600)).collect();
+        let prune = backups_to_prune(&names, DATED_BACKUP_KEEP);
+        assert_eq!(prune.len(), 3);
+        assert_eq!(prune[0], dated_backup_name(1_700_000_000));
+        assert!(backups_to_prune(&names[..5], DATED_BACKUP_KEEP).is_empty());
+        // Throttle: primer backup sí, antes de 10 min no, después sí.
+        assert!(should_dated_backup(0, 1_700_000_000));
+        assert!(!should_dated_backup(1_700_000_000, 1_700_000_300));
+        assert!(should_dated_backup(1_700_000_000, 1_700_000_600));
+        // Incidente 2026-12-23: última ventana = Soporte (26 sin
+        // nombre), bots nombrados en otra (25) -> aviso + sugerida.
+        let mut state = AppState::default();
+        let mut soporte = WindowState::new("grupo-13", 13);
+        soporte.title = "Soporte Tona".into();
+        for slot in 1..=26u64 {
+            soporte.tabs.push(TabInfo::new(
+                slot,
+                tab_label("grupo-13", slot),
+                "https://muse.ai/".into(),
+            ));
+        }
+        let mut bots = WindowState::new("grupo-10", 10);
+        bots.title = "My muse".into();
+        for slot in 1..=25u64 {
+            let mut tab = TabInfo::new(slot, tab_label("grupo-10", slot), "https://muse.ai/".into());
+            tab.name = format!("bot{slot}@gmail.com");
+            bots.tabs.push(tab);
+        }
+        state.windows.push(soporte);
+        state.windows.push(bots);
+        let recovery = build_startup_recovery(&state, "grupo-13", true, false);
+        assert!(recovery.unclean_exit);
+        assert!(recovery.warning.is_some());
+        assert_eq!(recovery.suggested_label.as_deref(), Some("grupo-10"));
+        let soporte_info = recovery.windows.iter().find(|w| w.label == "grupo-13").unwrap();
+        assert_eq!((soporte_info.tabs, soporte_info.named), (26, 0));
+        // Restaurando la ventana de bots: sin aviso.
+        let ok = build_startup_recovery(&state, "grupo-10", true, false);
+        assert!(ok.warning.is_none());
+        assert!(ok.suggested_label.is_none());
+    }
+
+    #[test]
+    fn notas_sanitize() {
         // Notas: sanitize acota y deduplica; viajan en el contenedor.
         let mut tab = TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into());
         tab.notes = vec![
@@ -9532,5 +9957,58 @@ mod tests {
         st.windows[0].rows = 99;
         let clean = sanitize_state(st);
         assert_eq!((clean.windows[0].columns, clean.windows[0].rows), (0, 0));
+    }
+
+    #[test]
+    fn footer_por_contenedor_y_tableta() {
+        // Sin dock global: el área usa todo el alto bajo la toolbar.
+        let mut win = WindowState::new("main", 1);
+        win.tabs = (1..=6u64)
+            .map(|slot| TabInfo::new(slot, format!("tab-{slot}"), "https://muse.ai/".into()))
+            .collect();
+        let geom = compute_geometry(&win, 1180.0, 820.0).unwrap();
+        assert!((geom.area_height - (820.0 - geom.bar_h)).abs() < 0.01);
+        // Tableta horizontal 1180: 2 columnas aunque Columnas=5.
+        win.columns = 5;
+        let geom = compute_geometry(&win, 1180.0, 820.0).unwrap();
+        assert!(geom.cells.iter().all(|c| c.w > 500.0), "celdas tableta angostas");
+        // Tableta vertical 834x1194: 1 columna aunque Columnas=5.
+        let geom = compute_geometry(&win, 834.0, 1194.0).unwrap();
+        assert!(geom.cells.iter().all(|c| c.w > 700.0));
+        // 768 vertical: 1 columna; 1024 horizontal: 2.
+        let g768 = compute_geometry(&win, 768.0, 1024.0).unwrap();
+        assert!(g768.cells.iter().all(|c| c.w > 700.0));
+        let g1024 = compute_geometry(&win, 1024.0, 768.0).unwrap();
+        assert!(g1024.cells.iter().all(|c| c.w > 450.0 && c.w < 550.0));
+        // Footer: webview no invade la franja inferior de su celda.
+        win.columns = 0;
+        let geom = compute_geometry(&win, 1512.0, 982.0).unwrap();
+        for cell in &geom.cells {
+            if let Some((_, y, _, h)) = webview_rect(cell, &geom, 982.0) {
+                let cell_bottom = geom.bar_h + cell.y - geom.scroll_y + cell.h;
+                if cell.h >= CELL_FOOTER_MIN_CELL_H {
+                    assert!(y + h <= cell_bottom - CELL_FOOTER_HEIGHT + 0.01);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn html_overlay_no_queda_tapado_por_webview() {
+        // Help card/tooltip sobre un contenedor: el webview se
+        // recorta al segmento libre más grande, nunca lo tapa.
+        let rect = (100.0, 200.0, 400.0, 500.0);
+        // Sin overlay o sin intersección: intacto.
+        assert_eq!(avoid_overlay(rect, None), Some(rect));
+        assert_eq!(avoid_overlay(rect, Some((600.0, 200.0, 200.0, 80.0))), Some(rect));
+        // Tooltip arriba del contenedor: webview baja debajo de él.
+        let clipped = avoid_overlay(rect, Some((150.0, 190.0, 300.0, 90.0))).unwrap();
+        assert!(clipped.1 >= 280.0 - 0.01, "clipped={clipped:?}");
+        // Tooltip al centro: queda un segmento que no intersecta.
+        let clipped = avoid_overlay(rect, Some((200.0, 400.0, 200.0, 80.0))).unwrap();
+        let (x, y, w, h) = clipped;
+        assert!(x + w <= 200.01 || x >= 399.99 || y + h <= 400.01 || y >= 479.99);
+        // Overlay que cubre todo: se oculta mientras está abierto.
+        assert_eq!(avoid_overlay(rect, Some((0.0, 0.0, 1000.0, 1000.0))), None);
     }
 }

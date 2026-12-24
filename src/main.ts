@@ -43,9 +43,6 @@ const I18N: [string, string, string, ('text'|'title'|'placeholder'|'aria')?][] =
   ['#open-groups','Grupos','Groups'],['#toggle-cards','⊞ Tarjetas','⊞ Cards'],['#back-normal','↩ Normal','↩ Normal'],
   ['#toggle-list','Lista','List'],['#open-tools','Herramientas','Tools'],['#refresh-usage','% Uso','% Usage'],
   ['#open-more','⋯ Más','⋯ More'],['#cards-title','Tarjetas','Cards'],['#cards-usage','% Uso','% Usage'],['#cards-groups','👥 Grupos','👥 Groups'],
-  ['[data-dock="usage"]','% Uso','% Usage'],['[data-dock="cards"]','⊞ Tarjetas','⊞ Cards'],['[data-dock="list"]','Lista','List'],
-  ['[data-dock="groups"]','👥 Grupos','👥 Groups'],['[data-dock="tools"]','Herramientas','Tools'],
-  ['[data-dock="all"]','↩ Todas','↩ All'],['[data-dock="up"]','▲ Subir','▲ Up'],['[data-dock="down"]','▼ Bajar','▼ Down'],
   ['#list-search','Nombre, cuenta, grupo, URL…','Name, account, group, URL…','placeholder'],
   ['#list-refresh-identities','Actualizar nombres/pfp','Refresh names/avatars'],['#list-top','↑ Inicio','↑ Top'],
   ['#list-bottom','↓ Final','↓ Bottom'],['#list-close','Cerrar lista','Close list'],
@@ -60,7 +57,6 @@ const I18N: [string, string, string, ('text'|'title'|'placeholder'|'aria')?][] =
   ['#open-groups','Grupos y colores rápidos Tonakayo','Groups and Tonakayo quick colors','title'],
   ['#refresh-usage','Actualizar % de uso semanal de todos los bots','Refresh weekly usage % for every bot','title'],
   ['#language-toggle','Cambiar a English','Switch to Spanish','title'],
-  ['#dock-language','Cambiar a English','Switch to Spanish','title'],
 ];
 function applyLanguage(rerender = false): void {
   document.documentElement.lang = hubLang;
@@ -80,9 +76,11 @@ function applyLanguage(rerender = false): void {
       : kind === 'list' ? t('Lista en esta misma ventana','List in this same window')
       : t('Volver a contenedores normales','Back to normal containers');
   });
-  for (const id of ['language-toggle','dock-language']) {
-    const b = document.getElementById(id); if (b) b.textContent = hubLang === 'en' ? 'ES' : 'EN';
-  }
+  const langBtn = document.getElementById('language-toggle');
+  if (langBtn) langBtn.textContent = hubLang === 'en' ? 'ES' : 'EN';
+  document.querySelectorAll<HTMLElement>('.cell-footer-lang').forEach((b) => {
+    b.textContent = hubLang === 'en' ? 'ES' : 'EN';
+  });
   try { localStorage.setItem('musehub-lang', hubLang); } catch { /* ok */ }
   if (rerender) {
     renderCards();
@@ -98,15 +96,30 @@ function initTooltips(): void {
   const tip = document.createElement('div'); tip.id = 'hub-tooltip'; tip.setAttribute('role','tooltip'); tip.hidden = true;
   document.body.appendChild(tip);
   let timer = 0;
-  const hide = () => { window.clearTimeout(timer); tip.hidden = true; };
+  // Help card SIEMPRE encima (Damian 2026-12-23 "se esconde atrás
+  // del contenedor"): los webviews nativos pintan encima del HTML
+  // sin importar z-index. Al mostrar el tooltip se reporta su
+  // rect a Rust y relayout recorta el webview que lo intersecta;
+  // al esconderlo, el webview vuelve a su rect exacto.
+  let overlaySent = false;
+  const sendOverlay = (rect: [number, number, number, number] | null) => {
+    if (IS_PANEL) return;
+    if (!rect && !overlaySent) return;
+    overlaySent = !!rect;
+    void invoke('set_html_overlay', { windowLabel: WINDOW_LABEL, rect }).catch(() => undefined);
+  };
+  const hide = () => { window.clearTimeout(timer); tip.hidden = true; sendOverlay(null); };
   const show = (el: HTMLElement) => {
     const text = el.dataset.tip || el.getAttribute('title') || '';
     if (!text) return;
     if (el.hasAttribute('title')) { el.dataset.tip = text; el.removeAttribute('title'); }
     tip.textContent = text; tip.hidden = false;
     const r = el.getBoundingClientRect(); const tr = tip.getBoundingClientRect();
-    tip.style.left = `${Math.max(8, Math.min(window.innerWidth - tr.width - 8, r.left + r.width / 2 - tr.width / 2))}px`;
-    tip.style.top = r.bottom + tr.height + 14 < window.innerHeight ? `${r.bottom + 9}px` : `${Math.max(8, r.top - tr.height - 9)}px`;
+    const left = Math.max(8, Math.min(window.innerWidth - tr.width - 8, r.left + r.width / 2 - tr.width / 2));
+    const top = r.bottom + tr.height + 14 < window.innerHeight ? r.bottom + 9 : Math.max(8, r.top - tr.height - 9);
+    tip.style.left = `${left}px`;
+    tip.style.top = `${top}px`;
+    sendOverlay([left, top, tr.width, tr.height]);
   };
   document.addEventListener('pointerover', (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>('[title],[data-tip]');
@@ -224,6 +237,79 @@ if (!IS_PANEL && !WINDOW_LABEL.startsWith('solo-')) {
   startBootPoll();
 }
 
+/** Recuperación tras crash (2026-12-23): si la sesión anterior no
+ * cerró limpio, Rust deja la info de ventanas guardadas; aquí se
+ * muestra el selector con conteo de contenedores (y aviso si la
+ * restaurada es casi toda sin nombre habiendo otra con bots
+ * nombrados) en vez de abrir la última ventana en silencio. */
+interface SavedWindowInfo { label: string; title: string; tabs: number; named: number; unnamed: number }
+interface StartupRecovery {
+  unclean_exit: boolean; safe_mode: boolean; restored_label: string;
+  warning: string | null; suggested_label: string | null; windows: SavedWindowInfo[];
+}
+async function maybeShowRecovery(): Promise<void> {
+  if (IS_PANEL || WINDOW_LABEL.startsWith('solo-') || WINDOW_LABEL.startsWith('panel-')) return;
+  let recovery: StartupRecovery | null = null;
+  try {
+    recovery = await invoke<StartupRecovery | null>('get_startup_recovery');
+  } catch { return; }
+  if (!recovery || recovery.restored_label !== WINDOW_LABEL) return;
+  if (!recovery.unclean_exit && !recovery.warning) return;
+  // Esperar a que el splash termine: si el selector sale antes, el
+  // relayout final del arranque revelaría webviews nativos encima.
+  for (let i = 0; i < 200; i += 1) {
+    try {
+      const progress = await invoke<BootProgress>('get_boot_progress', { windowLabel: WINDOW_LABEL });
+      if (!progress.active) break;
+    } catch { break; }
+    await new Promise((r) => window.setTimeout(r, 500));
+  }
+  const dialog = document.getElementById('recovery-dialog');
+  const list = document.getElementById('recovery-list');
+  const warning = document.getElementById('recovery-warning');
+  const title = document.getElementById('recovery-title');
+  if (!dialog || !list) return;
+  if (title && !recovery.unclean_exit) title.textContent = 'Ojo: esta ventana casi no tiene bots con nombre';
+  if (warning && recovery.warning) {
+    warning.textContent = recovery.warning;
+    warning.hidden = false;
+  }
+  list.replaceChildren();
+  const close = async (): Promise<void> => {
+    dialog.hidden = true;
+    await invoke('dismiss_startup_recovery').catch(() => undefined);
+    await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: true }).catch(() => undefined);
+    void refreshLayout(true);
+  };
+  for (const win of recovery.windows) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'recovery-row' + (win.label === recovery.suggested_label ? ' suggested' : '');
+    const name = document.createElement('span');
+    name.textContent = win.title + (win.label === WINDOW_LABEL ? ' (esta ventana)' : '')
+      + (win.label === recovery.suggested_label ? ' ★ tus bots están aquí' : '');
+    const count = document.createElement('span');
+    count.className = 'recovery-count';
+    count.textContent = `${win.tabs} contenedores · ${win.named} con nombre`;
+    row.append(name, count);
+    row.addEventListener('click', () => {
+      void (async () => {
+        if (win.label !== WINDOW_LABEL) {
+          await invoke('open_saved_window', { label: win.label }).catch((e: unknown) => {
+            showMessage(`No se pudo abrir ${win.title}: ${String(e)}`, true);
+          });
+        }
+        await close();
+      })();
+    });
+    list.appendChild(row);
+  }
+  document.getElementById('recovery-stay')?.addEventListener('click', () => { void close(); }, { once: true });
+  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
+  dialog.hidden = false;
+}
+void maybeShowRecovery();
+
 
 /**
  * Barra de control + encabezados por pestaña de Muse Hub.
@@ -239,6 +325,8 @@ if (!IS_PANEL && !WINDOW_LABEL.startsWith('solo-')) {
 
 const HEADER_HEIGHT = 94; // v0.8.3 +28px, = lib.rs // v0.7.5: 2 filas COMPLETAS en todos (58 recortaba la fila 2: elemento 52px < filas 24+24+gap+padding+borde); coincide con lib.rs
 const GAP = 6; // debe coincidir con GAP en lib.rs
+const CELL_FOOTER_HEIGHT = 44; // = CELL_FOOTER_HEIGHT en lib.rs (target táctil tableta)
+const CELL_FOOTER_MIN_CELL_H = 300; // = lib.rs: celdas bajas no llevan footer
 // v0.7.1: scrollbar PRINCIPAL de toda la app, pegada a la derecha.
 // Los webviews nativos viven ENCIMA del HTML: sin reservar esta
 // franja en la matemática (TS y Rust), el contenedor de la derecha
@@ -347,24 +435,30 @@ try {
     if (entry && typeof entry.percent === 'number') usageByLabel.set(label, entry);
   }
 } catch { /* sin guardado: chips en —% hasta la primera ronda */ }
-function expectedPacePercent(entry: UsageEntry): number {
-  // Ritmo esperado del ciclo semanal: fracción transcurrida hasta el reset.
+function cycleDay(entry?: UsageEntry): number {
+  // Día del ciclo semanal 1..7 (Damian 2026-12-23: chip simple
+  // "32% · 3/7", nada de "ritmo 16% ✓ va bien").
   const now = Date.now() / 1000;
-  if (entry.resetsAt > now) {
+  if (entry && entry.resetsAt > now) {
     const start = entry.resetsAt - 7 * 24 * 3600;
-    return Math.min(100, Math.max(0, ((now - start) / (7 * 24 * 3600)) * 100));
+    const day = Math.floor((now - start) / (24 * 3600)) + 1;
+    return Math.min(7, Math.max(1, day));
   }
-  const day = (new Date().getDay() + 6) % 7; // lunes=0
-  return ((day + 1) / 7) * 100;
+  return ((new Date().getDay() + 6) % 7) + 1; // lunes=1 … domingo=7
+}
+function expectedPacePercent(entry: UsageEntry): number {
+  // Lo esperado a este día del ciclo: día/7 del total semanal.
+  return (cycleDay(entry) / 7) * 100;
 }
 function paceState(entry: UsageEntry): 'ok' | 'over' {
-  return entry.percent <= expectedPacePercent(entry) + 5 ? 'ok' : 'over';
+  // Rojo solo si el % consumido va POR ENCIMA de lo esperado
+  // para el día de la semana del ciclo (día/7).
+  return entry.percent > expectedPacePercent(entry) ? 'over' : 'ok';
 }
 function usageChipText(label: string): string {
   const entry = usageByLabel.get(label);
-  if (!entry) return '—%';
-  const exp = Math.round(expectedPacePercent(entry));
-  return `${Math.round(entry.percent)}% · ritmo ${exp}% ${paceState(entry) === 'ok' ? '✓ va bien' : '⚠ va arriba'}`;
+  if (!entry) return `—% · ${cycleDay()}/7`;
+  return `${Math.round(entry.percent)}% · ${cycleDay(entry)}/7`;
 }
 function usageChipTitle(label: string): string {
   const entry = usageByLabel.get(label);
@@ -373,8 +467,9 @@ function usageChipTitle(label: string): string {
     ? ` · reinicia ${new Date(entry.resetsAt * 1000).toLocaleString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`
     : '';
   const at = new Date(entry.at).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' });
-  const exp = Math.round(expectedPacePercent(entry)); const pace = paceState(entry) === 'ok' ? t('va bien','on pace') : t('va arriba del ritmo','above pace');
-  return t(`Uso semanal: ${Math.round(entry.percent)}% real vs ${exp}% esperado a hoy del ciclo semanal — ${pace}${reset} · leído ${at}. Clic para actualizar todos.`,`Weekly usage: ${Math.round(entry.percent)}% actual vs ${exp}% expected by today in the weekly cycle — ${pace}${reset} · read ${at}. Click to refresh all.`);
+  const day = cycleDay(entry); const exp = Math.round(expectedPacePercent(entry));
+  const pace = paceState(entry) === 'ok' ? t('va bien','on pace') : t('va arriba, por eso en rojo','above pace, hence red');
+  return t(`Uso semanal: ${Math.round(entry.percent)}% en el día ${day}/7 del ciclo (esperado a hoy: ${exp}%) — ${pace}${reset} · leído ${at}. Clic para actualizar todos.`,`Weekly usage: ${Math.round(entry.percent)}% on day ${day}/7 of the cycle (expected by today: ${exp}%) — ${pace}${reset} · read ${at}. Click to refresh all.`);
 }
 function paintUsageChips(): void {
   document.querySelectorAll<HTMLElement>('[data-usage-label]').forEach((chip) => {
@@ -382,8 +477,6 @@ function paintUsageChips(): void {
     const entry = usageByLabel.get(label);
     chip.textContent = usageChipText(label);
     chip.title = usageChipTitle(label);
-    chip.classList.toggle('warn', !!entry && entry.percent >= 75 && entry.percent < 90);
-    chip.classList.toggle('hot', !!entry && entry.percent >= 90);
     chip.classList.toggle('unknown', !entry);
     chip.classList.toggle('pace-ok', !!entry && paceState(entry) === 'ok');
     chip.classList.toggle('pace-over', !!entry && paceState(entry) === 'over');
@@ -791,11 +884,18 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
   // v0.7.1: nunca celdas más angostas que MIN_CELL_WIDTH (salvo
   // Custom explícito): header ordenado, nada amontonado/recortado.
   // v0.7.9: Columnas 2-6 elegidas mandan: 4 = 4 a lo ancho.
-  const cols = columns >= 1 && columns <= 20
+  const colsWanted = columns >= 1 && columns <= 20
     ? Math.min(columns, n)
     : custom
       ? wantedCols
-      : Math.min(wantedCols, Math.max(1, Math.floor(width / MIN_CELL_WIDTH)), width <= 1180 ? (width < height ? 1 : 2) : 20); // v0.12 iPad portrait 1 / landscape 2
+      : Math.min(wantedCols, Math.max(1, Math.floor(width / MIN_CELL_WIDTH)));
+  // Tableta ≤1180: 1 columna vertical / 2 horizontal aunque haya
+  // Columnas guardadas de escritorio. Igual que lib.rs.
+  const cols = width <= 1180
+    ? Math.max(1, Math.min(colsWanted, width < height ? 1 : 2))
+    : width <= 1366
+      ? Math.max(1, Math.min(colsWanted, Math.floor(width / MIN_CELL_WIDTH)))
+      : colsWanted;
   const rows = Math.ceil(n / cols);
   const cellW = width / cols;
   // v0.7.0 sin espacio muerto ni sobreposición: el alto nunca deja
@@ -830,7 +930,7 @@ function headerHeightFor(cellH: number, focusedSide = false): number {
   return focusedSide ? Math.max(30, cellH - GAP) : HEADER_HEIGHT;
 }
 
-interface CachedCell { frame: HTMLElement; header: HTMLElement }
+interface CachedCell { frame: HTMLElement; header: HTMLElement; footer: HTMLElement }
 const cellCache = new Map<string, CachedCell>();
 
 function headerButton(
@@ -1046,6 +1146,63 @@ window.addEventListener('resize', () => {
   resizeRaf = window.requestAnimationFrame(() => { resizeRaf = 0; positionHeaders(); });
 });
 
+/** Footer POR CONTENEDOR (Damian 2026-12-23): reemplaza el dock
+ * global de abajo. Cada contenedor trae los mismos controles
+ * compactos con icono+texto corto; son acciones de la ventana
+ * (Tarjetas/Lista/Grupos/Herramientas/Live/Todas/idioma/scroll y
+ * actualizar % de uso), así que funcionan igual desde cualquier
+ * contenedor. En celdas angostas queda solo el icono (tooltip
+ * con el nombre completo). */
+function cellFooterAction(action: string): void {
+  if (action === 'usage') { void refreshUsage(); return; }
+  if (action === 'lang') { toggleLanguage(); return; }
+  const map: Record<string, string> = {
+    cards: 'toggle-cards', list: 'toggle-list', groups: 'open-groups',
+    tools: 'open-tools', live: 'open-live', all: 'back-all-tabs',
+    up: 'scroll-up', down: 'scroll-down',
+  };
+  const id = map[action];
+  if (id) document.getElementById(id)?.click();
+}
+function buildCellFooter(tab: TabInfo): HTMLElement {
+  const footer = document.createElement('nav');
+  footer.className = 'cell-footer';
+  footer.setAttribute('aria-label', t(`Acciones rápidas del contenedor ${posOf(tab)}`, `Quick actions for container ${posOf(tab)}`));
+  const items: [string, string, string, string][] = [
+    ['usage', '%', '% Uso', 'Actualizar % de uso semanal de todos los bots'],
+    ['cards', '⊞', 'Tarjetas', 'Ver tarjetas de los bots'],
+    ['list', '☰', 'Lista', 'Ver lista de bots'],
+    ['groups', '👥', 'Grupos', 'Abrir grupos de bots'],
+    ['tools', '🛠', 'Herramientas', 'Abrir herramientas'],
+    ['live', '🔴', 'Live', 'Abrir Live'],
+    ['all', '↩', 'Todas', 'Regresar a todas las tabs'],
+    ['lang', hubLang === 'en' ? 'ES' : 'EN', '', 'Cambiar idioma / Switch language'],
+    ['up', '▲', 'Subir', 'Subir una fila en la cuadrícula'],
+    ['down', '▼', 'Bajar', 'Bajar una fila en la cuadrícula'],
+  ];
+  for (const [action, icon, label, title] of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `cell-footer-btn${action === 'lang' ? ' cell-footer-lang' : ''}`;
+    btn.dataset.action = action;
+    btn.title = title;
+    btn.setAttribute('aria-label', title);
+    if (action === 'lang') {
+      btn.textContent = icon;
+    } else {
+      const ic = document.createElement('span'); ic.className = 'cell-footer-icon'; ic.textContent = icon;
+      const tx = document.createElement('span'); tx.className = 'cell-footer-text'; tx.textContent = label;
+      btn.append(ic, tx);
+    }
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      cellFooterAction(action);
+    });
+    footer.appendChild(btn);
+  }
+  return footer;
+}
+
 /** Dibuja los encabezados alineados con las celdas que Rust posiciona. */
 function renderHeaders(): void {
   const allTabs = layout?.tabs ?? [];
@@ -1082,7 +1239,9 @@ function renderHeaders(): void {
     const frame = document.createElement('div');
     const matches = tabMatches(tab);
     frame.className = `tab-frame${isFocused ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
-    frame.dataset.loading = `${displayName(tab)} · cargando…`;
+    frame.dataset.loading = tab.suspended
+      ? `${displayName(tab)} · suspendido — ▶ en su header para reanudar`
+      : `${displayName(tab)} · cargando… si tarda, ↻ en su header`;
     frame.style.borderColor = tab.color || groupById(tab.group_id)?.color || '';
     frag.appendChild(frame);
 
@@ -1194,8 +1353,6 @@ function renderHeaders(): void {
     usageChip.textContent = usageChipText(tab.label);
     usageChip.title = usageChipTitle(tab.label);
     const usageEntry = usageByLabel.get(tab.label);
-    usageChip.classList.toggle('warn', !!usageEntry && usageEntry.percent >= 75 && usageEntry.percent < 90);
-    usageChip.classList.toggle('hot', !!usageEntry && usageEntry.percent >= 90);
     usageChip.classList.toggle('unknown', !usageEntry);
     usageChip.classList.toggle('pace-ok', !!usageEntry && paceState(usageEntry) === 'ok');
     usageChip.classList.toggle('pace-over', !!usageEntry && paceState(usageEntry) === 'over');
@@ -1359,7 +1516,9 @@ function renderHeaders(): void {
     header.append(row1, row2);
 
     frag.appendChild(header);
-    cellCache.set(tab.label, { frame, header });
+    const footer = buildCellFooter(tab);
+    frag.appendChild(footer);
+    cellCache.set(tab.label, { frame, header, footer });
   });
   headersEl.replaceChildren(frag);
   positionHeaders();
@@ -1480,6 +1639,22 @@ function positionHeaders(): void {
       cell.header.style.top = `${rect.y < 0 ? 0 : rect.y + GAP / 2}px`;
       cell.header.style.width = `${Math.max(0, Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0)))}px`;
       cell.header.style.height = `${hh - GAP}px`;
+    }
+    // Footer por contenedor: franja al fondo de la celda que Rust
+    // reserva (el webview termina encima). Oculto en pila lateral
+    // de enfoque, celdas bajas o fila parcial fuera del área.
+    const focusedSide = focusedIdx >= 0 && i !== focusedIdx;
+    const footerTop = rect.y + rect.h - GAP / 2 - CELL_FOOTER_HEIGHT;
+    const showFooter = visible && !focusedSide && rect.h >= CELL_FOOTER_MIN_CELL_H
+      && footerTop >= 0 && footerTop + CELL_FOOTER_HEIGHT <= height + 1;
+    cell.footer.style.display = showFooter ? '' : 'none';
+    if (showFooter) {
+      cell.footer.classList.toggle('narrow', rect.w < 560);
+      cell.footer.classList.toggle('tiny', rect.w < 380);
+      cell.footer.style.left = `${Math.max(rect.x + GAP / 2, 0)}px`;
+      cell.footer.style.top = `${footerTop}px`;
+      cell.footer.style.width = `${Math.max(0, Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0)))}px`;
+      cell.footer.style.height = `${CELL_FOOTER_HEIGHT}px`;
     }
   });
   syncScrollArrows(); // v0.9.2 antes solo en applyScroll: quedaban disabled
@@ -1920,17 +2095,8 @@ void refreshLayout();
 // en Rust va escalonada contenedor por contenedor.
 window.setTimeout(() => { if (!document.hidden) void refreshUsage(); }, 10000);
 window.setInterval(() => { if (!document.hidden) void refreshUsage(); }, 15 * 60 * 1000);
-// Botón Uso (toolbar) + dock inferior de iconos: usa la franja
-// muerta de abajo, sin barra desperdiciada.
+// Botón % Uso de la toolbar (el footer por contenedor trae el suyo).
 document.getElementById('refresh-usage')?.addEventListener('click', () => void refreshUsage());
-document.querySelectorAll<HTMLButtonElement>('[data-dock]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const map: Record<string, string> = { cards: 'toggle-cards', list: 'toggle-list', groups: 'open-groups', tools: 'open-tools', live: 'open-live', all: 'back-all-tabs', up: 'scroll-up', down: 'scroll-down' };
-    if (btn.dataset.dock === 'usage') { void refreshUsage(); return; }
-    const id = map[btn.dataset.dock ?? ''];
-    if (id) document.getElementById(id)?.click();
-  });
-});
 // v0.6.21: sin flotador que espejar, sondeo tranquilo cada 4s
 // (antes 2s para el espejo del flotador, que además trababa).
 window.setInterval(() => {
@@ -4571,4 +4737,3 @@ document.getElementById('default-url-save')?.addEventListener('click', () => {
 initTooltips();
 applyLanguage(false);
 document.getElementById('language-toggle')?.addEventListener('click', toggleLanguage);
-document.getElementById('dock-language')?.addEventListener('click', toggleLanguage);
