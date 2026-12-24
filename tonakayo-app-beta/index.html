@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tonakayo App Beta — Agencia</title>
+<meta name="theme-color" content="#A259FF">
+
+
+
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>:root{--purple:#A259FF;--bg:#191830;--card:#23213f;--text:#fff;--muted:#b9b6d6;--line:#37345c}
+html[data-theme=light]{--bg:#f6f4ff;--card:#fff;--text:#191830;--muted:#5b5878;--line:#ddd8f5}
+*{box-sizing:border-box}body{margin:0;font-family:"League Spartan",system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;position:sticky;top:0;background:var(--bg);z-index:5}
+.brand{display:flex;gap:10px;align-items:center}.logo{background:var(--purple);color:#fff;width:42px;height:42px;border-radius:12px;display:grid;place-items:center;font-weight:900;font-size:24px}
+.brand small{display:block;color:var(--purple);font-weight:800;letter-spacing:.12em}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:12px;padding:10px 14px;min-height:44px;cursor:pointer}
+button.primary{background:var(--purple);color:#fff;border:0;width:100%;font-weight:800}
+main{max-width:760px;margin:0 auto;padding:8px 16px 110px}
+.card,.item{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;margin:12px 0}
+label{display:block;margin:14px 0}label span{display:block;margin-bottom:6px;color:var(--muted);font-weight:700}
+input,select{width:100%;font:inherit;padding:13px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+.muted{color:var(--muted)}.small{font-size:.85rem}.error{color:#ff7a90;min-height:1.2em}
+.row{display:flex;justify-content:space-between;align-items:start;gap:12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px}
+.stat b{font-size:1.8rem;display:block;color:var(--purple)}
+.item{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.badge{background:var(--purple);color:#fff;border-radius:999px;padding:3px 10px;font-size:.8rem;font-weight:800;white-space:nowrap}
+#bottomNav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding:6px env(safe-area-inset-bottom)}
+#bottomNav button{flex:1;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:.72rem;padding:6px 2px}
+#bottomNav button.active{color:var(--purple);font-weight:900}
+h1{margin:.4em 0}.toggles{display:flex;gap:8px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">T</span><div><strong>Tonakayo</strong><small id="modeBadge">BETA</small></div></div>
+  <div class="toggles">
+    <button id="langBtn" aria-label="Language / Idioma">🌐 ES</button>
+    <button id="themeBtn" aria-label="Dark / light">☀️</button>
+  </div>
+</header>
+
+<main>
+  <section id="loginView" class="card">
+    <h1 data-i="loginTitle">Inicia sesión</h1>
+    <p class="muted" data-i="loginSub">Beta para clientes Tonakayo. Datos de demostración.</p>
+    <label><span data-i="email">Correo</span><input id="email" type="email" autocomplete="username" value="damian@demo.tonakayo.com"></label>
+    <label><span data-i="password">Contraseña</span><input id="password" type="password" autocomplete="current-password" value="demo1234"></label>
+    <button id="loginBtn" class="primary" data-i="enter">Entrar</button>
+    <p id="loginError" class="error" role="alert"></p>
+    <p class="muted small">Agencia demo: damian@demo.tonakayo.com / demo1234</p>
+  </section>
+
+  <section id="appView" hidden>
+    <div class="row"><div><h1 id="hello"></h1><p class="muted" id="demoNote"></p></div>
+    <button id="logoutBtn" data-i="logout">Salir</button></div>
+    <label><span data-i="account">Negocio / subcuenta</span><select id="accountSel"></select></label>
+    <div id="content"></div>
+  </section>
+</main>
+
+<nav id="bottomNav" hidden>
+  <button data-view="summary" class="active">🏠<span data-i="home">Inicio</span></button>
+  <button data-view="conversations">💬<span data-i="chats">Chats</span></button>
+  <button data-view="contacts">👥<span data-i="contacts">Contactos</span></button>
+  <button data-view="calendar">📅<span data-i="calendar">Agenda</span></button>
+  <button data-view="tasks">✅<span data-i="tasks">Tareas</span></button>
+  <button data-view="pipeline">📊<span data-i="pipeline">Pipeline</span></button>
+</nav>
+<script>const I = {
+  es: {loginTitle:"Inicia sesión",loginSub:"Prueba interna agencia Tonakayo. Datos de demostración, sin datos reales.",email:"Correo",password:"Contraseña",enter:"Entrar",logout:"Salir",account:"Negocio / subcuenta",home:"Inicio",chats:"Chats",contacts:"Contactos",calendar:"Agenda",tasks:"Tareas",pipeline:"Pipeline",hello:"Hola",demo:"MODO DEMO: datos de ejemplo, no son datos reales.",ghl:"Conectado a GoHighLevel (solo lectura en esta beta).",contactsN:"Contactos",unread:"Sin leer",appts:"Citas esta semana",openTasks:"Tareas abiertas",revenue:"Ingresos del mes (USD)",bad:"Correo o contraseña incorrectos",loading:"Cargando…"},
+  en: {loginTitle:"Sign in",loginSub:"Internal Tonakayo agency test. Demo data only, no real data.",email:"Email",password:"Password",enter:"Enter",logout:"Sign out",account:"Business / sub-account",home:"Home",chats:"Chats",contacts:"Contacts",calendar:"Calendar",tasks:"Tasks",pipeline:"Pipeline",hello:"Hi",demo:"DEMO MODE: sample data, not real data.",ghl:"Connected to GoHighLevel (read-only in this beta).",contactsN:"Contacts",unread:"Unread",appts:"Appointments this week",openTasks:"Open tasks",revenue:"Revenue this month (USD)",bad:"Wrong email or password",loading:"Loading…"}
+};
+let lang = localStorage.getItem("tona_lang") || "es";
+let theme = localStorage.getItem("tona_theme") || "dark";
+let view = "summary", me = null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function applyPrefs() {
+  document.documentElement.lang = lang;
+  document.documentElement.dataset.theme = theme;
+  $("langBtn").textContent = "🌐 " + lang.toUpperCase();
+  $("themeBtn").textContent = theme === "dark" ? "☀️" : "🌙";
+  document.querySelectorAll("[data-i]").forEach(el => el.textContent = I[lang][el.dataset.i] || el.textContent);
+  localStorage.setItem("tona_lang", lang); localStorage.setItem("tona_theme", theme);
+}
+$("langBtn").onclick = () => { lang = lang === "es" ? "en" : "es"; applyPrefs(); if (me) render(); };
+$("themeBtn").onclick = () => { theme = theme === "dark" ? "light" : "dark"; applyPrefs(); };
+
+const ACCOUNTS=[["demo-tonakayo","Tonakayo"],["demo-ventas","Ventas | Tonakayo"],["demo-recursos","Recursos"],["demo-radios","Radios FBL oficial"],["demo-radios-bkup","Radios FBL BKUP"],["demo-reymez","Reymez OTB"],["demo-danielart","Danielart"],["demo-besthealth","Best Health"],["demo-grupo-mas","Grupo Más Cleaning"],["demo-rockwell","Rockwell Pizzería-Cafetería"]].map(([id,name])=>({id,name}));
+function demoData(acc,view){const i=ACCOUNTS.findIndex(a=>a.id===acc);const n=120+i*137;
+ if(view==="summary")return{source:"demo",contacts:n,unread:3+i,appointmentsWeek:4+i,openTasks:5+i,revenueMonthUsd:900+i*450,note:"Datos de demostración / Demo data"};
+ if(view==="pipeline")return{source:"demo",stages:[{name:"Nuevo lead",count:14+i,valueUsd:2100},{name:"Contactado",count:9+i,valueUsd:3400},{name:"Cita agendada",count:5,valueUsd:2600},{name:"Ganado",count:3,valueUsd:1800}]};
+ const items={conversations:[{name:"María G. (demo)",channel:"WhatsApp",preview:"Hola, ¿me pueden cotizar?",unread:2},{name:"Carlos R. (demo)",channel:"SMS",preview:"Confirmo mi cita de mañana",unread:1},{name:"Ana L. (demo)",channel:"Email",preview:"Gracias por la información",unread:0}],contacts:[{name:"María G. (demo)",phone:"+52 222 000 0001",email:"maria@demo.example",tag:"Lead"},{name:"Carlos R. (demo)",phone:"+1 956 000 0002",email:"carlos@demo.example",tag:"Cliente"},{name:"Ana L. (demo)",phone:"+52 222 000 0003",email:"ana@demo.example",tag:"Lead"}],calendar:[{title:"Llamada de seguimiento (demo)",when:"Hoy 12:00",with:"María G."},{title:"Cita de servicio (demo)",when:"Mañana 10:30",with:"Carlos R."},{title:"Revisión semanal (demo)",when:"Viernes 17:00",with:"Equipo"}],tasks:[{title:"Responder mensajes sin leer",stage:"IN PROGRESS",due:"Hoy"},{title:"Confirmar citas de mañana",stage:"TO DO",due:"Hoy"},{title:"Revisar pipeline",stage:"IN REVIEW",due:"Mañana"}]};
+ return{source:"demo",items:items[view]||[]};}
+async function api(path, opts) {
+  if(path==="/api/login"){const b=JSON.parse(opts.body);if(b.email.trim().toLowerCase()==="damian@demo.tonakayo.com"&&b.password==="demo1234"){sessionStorage.setItem("tona_demo","1");return{ok:true};}throw new Error(401);}
+  if(path==="/api/logout"){sessionStorage.removeItem("tona_demo");return{ok:true};}
+  if(path==="/api/me"){if(!sessionStorage.getItem("tona_demo"))throw new Error(401);return{name:"Damian (agencia demo)",email:"damian@demo.tonakayo.com",mode:"demo",accounts:ACCOUNTS};}
+  const m=path.match(/^\/api\/accounts\/([^/]+)\/(.+)$/);if(m)return demoData(m[1],m[2]);
+  throw new Error(404);
+}
+$("loginBtn").onclick = async () => {
+  try {
+    await api("/api/login", {method: "POST", body: JSON.stringify({email: $("email").value, password: $("password").value})});
+    await boot();
+  } catch { $("loginError").textContent = I[lang].bad; }
+};
+$("logoutBtn").onclick = async () => { await api("/api/logout", {method: "POST"}); location.reload(); };
+$("accountSel").onchange = render;
+document.querySelectorAll("#bottomNav button").forEach(b => b.onclick = () => {
+  view = b.dataset.view;
+  document.querySelectorAll("#bottomNav button").forEach(x => x.classList.toggle("active", x === b));
+  render();
+});
+
+async function boot() {
+  try { me = await api("/api/me"); } catch { return; }
+  $("loginView").hidden = true; $("appView").hidden = false; $("bottomNav").hidden = false;
+  $("hello").textContent = `${I[lang].hello}, ${me.name}`;
+  $("modeBadge").textContent = me.mode === "ghl" ? "BETA · GHL" : "BETA · DEMO";
+  $("demoNote").textContent = me.mode === "ghl" ? I[lang].ghl : I[lang].demo;
+  $("accountSel").innerHTML = me.accounts.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join("");
+  render();
+}
+async function render() {
+  if (!me) return;
+  const acc = $("accountSel").value, t = I[lang];
+  $("content").innerHTML = `<p class="muted">${t.loading}</p>`;
+  const d = await api(`/api/accounts/${acc}/${view}`);
+  if (view === "summary") {
+    $("content").innerHTML = `<div class="grid">
+      <div class="stat"><b>${d.contacts}</b>${t.contactsN}</div>
+      <div class="stat"><b>${d.unread}</b>${t.unread}</div>
+      <div class="stat"><b>${d.appointmentsWeek}</b>${t.appts}</div>
+      <div class="stat"><b>${d.openTasks}</b>${t.openTasks}</div>
+      <div class="stat"><b>$${d.revenueMonthUsd}</b>${t.revenue}</div></div>
+      <p class="muted small">${esc(d.note || "")} · source: ${esc(d.source)}</p>`;
+  } else if (view === "pipeline") {
+    $("content").innerHTML = d.stages.map(s => `<div class="item"><div><strong>${esc(s.name)}</strong><div class="muted">$${s.valueUsd} USD</div></div><span class="badge">${s.count}</span></div>`).join("");
+  } else {
+    $("content").innerHTML = (d.items || []).map(x => `<div class="item"><div>
+      <strong>${esc(x.name || x.title)}</strong>
+      <div class="muted">${esc(x.preview || x.phone || x.when || x.due || "")} ${esc(x.email || x.with || "")}</div></div>
+      <span class="badge">${esc(x.channel || x.tag || x.stage || x.when || "")}${x.unread ? " · " + x.unread : ""}</span></div>`).join("")
+      + `<p class="muted small">source: ${esc(d.source)}</p>`;
+  }
+}
+applyPrefs(); boot();
+
+</script>
+</body>
+</html>
