@@ -1,0 +1,49 @@
+:root{--bg:#191830;--panel:#221f42;--panel2:#2a2660;--purple:#A259FF;--text:#fff;--muted:#c9c4e8;--red:#b3122e;--border:#3a3570}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:"League Spartan",system-ui,-apple-system,"Segoe UI",sans-serif}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) calc(env(safe-area-inset-bottom) + 24px) env(safe-area-inset-left)}
+h1{font-size:22px;font-weight:900;margin:0;letter-spacing:.02em}
+h2{font-size:17px;font-weight:900;margin:0 0 10px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;position:sticky;top:0;background:var(--bg);z-index:5;border-bottom:1px solid var(--border)}
+.brand{display:flex;gap:12px;align-items:center;min-width:0}
+.brand p{margin:2px 0 0;color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.logo{width:44px;height:44px;border-radius:12px;background:var(--purple);display:grid;place-items:center;font-weight:900;font-size:24px;flex:none}
+.btn{min-height:44px;padding:10px 16px;border-radius:12px;border:1px solid var(--border);background:var(--panel2);color:var(--text);font:inherit;font-weight:700;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+.btn.primary{background:var(--purple);border-color:var(--purple);color:#fff}
+.btn.ghost{background:transparent}
+.btn.small{min-height:44px;padding:8px 12px;font-size:14px}
+.btn:disabled{opacity:.45}
+.viewer{margin:14px 16px;background:var(--panel);border:1px solid var(--border);border-radius:16px;overflow:hidden}
+.viewer-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:12px}
+.viewer-actions{display:flex;gap:8px;flex-wrap:wrap}
+.embed-wrap{min-height:120px;background:#12102a}
+.embed-note{margin:0;padding:14px;color:var(--muted);line-height:1.45}
+#embedFrame{width:100%;height:62vh;border:0;background:#fff}
+.controls{padding:0 16px;display:grid;gap:12px}
+.search{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:0 12px;min-height:48px}
+.search input{flex:1;background:none;border:0;color:var(--text);font:inherit;min-height:44px;outline:none}
+.filters{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;-webkit-overflow-scrolling:touch}
+.chip-filter{flex:none;min-height:44px;padding:8px 14px;border-radius:999px;border:1px solid var(--border);background:var(--panel);color:var(--text);font:inherit;font-weight:700;cursor:pointer}
+.chip-filter[aria-pressed="true"]{background:var(--purple);border-color:var(--purple)}
+.account-list{padding:14px 16px;display:grid;gap:18px}
+.group h2{display:flex;justify-content:space-between}
+.group h2 span{color:var(--muted);font-size:13px}
+.cards{display:grid;gap:10px}
+.card{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:12px}
+.card.active{border-color:var(--purple);outline:2px solid var(--purple)}
+.card .name{font-weight:800;overflow-wrap:anywhere}
+.card .sub{color:var(--muted);font-size:13px;margin-top:2px;overflow-wrap:anywhere}
+.card-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.usage-chip{min-height:44px;border:0;border-radius:999px;padding:8px 12px;background:var(--panel2);color:var(--text);font:inherit;font-weight:800;cursor:pointer}
+.usage-chip.over{background:var(--red);color:#fff}
+.mark{min-width:44px;min-height:44px;display:grid;place-items:center}
+.mark input{width:22px;height:22px;accent-color:var(--purple)}
+.panel{margin:14px 16px;background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:14px}
+textarea{width:100%;background:#12102a;color:var(--text);border:1px solid var(--border);border-radius:12px;padding:12px;font:inherit}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.queue-list{margin:12px 0 0;padding-left:22px;display:grid;gap:8px}
+.queue-list li{overflow-wrap:anywhere}
+.muted{color:var(--muted)} .small{font-size:13px}
+.steps{margin:0;padding-left:22px;line-height:1.6;color:var(--muted)}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+@media(min-width:700px){.cards{grid-template-columns:1fr 1fr}}
