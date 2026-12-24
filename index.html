@@ -1,421 +1,66 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Muse Hub</title>
-    <link rel="stylesheet" href="/src/styles.css" />
-  </head>
-  <body>
-    <!-- Toolkit (v0.6.21): PEGADO arriba de cada ventana de
-         contenedores (principal o de grupo), expandible/colapsable
-         con el botón ▲/▼. Nada de ventana flotante: el flotador de
-         v0.6.20 se trababa (ventanas blancas) y Damian pidió volver
-         a la barra pegada. Colapsada queda una franja mínima con
-         marca, contador, aviso y el botón para expandir. -->
-    <header class="control-bar" aria-label="Opciones de Muse Hub por categoría">
-      <!-- v0.7.4: DOS filas explícitas en desktop (nada de flex-wrap
-           creando una tercera fila huérfana con Pestañas/Cerrar y
-           escondiendo el resto). Fila 1 = Ventana + contador/cerrar.
-           Fila 2 = Mensaje/búsqueda + Grupos + aviso. En ventana
-           angosta (iPad/Sidecar, ≤1100px) las filas se disuelven
-           (display:contents) y todo refluye en 3 filas con scroll
-           interno que encaja por fila: se ven 2 de 3 completas,
-           nunca a medias (ver styles.css v0.7.4). -->
-      <div class="tool-row tool-row-1">
-        <button id="toggle-toolkit" type="button" aria-expanded="true"
-          title="Colapsar el toolkit pegado (Cmd/Ctrl+B o K lo expande y enfoca mensaje/búsqueda)">▲ Colapsar</button>
-        <div class="brand">
-          <h1>Muse Hub</h1>
-          <p class="subtitle">Cada pestaña, sus propias cookies.</p>
-        </div>
-        <span class="cat-label" title="Opciones de esta ventana">Ventana</span>
-        <input data-tool="url" id="url" type="url" value="https://muse.ai/" spellcheck="false"
-          autocomplete="off" aria-label="URL a abrir" />
-        <div class="buttons open-n" data-tool="open-n">
-          <input id="open-count" type="number" min="1" max="50" step="1" value="1" aria-label="Cuántas pestañas abrir" title="Escribe cuántas pestañas abrir (1-50)" />
-          <button class="primary" id="open-n" title="Abrir las pestañas que escribiste, una por una">＋ Abrir 1</button>
-        </div>
-        <label class="preset-label" data-tool="preset">
-          <span class="preset-word">Tamaño</span>
-          <select id="preset" aria-label="Tamaño de celda">
-            <option value="libre">Libre</option>
-            <option value="16:9">1920×1080</option>
-            <option value="9:16">1080×1920</option>
-            <option value="1:1">Cuadrado</option>
-            <option value="custom">Custom…</option>
-          </select>
-        </label>
-        <label class="preset-label columns-label" data-tool="columns" title="Columnas a lo ancho, número libre 1-20; vacío/0 = Auto según Tamaño">
-          <span class="preset-word">Columnas</span>
-          <input id="columns" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Columnas" style="width:24px" />
-        </label>
-        <label class="preset-label" data-tool="rows" title="Filas visibles, número libre 1-20; vacío/0 = Auto. Columnas+Filas ponen Tamaño en Libre">
-          <span class="preset-word">Filas</span>
-          <input id="rows" type="number" min="0" max="20" step="1" placeholder="Auto" aria-label="Filas" style="width:24px" />
-        </label>
-        <span id="custom-size" class="custom-size" hidden>
-          <input id="custom-w" type="number" min="160" max="3840" step="10" value="640" aria-label="Ancho custom del contenedor" />
-          ×
-          <input id="custom-h" type="number" min="120" max="2160" step="10" value="360" aria-label="Alto custom del contenedor" />
-          <button id="custom-apply" type="button">Aplicar</button>
-        </span>
-        <!-- Zoom general (v0.7.2): −/+ mueve TODOS los contenedores
-             de esta ventana; clic en el % los deja todos en 100%. -->
-        <div class="global-zoom" data-tool="zoom" role="group" aria-label="Zoom general de todos los contenedores">
-          <span class="zoom-word">Zoom</span>
-          <button id="zoom-all-out" type="button" title="Alejar todos los contenedores de esta ventana (−10%)" aria-label="Alejar todos">− Zoom</button>
-          <button id="zoom-all-reset" type="button" title="Zoom de todos los contenedores; clic para dejarlos todos en 100%">100%</button>
-          <button id="zoom-all-in" type="button" title="Acercar todos los contenedores de esta ventana (+10%)" aria-label="Acercar todos">＋ Zoom</button>
-        </div>
-        <div class="scroll-arrows" data-tool="arrows" role="group" aria-label="Scroll de la cuadrícula">
-          <button id="scroll-up" type="button" title="Subir una fila en la cuadrícula">▲ Subir</button>
-          <button id="scroll-down" type="button" title="Bajar una fila en la cuadrícula">▼ Bajar</button>
-        </div>
-        <div class="group-controls" data-tool="new-group">
-          <button id="open-group" title="Abrir un grupo en una ventana nueva, para otra pantalla">Nuevo grupo</button>
-        </div>
-        <button id="return-solo" hidden title="Devolver este contenedor a su ventana de origen y cerrar esta ventana">↩ Regresar a origen</button>
-        <div class="quick-actions" aria-label="Acciones rápidas">
-          <button id="quick-restart" title="Reiniciar todas las pestañas una por una, sin saturar">↻ Reiniciar todas</button>
-          <button id="quick-reload" title="Recargar todas escalonado">Recargar</button>
-          <button id="quick-cards" title="Vista cuadriculada con avatar de cada Muse">⊞ Tarjetas</button>
-          <button id="quick-list" title="Lista de bots">Lista</button>
-          <button id="quick-tools" title="Herramientas">Herramientas</button>
-          <button id="quick-live" title="Live multistream">🔴 Live</button>
-          <button id="quick-groups" title="Administrar grupos de bots">👥 Grupos</button>
-          <button id="quick-all-tabs" title="Regresar a todas las tabs">↩ Todas</button>
-        </div>
-        <div class="status">
-          <span><span class="status-word">Pestañas: </span><strong id="count">0</strong>/50</span>
-          <button id="close-all" data-tool="close-all" class="danger" title="Cerrar todas las pestañas de esta ventana">Cerrar todas</button>
-        </div>
-      </div>
-      <div class="tool-row tool-row-2">
-        <span class="cat-label" title="Mensaje y búsqueda en esta ventana">Mensaje</span>
-        <input data-tool="broadcast-text" id="broadcast-text" type="text" placeholder="Mensaje para todas las Muse…" autocomplete="off" aria-label="Mensaje para todas" />
-        <button data-tool="broadcast-send" id="broadcast-all" class="primary" title="Enviar a todas las pestañas muse.ai de esta ventana">Enviar a todas</button>
-        <button id="broadcast-pause" hidden title="Pausar/reanudar envío gota a gota">⏸ Pausar</button>
-        <button id="broadcast-cancel" class="danger" hidden title="Cancelar envío gota a gota">Cancelar envío</button>
-        <span id="broadcast-progress-indicator" class="broadcast-progress-indicator" role="status" aria-live="polite" hidden></span>
-        <label class="drip-delay" data-tool="broadcast-delay" title="Tiempo entre pestañas del envío gota a gota">Cada <input id="broadcast-delay" type="number" min="0" max="60" step="0.5" value="5" aria-label="Segundos entre pestañas" /> s</label>
-        <button data-tool="all-tabs" id="back-all-tabs" title="Regresar a todas las tabs: quita enfoque, búsqueda y filtro de grupo">↩ Todas las tabs</button>
-        <button id="restore-grid" class="restore-grid" hidden title="Salir del modo enfocado (Esc)">⊞ Restaurar cuadrícula</button>
-        <input data-tool="search" id="search-tab" type="search" placeholder="Buscar bot, cuenta…" autocomplete="off" aria-label="Buscar bot por nombre, cuenta, etiqueta o URL" />
-        <span id="search-count" class="search-count" role="status" aria-live="polite"></span>
-        <span class="cat-label" title="Grupos: elige en el dropdown para activar su toolbar; el otro abre su ventana separada">Grupos</span>
-        <select data-tool="group-filter" id="group-select" class="group-select" aria-label="Grupo activo: Todos o un grupo (la cuadrícula muestra solo ese grupo y el envío va solo a ese grupo)"></select>
-        <select data-tool="group-window" id="group-window-select" class="group-select" aria-label="Abrir la ventana separada de un grupo"></select>
-        <button data-tool="groups" id="open-groups" title="Grupos persistentes en ventana aparte">Grupos</button>
-        <button data-tool="cards" id="toggle-cards" title="Vista cuadriculada: cada bot con su logo/avatar para reconocerlo">⊞ Tarjetas</button>
-        <button id="back-normal" hidden title="Regresar a la vista normal de contenedores">↩ Vista normal</button>
-        <button data-tool="list" id="toggle-list" title="Lista completa de bots en ventana aparte (Cmd/Ctrl+L)" aria-label="Abrir lista completa de bots" aria-expanded="false">Lista</button>
-        <button data-tool="tools" id="open-tools" title="Herramientas en ventana aparte">Herramientas</button>
-        <button data-tool="usage" id="refresh-usage" title="Actualizar % de uso semanal de todos los bots">% Uso</button>
-        <button data-tool="live" id="open-live" title="Live: transmite una vez a Kick, Twitch, TikTok, Facebook, YouTube, Instagram y Tonakayo">🔴 Live</button>
-        <button id="open-more" title="Más opciones en Herramientas">⋯ Más</button>
-        <button id="language-toggle" type="button" title="Cambiar idioma / Switch language">EN</button>
-        <p id="message" class="message" role="status"></p>
-      </div>
-    </header>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#191830">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Muse Hub">
+<title>Muse Hub</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">M</span><div><h1>Muse Hub</h1><p id="activeLabel">Sin contenedor activo</p></div></div>
+  <button id="installBtn" class="btn ghost" hidden>Instalar</button>
+</header>
 
-    <!-- Área de la cuadrícula. Las pestañas reales son webviews nativos
-         que Rust posiciona sobre esta zona; este texto solo se ve
-         cuando no hay ninguna pestaña abierta. -->
-    <main class="grid-area">
-      <div id="headers"></div>
-      <section id="cards-overlay" hidden aria-label="Vista cuadriculada de bots">
-        <div class="view-toolbar" role="toolbar" aria-label="Opciones de Tarjetas">
-          <strong id="cards-title">Tarjetas</strong>
-          <button type="button" data-view-switch="cards" class="view-switch active" title="Vista Tarjetas en esta misma ventana">⊞ Tarjetas</button>
-          <button type="button" data-view-switch="list" class="view-switch" title="Vista Lista en esta misma ventana">Lista</button>
-          <button type="button" data-view-switch="normal" class="view-switch" title="Volver a contenedores normales">↩ Normal</button>
-          <span class="view-toolbar-spacer"></span>
-          <button type="button" id="cards-usage" title="Actualizar % de uso de todos los bots">% Uso</button>
-          <button type="button" id="cards-groups" title="Abrir grupos y colores">👥 Grupos</button>
-        </div>
-        <div id="cards-grid-host"></div>
-      </section>
-      <section id="list-panel" class="list-panel" hidden aria-label="Lista completa de bots" tabindex="0">
-        <div class="list-toolbar">
-          <div>
-            <h2 id="list-title">Bots</h2>
-            <p id="list-count" role="status" aria-live="polite"></p>
-            <p class="panel-message message" role="status"></p>
-          </div>
-          <label>Buscar
-            <input id="list-search" type="search" placeholder="Nombre, cuenta, grupo, URL…" aria-label="Buscar bots e historial">
-          </label>
-          <label>Orden
-            <select id="list-sort" aria-label="Ordenar lista de bots">
-              <option value="slot">Slot</option>
-              <option value="name">Nombre/cuenta</option>
-              <option value="status">Estado</option>
-            </select>
-          </label>
-          <label>Grupo
-            <select id="list-group-filter" aria-label="Filtrar bots por grupo">
-              <option value="">Todos</option>
-            </select>
-          </label>
-          <label>Estado
-            <select id="list-status-filter" aria-label="Filtrar bots por estado">
-              <option value="">Todos</option>
-              <option value="busy">Trabajando</option>
-              <option value="free">Libres</option>
-              <option value="expired">Sesión por revisar</option>
-              <option value="suspended">Suspendidos</option>
-            </select>
-          </label>
-          <button id="list-refresh-identities" type="button">Actualizar nombres/pfp</button>
-          <button id="list-top" type="button" aria-label="Ir al inicio de la lista">↑ Inicio</button>
-          <button id="list-bottom" type="button" aria-label="Ir al final de la lista">↓ Final</button>
-          <button type="button" data-view-switch="cards" class="view-switch" title="Vista Tarjetas en esta misma ventana">⊞ Tarjetas</button>
-          <button type="button" data-view-switch="list" class="view-switch active" title="Vista Lista en esta misma ventana">Lista</button>
-          <button type="button" data-view-switch="normal" class="view-switch" title="Volver a contenedores normales">↩ Normal</button>
-          <button id="list-close" type="button">Cerrar lista</button>
-        </div>
-        <ul id="list-items" class="list-items"></ul>
-        <p id="list-empty" class="list-empty" hidden>Sin bots que coincidan con la búsqueda/filtro.</p>
-        <div id="list-history"></div>
-      </section>
-      <section id="tabs-panel" class="tabs-panel" hidden aria-label="Tabs del contenedor"></section>
-      <div id="scrollbar"><div id="scroll-thumb"></div></div>
-      <p class="empty" id="empty">
-        <span>
-          Sin pestañas todavía. En el <strong>Toolkit</strong> pegado
-          arriba pega una URL y da clic en
-          <strong>Abrir pestaña</strong>: con 1 llena la ventana, con 2
-          quedan lado a lado, y así hasta 50 en cuadrícula con scroll. Cada pestaña guarda su sesión y la app restaura ventanas y pestañas al reabrir. Nuevo grupo abre otra ventana para otra pantalla.
-        </span>
-      </p>
-    </main>
-
-    <!-- Sin dock global (Damian 2026-12-23): el footer va en cada contenedor. -->
-    <!-- Selector de links externos (v0.6.1): popups/window.open de las
-         pestañas preguntan dónde abrirse. -->
-    <div id="link-dialog" class="link-dialog" hidden>
-      <div class="link-dialog-box">
-        <h2>¿Dónde abro este link?</h2>
-        <p id="link-dialog-url" class="link-dialog-url"></p>
-        <button id="link-open-browser" class="primary">Navegador predeterminado de la Mac</button>
-        <label>
-          Pestaña existente de Muse Hub
-          <select id="link-tab-select" aria-label="Pestaña existente"></select>
-        </label>
-        <button id="link-open-tab">Abrir en esa pestaña</button>
-        <button id="link-open-new">Pestaña nueva en Muse Hub</button>
-        <button id="link-copy">Copiar link</button>
-        <button id="link-cancel" class="danger">Cancelar</button>
-      </div>
+<section class="viewer" aria-label="Contenedor activo">
+  <div class="viewer-bar">
+    <strong id="viewerTitle">Elige una cuenta</strong>
+    <div class="viewer-actions">
+      <button id="tryEmbedBtn" class="btn small" disabled>Probar embed</button>
+      <a id="openTabBtn" class="btn small primary" href="https://muse.ai/" target="_blank" rel="noopener">Abrir en pestaña</a>
     </div>
+  </div>
+  <div id="embedWrap" class="embed-wrap">
+    <p class="embed-note" id="embedNote">Un contenedor activo a la vez. muse.ai puede bloquear el iframe (login / X-Frame-Options); si se ve en blanco, usa “Abrir en pestaña”. No se fingen sesiones: cada cuenta inicia sesión en su propio navegador.</p>
+    <iframe id="embedFrame" title="Muse container" hidden referrerpolicy="no-referrer"></iframe>
+  </div>
+</section>
 
-    <!-- Recuperación tras crash (2026-12-23): selector de ventanas
-         guardadas con conteo, en vez de abrir la última en silencio. -->
-    <div id="recovery-dialog" class="link-dialog" hidden>
-      <div class="link-dialog-box recovery-box" role="dialog" aria-modal="true" aria-labelledby="recovery-title">
-        <h2 id="recovery-title">La app se cerró sin guardar</h2>
-        <p id="recovery-warning" class="recovery-warning" hidden></p>
-        <p class="group-hint">Tus ventanas guardadas siguen aquí, nada se borró. Elige cuál abrir:</p>
-        <div id="recovery-list" class="recovery-list"></div>
-        <button id="recovery-stay" class="primary">Quedarme en esta ventana</button>
-      </div>
-    </div>
+<section class="controls">
+  <label class="search"><span aria-hidden="true">⌕</span><input id="searchInput" type="search" placeholder="Buscar cuenta…" autocomplete="off"></label>
+  <nav id="groupFilters" class="filters" aria-label="Grupos"></nav>
+</section>
 
-    <!-- Notas por contenedor (v0.7.9): log con fecha/hora, persistente. -->
-    <div id="notes-dialog" class="link-dialog" hidden>
-      <div class="link-dialog-box notes-box">
-        <h2 id="notes-title">Notas</h2>
-        <p class="group-hint">Log del contenedor: cada nota queda con su fecha y hora, se guarda al cerrar la app y viaja con el contenedor.</p>
-        <label>Nueva nota
-          <textarea id="notes-input" rows="3" maxlength="2000" placeholder="Escribe la nota… (Enter guarda, Shift+Enter salto de línea)"></textarea>
-        </label>
-        <button id="notes-add" class="primary">Agregar nota con fecha/hora</button>
-        <div id="notes-list" class="notes-list"></div>
-        <button id="notes-close" class="danger">Cerrar</button>
-      </div>
-    </div>
+<main id="accountList" class="account-list" aria-live="polite"></main>
 
-    <!-- Selector de grupo (v0.6.5): cuáles pestañas existentes se
-         lleva el grupo nuevo. -->
-    <div id="group-dialog" class="link-dialog" hidden>
-      <div class="link-dialog-box group-dialog-box">
-        <h2>¿Cuáles pestañas se lleva el grupo?</h2>
-        <p class="group-hint">Las elegidas se mueven a la ventana nueva con su sesión. Sin elegir ninguna, abre solo pestañas nuevas.</p>
-        <p id="group-tab-count" class="group-hint"></p>
-        <div class="group-select-buttons">
-          <button id="group-select-all" type="button">Todas</button>
-          <button id="group-select-none" type="button">Ninguna</button>
-        </div>
-        <div id="group-tab-list" class="group-tab-list"></div>
-        <label>
-          Pestañas nuevas además
-          <input id="group-new-count" type="number" min="0" max="50" value="0" />
-        </label>
-        <button id="group-confirm" class="primary">Abrir grupo en ventana nueva</button>
-        <button id="group-cancel" class="danger">Cancelar</button>
-      </div>
-    </div>
+<section class="panel" aria-label="Broadcast queue">
+  <h2>Broadcast queue <span class="muted">(local)</span></h2>
+  <textarea id="broadcastText" rows="3" placeholder="Mensaje para encolar a las cuentas marcadas…"></textarea>
+  <div class="row">
+    <button id="queueBtn" class="btn primary">Encolar</button>
+    <button id="clearQueueBtn" class="btn ghost">Limpiar cola</button>
+    <span id="queueCount" class="muted"></span>
+  </div>
+  <ol id="queueList" class="queue-list"></ol>
+  <p class="muted small">Cola local solamente: no envía nada. Sirve para preparar el mensaje y abrir cada cuenta marcada.</p>
+</section>
 
-    <!-- Grupos persistentes (v0.6.15): ventana aparte -->
-    <div id="groups-dialog" class="link-dialog" hidden>
-      <div class="link-dialog-box tools-box">
-        <h2>Grupos de bots</h2>
-        <p class="panel-message message" role="status"></p>
-        <p class="group-hint">Persistentes y a tu gusto: renombra, recolorea, reordena (↑↓) o borra cualquier grupo, incluidos los que vienen de fábrica; se guarda y al reabrir queda como lo dejaste. Cada bot guarda su grupo y su sesión. Activar toolbar filtra y el envío va solo a ese grupo; abrir ventana mueve sus bots a una ventana con ese nombre, sin perder sesión.</p>
-        <label>Mensaje para enviar a un grupo
-          <input id="groups-message" type="text" placeholder="Mensaje solo para ese grupo…" autocomplete="off" />
-        </label>
-        <div id="bot-group-list" class="tools-small"></div>
-        <h3>Asignar bots de esta ventana</h3>
-        <div id="group-assign-list" class="group-tab-list"></div>
-        <h3>Grupo nuevo</h3>
-        <div class="tools-row">
-          <input id="new-group-name" type="text" placeholder="Nombre (ej. Reymez)" />
-<label class="group-color-picker">Color personalizado
-            <input id="new-group-color" type="color" value="#a259ff" aria-label="Color personalizado del grupo nuevo" />
-            <input id="new-group-color-hex" type="text" value="#A259FF" maxlength="7" spellcheck="false" aria-label="Color hexadecimal del grupo nuevo" />
-          </label>
-          <div id="new-group-presets" class="color-presets" aria-label="Colores rápidos Tonakayo"></div>
-          <button id="new-group-create" class="primary">Crear grupo</button>
-        </div>
-        <button id="groups-close" class="danger">Cerrar</button>
-      </div>
-    </div>
+<section class="panel" aria-label="Instalar">
+  <h2>Instalar en iPhone</h2>
+  <ol class="steps">
+    <li>Abre esta página en Safari (debe servirse por HTTPS o localhost para service worker).</li>
+    <li>Toca Compartir → “Añadir a pantalla de inicio”.</li>
+    <li>Ábrela desde el icono: corre a pantalla completa, con safe areas.</li>
+  </ol>
+</section>
 
-    <!-- Herramientas v0.6.6 -->
-    <div id="tools-dialog" class="link-dialog" hidden>
-      <div class="link-dialog-box tools-box">
-        <h2>Herramientas</h2>
-        <p class="panel-message message" role="status"></p>
-        <label>Mensaje para seleccionadas / plantillas / programar
-          <input id="tools-message" type="text" placeholder="Mensaje para las Muse…" autocomplete="off" />
-        </label>
-        <h3>📋 Lista: un item por contenedor</h3>
-        <p class="tools-small">Pega una lista (un sitio/item por línea). Cada contenedor recibe UNO distinto, en orden. Usa {item} y {n} en la plantilla. Si marcas pestañas abajo, usa solo esas; si no, el grupo activo o todas.</p>
-        <label>Plantilla
-          <textarea id="array-template" rows="2" placeholder="Revisa esta página y dime si está bien: {item}">Revisa esta página y dime si está bien: {item}</textarea>
-        </label>
-        <label>Lista (uno por línea)
-          <textarea id="array-items" rows="6" placeholder="https://sitio1.com&#10;https://sitio2.com&#10;https://sitio3.com"></textarea>
-        </label>
-        <div class="tools-row">
-          <button id="array-preview-btn">Vista previa</button>
-          <button id="array-send" class="primary">Enviar lista escalonado</button>
-        </div>
-        <div id="array-preview" class="tools-small"></div>
-        <div class="tools-actions">
-          <button id="tools-reload-all">Recargar todas</button>
-          <button id="tools-open-url-all">Abrir URL de arriba en todas</button>
-          <button id="tools-suspend-inactive">Suspender inactivas</button>
-          <button id="tools-close-duplicates">Cerrar duplicadas</button>
-          <button id="tools-status">Panel de estado</button>
-          <button id="tools-export">Exportar cuentas</button>
-          <label class="tools-import">Importar cuentas<input id="tools-import-file" type="file" accept="application/json" hidden /></label>
-        </div>
-        <h3 id="live-title">🔴 Live (multistream)</h3>
-        <p class="tools-small">Transmites una vez y sale en todas tus redes a la vez. Cada Muse tiene su propio perfil de live. Las stream keys se guardan solo en esta computadora (archivo aparte, nunca en el estado de pestañas ni en logs).</p>
-        <div id="live-panel" class="tools-small"></div>
-        <h3>Botones del toolbar y franja colapsada</h3>
-        <p class="tools-small">Muestra, oculta y reordena con ↑↓. Se guarda en esta Mac y se aplica al instante en la ventana principal. Colapsar, contador y Expandir quedan fijos para no perder el control.</p>
-        <div id="toolbar-manager" class="tools-small"></div>
-        <h3>Ajustes</h3>
-        <label class="tools-check">
-          <input id="restore-last-window" type="checkbox" checked />
-          Al abrir, solo la última ventana (las demás quedan guardadas; se reabren con ↗ Ventana de grupo / Principal)
-        </label>
-        <label>Link por defecto al abrir pestañas
-          <span class="tools-row">
-            <input id="default-url" type="url" value="https://muse.ai/" spellcheck="false" autocomplete="off" />
-            <button id="default-url-save" class="primary">Guardar link</button>
-          </span>
-        </label>
-        <h3>Perfiles compartidos (OAuth)</h3>
-        <p class="tools-small">Una sola sesión persistente por servicio para los popups de conexión de todas las pestañas. Cada Muse conserva su propia sesión; solo se comparte el servicio activado. Ojo: si activas Google, todas las Muse conectan la misma cuenta de Google.</p>
-        <div id="shared-profiles" class="tools-small"></div>
-        <h3>API local de control (opcional)</h3>
-        <p class="tools-small">Apagada por defecto. Solo escucha en 127.0.0.1 con token guardado en tu Mac; no expone cookies ni contraseñas. La escritura (enfocar, navegar, scroll, broadcast) requiere el segundo interruptor. Ver CONTROL_API.md.</p>
-        <div id="control-api-panel" class="tools-small"></div>
-        <h3>Puente Muse → Hub sin Terminal (cola aprobada)</h3>
-        <p class="tools-small">Muse deja comandos JSON en la carpeta de la cola; <strong>nada se ejecuta solo</strong>: aquí ves cada comando completo y solo corre si das <strong>Aprobar</strong>. Expiran a los 15 minutos. Ver PUENTE.md.</p>
-        <div id="command-queue-panel" class="tools-small"></div>
-        <h3>Passkeys</h3>
-        <p class="tools-small">WKWebView solo permite passkeys de sitios como Google/GitHub con un entitlement especial que Apple aprueba por app (ver PASSKEYS.md). Mientras tanto usa "Try another way" (SMS/authenticator) o inicia sesión una vez en el perfil compartido.</p>
-        <div class="tools-row">
-          <button id="probe-passkeys">Probar passkeys en una pestaña</button>
-        </div>
-        <div id="passkey-probe-result" class="tools-small"></div>
-        <label>Plantilla
-          <span class="tools-row">
-            <select id="template-select"></select>
-            <button id="template-use">Usar</button>
-            <button id="template-save">Guardar actual</button>
-            <button id="template-delete">Borrar</button>
-          </span>
-        </label>
-        <label>Filtrar por marca/proyecto
-          <select id="tag-filter"><option value="">Todas</option></select>
-        </label>
-        <h3>Pestañas (seleccionadas / nombre / etiqueta / color)</h3>
-        <div class="tools-row">
-          <button id="tools-select-all">Todas</button>
-          <button id="tools-select-none">Ninguna</button>
-          <button id="tools-send-selected" class="primary">Enviar a seleccionadas</button>
-        </div>
-        <div id="tools-tab-list" class="group-tab-list"></div>
-        <div id="tools-status-panel" class="tools-status"></div>
-        <h3>Programar mensaje</h3>
-        <div class="tools-row">
-          <input id="schedule-minutes" type="number" min="1" max="1440" value="10" />
-          <span>minutos</span>
-          <button id="schedule-add">Programar el mensaje de arriba</button>
-        </div>
-        <div id="schedule-list" class="tools-small"></div>
-        <h3>Grupos guardados</h3>
-        <div class="tools-row">
-          <input id="saved-group-name" type="text" placeholder="Nombre del grupo" />
-          <button id="saved-group-save">Guardar grupo actual</button>
-        </div>
-        <div id="saved-group-list" class="tools-small"></div>
-        <h3>Historial y pestañas cerradas</h3>
-        <p class="tools-small">Páginas y links que has abierto en Muse Hub o en el navegador de la Mac, y pestañas cerradas que puedes restaurar con su sesión. Se guarda solo, en esta Mac.</p>
-        <div id="history-panel" class="tools-small"></div>
-        <h3>Funciones de Muse Hub</h3>
-        <div class="tools-small funciones-grid">
-          <div><b>⊞ Tarjetas</b><span>Cada bot con su avatar/logo, nombre, grupo y estado. Clic enfoca; ↩ Vista normal regresa.</span></div>
-          <div><b>Cuadrícula</b><span>Columnas/Filas libres, Tamaño Libre o fijo, zoom general, ▲▼ y rueda por fila.</span></div>
-          <div><b>Grupos</b><span>Toolbar por grupo, ventana separada por pantalla, colores y orden persistentes.</span></div>
-          <div><b>Mensaje a todas / Lista</b><span>Broadcast gota a gota, o lista con un item distinto por contenedor ({item}/{n}) y vista previa.</span></div>
-          <div><b>Lista e historial</b><span>Buscar bots, restaurar cerradas, historial de broadcasts segmentado.</span></div>
-          <div><b>🔴 Live</b><span>Una fuente (OBS/cámara/pantalla/archivo) a Kick, Twitch, TikTok, Facebook, YouTube, Instagram y Tonakayo.</span></div>
-          <div><b>Sesiones</b><span>Cada contenedor con sus cookies; tabs internas, notas, suspender inactivas.</span></div>
-          <div><b>API local y puente</b><span>Control local opcional y cola aprobada, nada se ejecuta sin tu aprobación.</span></div>
-        </div>
-        <h3>Historial de broadcasts</h3>
-        <div id="broadcast-history" class="tools-small"></div>
-        <button id="tools-close" class="danger">Cerrar</button>
-      </div>
-    </div>
-
-    <!-- Splash de arranque (v0.9.10): cubre la ventana mientras abre
-         una tanda grande de contenedores. Los webviews hijos nacen
-         ocultos detrás (compuerta en Rust) y se revelan de una vez
-         al terminar; mover/redimensionar durante el splash pausa la
-         apertura en vez de crashear. -->
-    <div id="boot-splash" class="boot-splash" hidden role="status" aria-live="polite" aria-label="Abriendo contenedores">
-      <video id="boot-video" class="boot-video" autoplay muted loop playsinline aria-hidden="true"></video>
-      <div class="boot-card">
-        <img id="boot-logo-img" class="boot-logo-img" alt="Muse Hub" width="132" height="132" />
-        <div class="boot-logo">Muse Hub</div>
-        <p id="boot-version" class="boot-version">v0.13.0</p>
-        <p class="boot-title">Abriendo contenedores…</p>
-        <div class="boot-bar" aria-hidden="true"><div id="boot-bar-fill" class="boot-bar-fill"></div></div>
-        <p id="boot-progress-text" class="boot-progress-text">Preparando…</p>
-        <p class="boot-hint">Puedes mover la ventana: la apertura se pausa sola mientras la mueves.</p>
-        <button id="boot-enter" class="primary boot-enter" type="button">Entrar ahora</button>
-      </div>
-    </div>
-
-    <script type="module" src="/src/main.ts"></script>
-  </body>
+<script src="app.js"></script>
+</body>
 </html>
