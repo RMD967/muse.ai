@@ -159,7 +159,9 @@ button.danger {
   padding: 0 8px;
   background: #232040;
   border: 1px solid #3a3760;
-  border-bottom: 2px solid #a259ff;
+  /* Toolbar en franja muerta DEBAJO de la pagina (2026-12-26):
+     separador morado arriba, pegado al borde del webview. */
+  border-top: 2px solid #a259ff;
   border-radius: 8px 8px 0 0;
   overflow: hidden;
 }
@@ -1174,6 +1176,10 @@ button:active{transform:scale(.96)}
 .boot-bar-fill{transition:width .12s ease}
 #hub-tooltip{position:fixed;z-index:9999;max-width:min(420px,90vw);padding:10px 14px;border:2px solid #fff;border-radius:12px;background:#A259FF;color:#fff;font-size:16px;font-weight:900;line-height:1.3;box-shadow:0 14px 36px rgba(0,0,0,.55);pointer-events:none}
 #hub-tooltip[hidden]{display:none}
+/* Hover toolbar 2026-12-26: en la franja reservada (header/footer/
+   control-bar) el tooltip es compacto, cabe en la franja y nunca
+   se encima al chat ni al input; sin clip de webview, sin flicker. */
+#hub-tooltip.in-band{max-width:min(340px,90vw);padding:5px 10px;border-width:1px;border-radius:9px;font-size:13px;font-weight:800;line-height:1.25;box-shadow:none;overflow:hidden}
 .view-toolbar{position:sticky;top:-14px;z-index:3;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 4px;margin:-14px -4px 14px;background:#191830;border-bottom:3px solid #A259FF}
 .view-toolbar strong{font-family:"League Spartan",sans-serif;font-size:24px;margin-right:8px}
 .view-toolbar button{padding:8px 13px;font-size:14px}
@@ -1349,9 +1355,20 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   body.toolkit-collapsed .control-bar button{min-height:36px!important}
 }
 
-/* Recuperación tras crash (2026-12-23): encima del splash (z 200). */
-#recovery-dialog { z-index: 300; }
-.recovery-box { width: min(520px, 94vw); max-height: 92vh; }
+/* Recuperación tras crash: selector antes de spawn (2026-12-26).
+   Fondo sólido propio, splash oculto, modal centrado sin encime:
+   atrás no hay cuadrícula ni contenedores cargando. */
+#recovery-dialog {
+  z-index: 300; background: #191830;
+  align-items: center; justify-content: center; padding: 16px;
+}
+body.recovery-open { overflow: hidden; }
+body.recovery-open .boot-splash { display: none !important; }
+.recovery-box {
+  width: min(520px, 94vw); max-height: calc(100vh - 32px);
+  margin: auto; overflow: hidden;
+}
+.recovery-list { min-height: 0; }
 .recovery-warning {
   margin: 0; padding: 10px 12px; border-radius: 8px;
   background: #3a0d1e; border: 1px solid #b3122e; color: #ffd7e0; font-size: 14px;
@@ -1363,3 +1380,65 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 }
 .recovery-row .recovery-count { color: #C9A4FF; font-size: 13px; white-space: nowrap; }
 .recovery-row.suggested { border-color: #fff; box-shadow: inset 0 0 0 1px #A259FF; }
+
+/* Sidebar + Settings estilo BotArk (patrones MIT, reimplementado):
+   drawers overlay con recorte set_html_overlay en main.ts/Rust.
+   Oscuro = look actual; claro = sand + morado #A259FF. */
+.hub-drawer{position:fixed;top:var(--control-bar-height);bottom:0;width:min(300px,88vw);z-index:60;display:flex;flex-direction:column;background:#1d1a38;color:#f4f1ff;border-right:2px solid #a259ff;box-shadow:8px 0 24px rgba(0,0,0,.35)}
+.hub-drawer[hidden]{display:none!important}
+.hub-sidebar{left:0}
+.hub-settings{right:0;left:auto;width:min(420px,94vw);border-right:none;border-left:2px solid #a259ff;box-shadow:-8px 0 24px rgba(0,0,0,.35)}
+.hub-drawer-head{display:flex;align-items:center;gap:8px;padding:12px;border-bottom:1px solid #3a3760}
+.hub-drawer-head>div{flex:1;min-width:0;display:flex;flex-direction:column}
+.hub-drawer-head strong{font-size:17px}
+.hub-drawer-head span{font-size:12px;color:#b9b4d9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hub-drawer-body{flex:1;overflow-y:auto;padding:10px 12px 16px}
+.hub-drawer-body h3{margin:14px 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#c9a4ff}
+.hub-drawer-body h3:first-child{margin-top:2px}
+.hub-drawer-foot{display:flex;gap:8px;padding:10px 12px;border-top:1px solid #3a3760}
+.hub-drawer-foot button{flex:1}
+.sidebar-rooms,.sidebar-accounts{display:flex;flex-direction:column;gap:6px}
+.sidebar-room,.sidebar-account{display:flex;align-items:center;gap:9px;width:100%;text-align:left;padding:8px 10px;border-radius:10px;background:#26224a;border:1px solid #3a3760;color:inherit;cursor:pointer}
+.sidebar-room:hover,.sidebar-account:hover{border-color:#a259ff}
+.sidebar-room.active,.sidebar-account.focused{border-color:#a259ff;box-shadow:inset 3px 0 0 #a259ff}
+.sidebar-room .room-dot{width:10px;height:10px;border-radius:50%;flex:0 0 auto;background:#a259ff}
+.sidebar-room .room-name,.sidebar-account .account-main{flex:1;min-width:0}
+.sidebar-room .room-count{font-size:12px;color:#b9b4d9}
+.sidebar-account .account-name{display:block;font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sidebar-account .account-meta{display:block;font-size:11.5px;color:#b9b4d9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sidebar-account .bot-avatar{width:34px;height:34px;flex:0 0 auto}
+.status-pill{flex:0 0 auto;font-size:11px;font-weight:800;padding:3px 8px;border-radius:999px;background:#322d5e;color:#d8d2ff;white-space:nowrap}
+.status-pill.idle{background:#123b2e;color:#7ee2b8}
+.status-pill.working{background:#3d2c05;color:#ffd166}
+.status-pill.approval{background:#a259ff;color:#fff}
+.status-pill.suspended{background:#333;color:#bbb}
+.status-pill.expired{background:#4a1020;color:#ffb3c0}
+.status-pill.unknown{background:#322d5e;color:#b9b4d9}
+.sidebar-empty{font-size:13px;color:#b9b4d9;margin:4px 0}
+.settings-nav{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;border-bottom:1px solid #3a3760}
+.settings-nav button{font-size:12.5px;padding:5px 10px;border-radius:999px}
+.settings-section{padding:4px 0 14px;border-bottom:1px solid #2c2952}
+.settings-section:last-child{border-bottom:none}
+.settings-note{font-size:13px;line-height:1.5;color:#d8d2ff;margin:6px 0}
+.settings-row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.settings-row button.active{border-color:#a259ff;box-shadow:inset 0 0 0 1px #a259ff;font-weight:800}
+.settings-steps{font-size:13px;line-height:1.55;color:#d8d2ff;margin:6px 0;padding-left:20px}
+.pwa-qr-placeholder{width:168px;height:168px;margin:10px auto;display:flex;align-items:center;justify-content:center;border:2px dashed #a259ff;border-radius:16px;background:repeating-conic-gradient(#26224a 0% 25%,#1d1a38 0% 50%) 0 0/28px 28px;color:#c9a4ff;font-weight:900;font-size:28px;letter-spacing:.1em}
+body.panel-window .hub-drawer{display:none!important}
+/* Claro sand: barra + drawers + fondo; chats con su tema propio. */
+body.hub-light{background:#f3ead9;color:#241d33}
+body.hub-light .control-bar{background:#fbf6ea!important;color:#241d33;border:1px solid #e3d5ba}
+body.hub-light .control-bar .subtitle,body.hub-light .control-bar .message{color:#6b5f7a}
+body.hub-light .grid-area{background:#f3ead9}
+body.hub-light .empty{color:#6b5f7a}
+body.hub-light .hub-drawer{background:#fbf6ea;color:#241d33}
+body.hub-light .hub-drawer-head,body.hub-light .hub-drawer-foot,body.hub-light .settings-nav{border-color:#e3d5ba}
+body.hub-light .hub-drawer-head span,body.hub-light .sidebar-room .room-count,body.hub-light .sidebar-account .account-meta,body.hub-light .sidebar-empty{color:#6b5f7a}
+body.hub-light .sidebar-room,body.hub-light .sidebar-account{background:#fffaf0;border-color:#e3d5ba}
+body.hub-light .settings-note,body.hub-light .settings-steps{color:#443a55}
+body.hub-light .settings-section{border-color:#eadfc8}
+body.hub-light .hub-drawer-body h3{color:#7c3aed}
+body.hub-light .pwa-qr-placeholder{background:repeating-conic-gradient(#f3ead9 0% 25%,#fbf6ea 0% 50%) 0 0/28px 28px;color:#7c3aed}
+body.hub-light button{background:#fffaf0;color:#241d33;border-color:#d9c8a6}
+body.hub-light button.primary{background:#a259ff;color:#fff;border-color:#a259ff}
+body.hub-light input,body.hub-light select,body.hub-light textarea{background:#fffdf7;color:#241d33;border-color:#d9c8a6}

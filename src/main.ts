@@ -48,8 +48,7 @@ const I18N: [string, string, string, ('text'|'title'|'placeholder'|'aria')?][] =
   ['#list-bottom','↓ Final','↓ Bottom'],['#list-close','Cerrar lista','Close list'],
   ['#list-empty','Sin bots que coincidan con la búsqueda/filtro.','No bots match the search/filter.'],
   ['.boot-title','Abriendo contenedores…','Opening containers…'],
-  ['.boot-hint','Puedes mover la ventana: la apertura se pausa sola mientras la mueves.','You can move the window: opening pauses while you move it.'],
-  ['#boot-enter','Entrar ahora','Enter now'],
+  ['.boot-hint','Abriendo uno por uno para no crashear: cada contenedor espera a que el anterior cargue.','Opening one by one to avoid crashing: each container waits for the previous one to load.'],
   ['#groups-dialog h2','Grupos de bots','Bot groups'],['#new-group-create','Crear grupo','Create group'],['#groups-close','Cerrar','Close'],
   ['#tools-dialog h2','Herramientas','Tools'],['#tools-close','Cerrar','Close'],
   ['#toggle-cards','Ver Tarjetas en esta misma ventana, opciones arriba','View Cards in this same window, options on top','title'],
@@ -91,16 +90,30 @@ function applyLanguage(rerender = false): void {
 }
 function toggleLanguage(): void { hubLang = hubLang === 'en' ? 'es' : 'en'; applyLanguage(true); }
 
-/** Tooltip propio: rápido, grande y notorio (el nativo tarda y se pierde). */
+/** Tooltip propio estable (hover toolbar, 2026-12-26).
+ *  Causa del parpadeo: pointerover/pointerout sin filtrar hijos
+ *  escondían el tooltip en CADA cruce de elemento y mandaban
+ *  set_html_overlay(null); 110ms después volvía a mostrar y Rust
+ *  recortaba el webview nativo otra vez. Cruzar la toolbar del
+ *  contenedor = clip/restaura en ráfaga, el chat salta y el
+ *  tooltip grande caía encimado sobre el primer mensaje (header)
+ *  o sobre el input (footer).
+ *  Fix: máquina de estados con delay de intención (450ms: pasar
+ *  el mouse no dispara nada), gracia al salir (180ms), mismo
+ *  objetivo e hijos ignorados, y tooltip DENTRO de la franja
+ *  reservada abajo (toolbar 94px + footer 44px / control-bar): nunca
+ *  sobre el webview, así no hace falta recortarlo y no tapa
+ *  mensaje ni input. Solo fuera de franja (paneles/diálogos,
+ *  webviews ya ocultos) va debajo/encima como antes, con clip
+ *  una sola vez por muestra. Igual en todos los contenedores. */
+const TIP_SHOW_DELAY_MS = 450;
+const TIP_HIDE_GRACE_MS = 180;
 function initTooltips(): void {
   const tip = document.createElement('div'); tip.id = 'hub-tooltip'; tip.setAttribute('role','tooltip'); tip.hidden = true;
   document.body.appendChild(tip);
-  let timer = 0;
-  // Help card SIEMPRE encima (Damian 2026-12-23 "se esconde atrás
-  // del contenedor"): los webviews nativos pintan encima del HTML
-  // sin importar z-index. Al mostrar el tooltip se reporta su
-  // rect a Rust y relayout recorta el webview que lo intersecta;
-  // al esconderlo, el webview vuelve a su rect exacto.
+  let showTimer = 0;
+  let hideTimer = 0;
+  let current: HTMLElement | null = null; // objetivo visible o en espera
   let overlaySent = false;
   const sendOverlay = (rect: [number, number, number, number] | null) => {
     if (IS_PANEL) return;
@@ -108,29 +121,80 @@ function initTooltips(): void {
     overlaySent = !!rect;
     void invoke('set_html_overlay', { windowLabel: WINDOW_LABEL, rect }).catch(() => undefined);
   };
-  const hide = () => { window.clearTimeout(timer); tip.hidden = true; sendOverlay(null); };
+  const hideNow = () => {
+    window.clearTimeout(showTimer); window.clearTimeout(hideTimer);
+    current = null; tip.hidden = true; sendOverlay(null); syncDrawerOverlay();
+  };
+  const scheduleHide = () => {
+    window.clearTimeout(showTimer);
+    window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(hideNow, TIP_HIDE_GRACE_MS);
+  };
   const show = (el: HTMLElement) => {
+    if (current !== el) return; // el mouse ya se fue a otro lado
     const text = el.dataset.tip || el.getAttribute('title') || '';
-    if (!text) return;
+    if (!text) { hideNow(); return; }
     if (el.hasAttribute('title')) { el.dataset.tip = text; el.removeAttribute('title'); }
+    // Franja reservada del contenedor: el tooltip vive ahí dentro.
+    const band = el.closest<HTMLElement>('.tab-header,.cell-footer,.control-bar');
+    tip.classList.toggle('in-band', !!band);
+    tip.style.maxHeight = band ? `${Math.max(24, band.getBoundingClientRect().height - 4)}px` : '';
     tip.textContent = text; tip.hidden = false;
     const r = el.getBoundingClientRect(); const tr = tip.getBoundingClientRect();
-    const left = Math.max(8, Math.min(window.innerWidth - tr.width - 8, r.left + r.width / 2 - tr.width / 2));
-    const top = r.bottom + tr.height + 14 < window.innerHeight ? r.bottom + 9 : Math.max(8, r.top - tr.height - 9);
+    // En franja, tambien horizontal DENTRO de la franja de SU
+    // contenedor: nunca sobre el chat vecino (overlay prohibido).
+    const bandRect = band?.getBoundingClientRect();
+    const minLeft = bandRect ? bandRect.left + 2 : 8;
+    const maxLeft = bandRect ? bandRect.right - tr.width - 2 : window.innerWidth - tr.width - 8;
+    const left = Math.max(minLeft, Math.min(Math.max(minLeft, maxLeft), r.left + r.width / 2 - tr.width / 2));
+    let top: number;
+    if (band) {
+      const b = band.getBoundingClientRect();
+      top = Math.max(b.top + 2, Math.min(b.bottom - tr.height - 2, b.top + (b.height - tr.height) / 2));
+    } else {
+      top = r.bottom + tr.height + 14 < window.innerHeight ? r.bottom + 9 : Math.max(8, r.top - tr.height - 9);
+    }
     tip.style.left = `${left}px`;
     tip.style.top = `${top}px`;
-    sendOverlay([left, top, tr.width, tr.height]);
+    // En franja no intersecta ningún webview: sin clip, sin flicker.
+    sendOverlay(band ? null : [left, top, tr.width, tr.height]);
+    if (band) syncDrawerOverlay(); // el drawer abierto conserva su recorte
+  };
+  const arm = (el: HTMLElement, delay: number) => {
+    // Title nativo fuera YA: el tooltip del sistema no debe salir
+    // encima del chat mientras corre el delay de intencion.
+    if (el.hasAttribute('title')) { el.dataset.tip = el.getAttribute('title') || ''; el.removeAttribute('title'); }
+    if (current === el) { window.clearTimeout(hideTimer); return; }
+    current = el;
+    window.clearTimeout(showTimer); window.clearTimeout(hideTimer);
+    if (!tip.hidden) tip.hidden = true; // cambio de objetivo: uno solo, sin overlay intermedio
+    showTimer = window.setTimeout(() => show(el), delay);
   };
   document.addEventListener('pointerover', (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>('[title],[data-tip]');
-    hide(); if (!el) return;
-    timer = window.setTimeout(() => show(el), 110);
+    if (!el) return; // cruzar hijos/zonas sin tip no esconde nada
+    arm(el, TIP_SHOW_DELAY_MS);
   });
-  document.addEventListener('pointerout', hide);
-  document.addEventListener('focusin', (e) => { const el = (e.target as HTMLElement).closest<HTMLElement>('[title],[data-tip]'); if (el) show(el); });
-  document.addEventListener('focusout', hide);
-  document.addEventListener('click', hide, true);
-  window.addEventListener('resize', hide);
+  document.addEventListener('pointerout', (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[title],[data-tip]');
+    if (!el || el !== current) return;
+    const to = e.relatedTarget as Node | null;
+    if (to && el.contains(to)) return; // sigue dentro del mismo botón
+    scheduleHide();
+  });
+  document.addEventListener('focusin', (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[title],[data-tip]');
+    if (el) arm(el, 150);
+  });
+  document.addEventListener('focusout', (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[title],[data-tip]');
+    if (!el || el !== current) return;
+    const to = e.relatedTarget as Node | null;
+    if (to && el.contains(to)) return;
+    scheduleHide();
+  });
+  document.addEventListener('click', hideNow, true);
+  window.addEventListener('resize', hideNow);
 }
 
 /** Preset colors Tonakayo: acceso rápido en selector de grupos. */
@@ -161,18 +225,21 @@ function makeColorPresets(current: string, onPick: (color: string) => void): HTM
  * detrás de este overlay y se revelan con un solo relayout al
  * terminar. Progreso real por evento "boot-progress" + sondeo de
  * respaldo (por si el evento llegó antes de registrar el listener).
- * "Entrar ahora" abre la compuerta de inmediato. Failsafe en Rust
- * (90 s) y aquí (95 s): nunca splash eterno. */
+ * Sin "entrar ahora" ni failsafe corto (2026-12-26, crash solo
+ * abriendo 28): nada se muestra ni se activa hasta que la apertura
+ * estabilizó; el failsafe de Rust escala con el total. */
 interface BootProgress { window_label: string; done: number; total: number; active: boolean }
 let bootVisible = false;
-let bootShownAt = 0;
 let bootPollTimer: number | undefined;
 let bootPollDeadline = 0;
+let recoveryOpen = false;
 function renderBoot(progress: BootProgress): void {
   const splash = document.getElementById('boot-splash');
   if (!splash || IS_PANEL || WINDOW_LABEL.startsWith('solo-')) return;
+  // Selector recovery abierto: fondo splash oculto, sin encime.
+  if (recoveryOpen) { splash.hidden = true; bootVisible = false; return; }
   if (progress.active) {
-    if (!bootVisible) { bootVisible = true; bootShownAt = Date.now(); }
+    if (!bootVisible) { bootVisible = true; }
     splash.hidden = false;
     splash.classList.remove('boot-fading');
     const total = Math.max(progress.total, 1);
@@ -186,27 +253,31 @@ function renderBoot(progress: BootProgress): void {
   if (bootVisible) {
     bootVisible = false;
     splash.classList.add('boot-fading');
-    window.setTimeout(() => { splash.hidden = true; splash.classList.remove('boot-fading'); }, 120);
+    window.setTimeout(() => { splash.hidden = true; splash.classList.remove('boot-fading');
+      const v = document.getElementById('boot-video') as HTMLVideoElement | null;
+      if (v) { v.pause(); v.removeAttribute('src'); v.load(); } }, 120);
     void refreshLayout(true);
     void invoke('relayout_window', { windowLabel: WINDOW_LABEL }).catch(() => undefined);
   }
 }
+let bootPollInFlight = false;
 async function pollBoot(): Promise<void> {
+  if (bootPollInFlight) return;
+  bootPollInFlight = true;
   try {
     const progress = await invoke<BootProgress>('get_boot_progress', { windowLabel: WINDOW_LABEL });
     renderBoot(progress);
     if (progress.active) {
       bootPollDeadline = Date.now() + 3000;
-      // Failsafe frontend: si Rust no cerró la compuerta en 95 s, entrar.
-      if (bootVisible && Date.now() - bootShownAt > 95000) {
-        const done = await invoke<BootProgress>('dismiss_boot_splash', { windowLabel: WINDOW_LABEL });
-        renderBoot(done);
-      }
+      // Sin failsafe corto: abrir 28 uno por uno esperando carga
+      // tarda minutos a propósito. Revelar a mitad era el crash.
+      // Rust trae su propio failsafe proporcional al total.
     } else if (!bootVisible && Date.now() > bootPollDeadline && bootPollTimer !== undefined) {
       window.clearInterval(bootPollTimer);
       bootPollTimer = undefined;
     }
   } catch { /* ventana aún naciendo; el siguiente sondeo lo resuelve */ }
+  finally { bootPollInFlight = false; }
 }
 function startBootPoll(graceMs = 4000): void {
   bootPollDeadline = Math.max(bootPollDeadline, Date.now() + graceMs);
@@ -229,11 +300,8 @@ if (!IS_PANEL && !WINDOW_LABEL.startsWith('solo-')) {
     renderBoot(event.payload);
     if (event.payload.active) startBootPoll();
   });
-  document.getElementById('boot-enter')?.addEventListener('click', () => {
-    void invoke<BootProgress>('dismiss_boot_splash', { windowLabel: WINDOW_LABEL })
-      .then(renderBoot)
-      .catch(() => undefined);
-  });
+  // Sin botón de entrar antes: los contenedores se revelan de una
+  // vez cuando la apertura estabilizó (2026-12-26).
   startBootPoll();
 }
 
@@ -255,15 +323,9 @@ async function maybeShowRecovery(): Promise<void> {
   } catch { return; }
   if (!recovery || recovery.restored_label !== WINDOW_LABEL) return;
   if (!recovery.unclean_exit && !recovery.warning) return;
-  // Esperar a que el splash termine: si el selector sale antes, el
-  // relayout final del arranque revelaría webviews nativos encima.
-  for (let i = 0; i < 200; i += 1) {
-    try {
-      const progress = await invoke<BootProgress>('get_boot_progress', { windowLabel: WINDOW_LABEL });
-      if (!progress.active) break;
-    } catch { break; }
-    await new Promise((r) => window.setTimeout(r, 500));
-  }
+  // Selector ANTES de spawn (2026-12-26): Rust retiene los webviews
+  // de arranque hasta que Damian elija; aquí NO se espera al boot
+  // (antes esperaba y los 29 ya habían cargado atrás del modal).
   const dialog = document.getElementById('recovery-dialog');
   const list = document.getElementById('recovery-list');
   const warning = document.getElementById('recovery-warning');
@@ -275,10 +337,26 @@ async function maybeShowRecovery(): Promise<void> {
     warning.hidden = false;
   }
   list.replaceChildren();
-  const close = async (): Promise<void> => {
+  let resolving = false;
+  const close = async (choiceLabel: string | null): Promise<void> => {
+    if (resolving) return;
+    resolving = true;
+    dialog.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      // Recién al elegir Rust crea webviews: quedarse restaura la
+      // retenida staggered one by one con checkpoint; otra ventana
+      // abre esa y la retenida no carga.
+      await invoke('resolve_startup_recovery', { choiceLabel });
+    } catch (e) {
+      resolving = false;
+      dialog.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+      showMessage(`No se pudo restaurar: ${String(e)}`, true);
+      return;
+    }
+    recoveryOpen = false;
+    document.body.classList.remove('recovery-open');
     dialog.hidden = true;
-    await invoke('dismiss_startup_recovery').catch(() => undefined);
-    await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: true }).catch(() => undefined);
+    startBootPoll(15000);
     void refreshLayout(true);
   };
   for (const win of recovery.windows) {
@@ -292,21 +370,18 @@ async function maybeShowRecovery(): Promise<void> {
     count.className = 'recovery-count';
     count.textContent = `${win.tabs} contenedores · ${win.named} con nombre`;
     row.append(name, count);
-    row.addEventListener('click', () => {
-      void (async () => {
-        if (win.label !== WINDOW_LABEL) {
-          await invoke('open_saved_window', { label: win.label }).catch((e: unknown) => {
-            showMessage(`No se pudo abrir ${win.title}: ${String(e)}`, true);
-          });
-        }
-        await close();
-      })();
-    });
+    row.addEventListener('click', () => { void close(win.label); });
     list.appendChild(row);
   }
-  document.getElementById('recovery-stay')?.addEventListener('click', () => { void close(); }, { once: true });
-  await invoke('set_tabs_visible', { windowLabel: WINDOW_LABEL, visible: false }).catch(() => undefined);
+  document.getElementById('recovery-stay')?.addEventListener('click', () => { void close(null); }, { once: true });
+  recoveryOpen = true;
+  document.body.classList.add('recovery-open');
+  const splash = document.getElementById('boot-splash');
+  if (splash) splash.hidden = true;
+  bootVisible = false;
   dialog.hidden = false;
+  (list.querySelector<HTMLElement>('.recovery-row.suggested')
+    ?? document.getElementById('recovery-stay'))?.focus();
 }
 void maybeShowRecovery();
 
@@ -394,6 +469,7 @@ interface TabSessionInfo {
 
 interface BroadcastResult {
   total: number;
+  done?: number;
   sent: number;
   skipped: number;
   details: string[];
@@ -408,6 +484,7 @@ interface TabStatus {
   is_muse: boolean;
   composer: boolean;
   busy: boolean;
+  approval?: boolean;
   expired: boolean;
   email: string;
   account: string;
@@ -889,13 +966,18 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
     : custom
       ? wantedCols
       : Math.min(wantedCols, Math.max(1, Math.floor(width / MIN_CELL_WIDTH)));
-  // Tableta ≤1180: 1 columna vertical / 2 horizontal aunque haya
-  // Columnas guardadas de escritorio. Igual que lib.rs.
-  const cols = width <= 1180
-    ? Math.max(1, Math.min(colsWanted, width < height ? 1 : 2))
-    : width <= 1366
-      ? Math.max(1, Math.min(colsWanted, Math.floor(width / MIN_CELL_WIDTH)))
-      : colsWanted;
+  // Grid EXPLÍCITO columnas+filas (selector 3x2): manda EXACTO
+  // en cualquier ancho, también tableta M4; el tope ≤1180 solo
+  // protege Columnas guardadas SIN filas y Auto. El zoom 50%
+  // no entra en la geometría ni fuerza columnas. Igual lib.rs.
+  const explicitGrid = columns >= 1 && columns <= 20 && rowsWanted >= 1 && rowsWanted <= 20;
+  const cols = explicitGrid
+    ? colsWanted
+    : width <= 1180
+      ? Math.max(1, Math.min(colsWanted, width < height ? 1 : 2))
+      : width <= 1366
+        ? Math.max(1, Math.min(colsWanted, Math.floor(width / MIN_CELL_WIDTH)))
+        : colsWanted;
   const rows = Math.ceil(n / cols);
   const cellW = width / cols;
   // v0.7.0 sin espacio muerto ni sobreposición: el alto nunca deja
@@ -1168,8 +1250,10 @@ function buildCellFooter(tab: TabInfo): HTMLElement {
   const footer = document.createElement('nav');
   footer.className = 'cell-footer';
   footer.setAttribute('aria-label', t(`Acciones rápidas del contenedor ${posOf(tab)}`, `Quick actions for container ${posOf(tab)}`));
+  // Sin % Uso aqui: el chip del toolbar (ej. radiosfbl 10%) ya
+  // es ese boton y Tabs vive una sola vez en el toolbar; nada
+  // duplicado en la franja muerta.
   const items: [string, string, string, string][] = [
-    ['usage', '%', '% Uso', 'Actualizar % de uso semanal de todos los bots'],
     ['cards', '⊞', 'Tarjetas', 'Ver tarjetas de los bots'],
     ['list', '☰', 'Lista', 'Ver lista de bots'],
     ['groups', '👥', 'Grupos', 'Abrir grupos de bots'],
@@ -1240,8 +1324,8 @@ function renderHeaders(): void {
     const matches = tabMatches(tab);
     frame.className = `tab-frame${isFocused ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
     frame.dataset.loading = tab.suspended
-      ? `${displayName(tab)} · suspendido — ▶ en su header para reanudar`
-      : `${displayName(tab)} · cargando… si tarda, ↻ en su header`;
+      ? `${displayName(tab)} · suspendido — ▶ en su toolbar de abajo para reanudar`
+      : `${displayName(tab)} · cargando… si tarda, ↻ en su toolbar de abajo`;
     frame.style.borderColor = tab.color || groupById(tab.group_id)?.color || '';
     frag.appendChild(frame);
 
@@ -1623,30 +1707,30 @@ function positionHeaders(): void {
       cell.frame.style.width = `${Math.max(0, Math.min(rect.x + rect.w, width) - fx - 4)}px`;
       cell.frame.style.height = `${Math.max(0, Math.min(rect.y + rect.h, height) - fy - 4)}px`;
     }
-    const showHeader = visible && rect.y < height - hh && rect.y + rect.h > hh * 0.6;
-    cell.header.style.display = showHeader ? '' : 'none';
-    if (showHeader) {
-      cell.header.classList.toggle('compact', hh < HEADER_HEIGHT);
-      // v0.8.1 celda angosta (5-6 columnas): se esconden handle y
-      // % de zoom para que el nombre siga completo y legible.
-      cell.header.classList.toggle('narrow', rect.w <= 420); // v0.8.3 nombre legible en angosto
-      cell.header.classList.toggle('narrow2', rect.w < 220);
-      // Header centrado en su celda, mismo inset que el webview
-      // (GAP/2 por lado): nada se sale ni tapa al vecino. Si la
-      // fila va parcial arriba, el header se pega arriba completo
-      // (igual que Rust pega el webview debajo de él).
-      cell.header.style.left = `${Math.max(rect.x + GAP / 2, 0)}px`;
-      cell.header.style.top = `${rect.y < 0 ? 0 : rect.y + GAP / 2}px`;
-      cell.header.style.width = `${Math.max(0, Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0)))}px`;
-      cell.header.style.height = `${hh - GAP}px`;
-    }
-    // Footer por contenedor: franja al fondo de la celda que Rust
-    // reserva (el webview termina encima). Oculto en pila lateral
-    // de enfoque, celdas bajas o fila parcial fuera del área.
+    // ORDEN DAMIAN 2026-12-26 por fila: pagina del navegador
+    // ARRIBA, abajo espacio muerto con toolbar FIJO ahi (header
+    // 2 filas + footer = franja reservada que Rust descuenta del
+    // webview), abajo el siguiente contenedor. Toolbar nunca
+    // encima del chat, sin encime ni flicker de hover.
     const focusedSide = focusedIdx >= 0 && i !== focusedIdx;
     const footerTop = rect.y + rect.h - GAP / 2 - CELL_FOOTER_HEIGHT;
     const showFooter = visible && !focusedSide && rect.h >= CELL_FOOTER_MIN_CELL_H
       && footerTop >= 0 && footerTop + CELL_FOOTER_HEIGHT <= height + 1;
+    const footerReserve = !focusedSide && rect.h >= CELL_FOOTER_MIN_CELL_H ? CELL_FOOTER_HEIGHT : 0;
+    const headerTop = focusedSide
+      ? (rect.y < 0 ? 0 : rect.y + GAP / 2)
+      : rect.y + rect.h - GAP / 2 - footerReserve - (hh - GAP);
+    const showHeader = visible && headerTop < height && headerTop + (hh - GAP) > 0;
+    cell.header.style.display = showHeader ? '' : 'none';
+    if (showHeader) {
+      cell.header.classList.toggle('compact', hh < HEADER_HEIGHT);
+      cell.header.classList.toggle('narrow', rect.w <= 420);
+      cell.header.classList.toggle('narrow2', rect.w < 220);
+      cell.header.style.left = `${Math.max(rect.x + GAP / 2, 0)}px`;
+      cell.header.style.top = `${headerTop}px`;
+      cell.header.style.width = `${Math.max(0, Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0)))}px`;
+      cell.header.style.height = `${hh - GAP}px`;
+    }
     cell.footer.style.display = showFooter ? '' : 'none';
     if (showFooter) {
       cell.footer.classList.toggle('narrow', rect.w < 560);
@@ -1741,8 +1825,8 @@ async function refreshLayoutInner(force = false, forceUrlSync = false): Promise<
     || document.activeElement?.classList.contains('list-name-input');
   const layoutChanged = force || sig !== lastLayoutSig;
   if (!editingUrl && layoutChanged) {
-    lastLayoutSig = sig;
     renderHeaders();
+    lastLayoutSig = sig; // tras render ok: si lanza, el sondeo reintenta
     if (listMode) renderListPanel();
   }
   updateSearchCount();
@@ -1752,6 +1836,7 @@ async function refreshLayoutInner(force = false, forceUrlSync = false): Promise<
   if (layoutChanged) {
     renderCards();
     renderGroupChips();
+    if (drawerOpen) renderSidebar();
   }
   if (IS_PANEL && PANEL_KIND === 'groups') renderGroupsPanel();
 }
@@ -2350,7 +2435,7 @@ const broadcastPauseEl = document.getElementById('broadcast-pause') as HTMLButto
 const broadcastDelayEl = document.getElementById('broadcast-delay') as HTMLInputElement;
 function dripDelaySecs(): number {
   const v = Number(broadcastDelayEl.value);
-  return Number.isFinite(v) ? Math.min(60, Math.max(0, v)) : 5;
+  return Number.isFinite(v) ? Math.min(60, Math.max(1, v)) : 5; // min 1s: 0 = ráfaga a 28 webviews
 }
 // v0.6.20: 5s por defecto (Damian: 2s era muy rápido); clave nueva
 // para no heredar el 2 guardado de versiones anteriores.
@@ -2359,6 +2444,73 @@ broadcastDelayEl.addEventListener('change', () => {
   broadcastDelayEl.value = String(dripDelaySecs());
   saveJson('musehub-drip-delay-v2', dripDelaySecs());
   void invoke('broadcast_set_delay', { delaySecs: dripDelaySecs() }).catch(() => undefined);
+});
+const broadcastStartAtEl = document.getElementById('broadcast-start-at') as HTMLInputElement | null;
+function broadcastStartAt(): number {
+  const v = Math.floor(Number(broadcastStartAtEl?.value));
+  return Number.isFinite(v) && v >= 1 ? v : 1;
+}
+interface BroadcastCheckpointSummary {
+  total: number; done: number; resume_at: number; sent: number;
+  status: string; window_label: string; updated_at: number;
+  preview: string; unconfirmed: boolean; running: boolean;
+}
+let pendingCheckpoint: BroadcastCheckpointSummary | null = null;
+/** Al abrir (o tras cancelar): si quedó un envío guardado en disco,
+ * ofrece reanudar desde donde quedó sin repetir confirmados. */
+async function refreshBroadcastCheckpoint(): Promise<void> {
+  const resumeEl = document.getElementById('broadcast-resume') as HTMLButtonElement | null;
+  const discardEl = document.getElementById('broadcast-discard') as HTMLButtonElement | null;
+  if (!resumeEl || !discardEl) return;
+  try {
+    pendingCheckpoint = await invoke<BroadcastCheckpointSummary | null>('broadcast_checkpoint_status');
+  } catch {
+    pendingCheckpoint = null;
+  }
+  const ck = pendingCheckpoint;
+  const show = !!ck && !ck.running && !sending;
+  resumeEl.hidden = !show;
+  discardEl.hidden = !show;
+  if (show && ck) {
+    resumeEl.textContent = `▶ Reanudar desde el ${ck.resume_at} de ${ck.total}`;
+    resumeEl.title = `Envío guardado sin terminar: ${ck.done} de ${ck.total} cubiertos, ${ck.sent} ok${ck.unconfirmed ? ', uno sin confirmar se salta para no duplicar' : ''}. Mensaje: ${ck.preview}`;
+    setBulkIndicator(`${ck.done} de ${ck.total} · envío sin terminar`);
+  }
+}
+document.getElementById('broadcast-resume')?.addEventListener('click', () => {
+  if (sending || !pendingCheckpoint) return;
+  const ck = pendingCheckpoint;
+  sending = true;
+  broadcastAllEl.disabled = true;
+  void invoke<BroadcastResult>('broadcast_resume', {
+    windowLabel: WINDOW_LABEL,
+    delaySecs: dripDelaySecs(),
+  }).then((result) => {
+    showMessage(`Reanudando desde el ${(result.done ?? ck.done) + 1} de ${result.total}, uno cada ${dripDelaySecs()} s…`, false);
+    setBulkIndicator(`${result.done ?? ck.done} de ${result.total}`);
+    (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden = false;
+    broadcastPaused = false;
+    broadcastPauseEl.textContent = '⏸ Pausar';
+    broadcastPauseEl.hidden = false;
+    pendingBroadcastText = `Reanudado desde el ${ck.resume_at} de ${ck.total}: ${ck.preview}`;
+    pendingCheckpoint = null;
+    void refreshBroadcastCheckpoint();
+  }).catch((error: unknown) => {
+    showMessage(String(error), true);
+    sending = false;
+    broadcastAllEl.disabled = false;
+    void refreshBroadcastCheckpoint();
+  });
+});
+document.getElementById('broadcast-discard')?.addEventListener('click', () => {
+  void invoke('broadcast_discard_checkpoint')
+    .then(() => {
+      pendingCheckpoint = null;
+      setBulkIndicator('');
+      showMessage('Envío guardado descartado.', false);
+      return refreshBroadcastCheckpoint();
+    })
+    .catch((error: unknown) => showMessage(String(error), true));
 });
 let listMode = false;
 
@@ -2386,7 +2538,7 @@ interface HistoryItem { text: string; at: number; result: string }
 interface ScheduledItem { id: number; text: string; at: number }
 interface SavedGroup { name: string; preset: string; tabs: { url: string; name: string }[] }
 
-async function sendBroadcast(labels: string[] | null, textOverride?: string): Promise<void> {
+async function sendBroadcast(labels: string[] | null, textOverride?: string, startAtOverride?: number): Promise<void> {
   const text = (textOverride ?? broadcastTextEl.value).trim();
   if (!text) {
     showMessage('Escribe el mensaje primero.', true);
@@ -2394,7 +2546,8 @@ async function sendBroadcast(labels: string[] | null, textOverride?: string): Pr
     return;
   }
   if (sending) return;
-  await refreshLayout(true, true);
+  sending = true; // síncrono antes de await: doble clic/Enter no duplica
+  await refreshLayout(true, true).catch(() => undefined);
   const tabs = layout?.tabs ?? [];
   const active = activeGroup();
   const effectiveLabels = labels ?? (active
@@ -2405,6 +2558,7 @@ async function sendBroadcast(labels: string[] | null, textOverride?: string): Pr
     : tabs;
   if (targets.length === 0) {
     showMessage(active && !labels ? `El grupo ${active.name} no tiene bots en esta ventana.` : 'No hay pestañas para enviar.', true);
+    sending = false;
     return;
   }
   // v0.6.7: SIN window.confirm. En WKWebView/Tauri el confirm nativo
@@ -2419,11 +2573,12 @@ async function sendBroadcast(labels: string[] | null, textOverride?: string): Pr
       message: text,
       labels: effectiveLabels,
       delaySecs: dripDelaySecs(),
+      startAt: startAtOverride ?? broadcastStartAt(),
     });
     // Gota a gota: esto solo confirma inicio; progreso y resultado
     // final llegan por evento broadcast-progress.
     showMessage(`Enviando gota a gota a ${result.total} pestaña(s), una cada ${dripDelaySecs()} s…`, false);
-    setBulkIndicator(`0 de ${result.total}`);
+    setBulkIndicator(`${result.done ?? 0} de ${result.total}`);
     (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden = false;
     broadcastPaused = false;
     broadcastPauseEl.textContent = '⏸ Pausar';
@@ -2469,22 +2624,23 @@ function renderArrayPreview(): boolean {
 }
 async function sendArrayBroadcast(): Promise<void> {
   if(sending) return;
-  await refreshLayout(true,true);
-  if(!renderArrayPreview()) return;
+  sending=true;
+  await refreshLayout(true,true).catch(()=>undefined);
+  if(!renderArrayPreview()){ sending=false; return; }
   const {template,items,targets}=arrayData();
   const labels=targets.map(t=>t.label);
   sending=true; broadcastAllEl.disabled=true;
   showMessage(`Enviando lista a ${Math.min(items.length,targets.length)} contenedor(es)…`,false);
   try{
     const result=await invoke<BroadcastResult>('broadcast_list',{
-      windowLabel:WINDOW_LABEL,template,items,labels,delaySecs:dripDelaySecs(),
+      windowLabel:WINDOW_LABEL,template,items,labels,delaySecs:dripDelaySecs(),startAt:broadcastStartAt(),
     });
     showMessage(`Enviando lista gota a gota a ${result.total}, uno cada ${dripDelaySecs()} s…`,false);
-    setBulkIndicator(`0 de ${result.total}`);
+    setBulkIndicator(`${result.done ?? 0} de ${result.total}`);
     (document.getElementById('broadcast-cancel') as HTMLButtonElement).hidden=false;
     broadcastPaused=false; broadcastPauseEl.textContent='⏸ Pausar'; broadcastPauseEl.hidden=false;
     pendingBroadcastText=`Lista (${result.total}): ${template} | ${items.slice(0,result.total).join(' , ')}`;
-    if(!IS_PANEL) await closeTools();
+    if(!IS_PANEL) await closeTools().catch(()=>undefined); // no liberar envío vivo si cerrar falla
   }catch(error){
     showMessage(String(error),true); sending=false; broadcastAllEl.disabled=false;
   }
@@ -2528,13 +2684,15 @@ void listen<{ done: number; total: number; sent: number; detail: string; details
     const history = loadJson<HistoryItem[]>('musehub-history', []);
     history.unshift({ text: pendingBroadcastText, at: Date.now(), result: `${summary} ${(p.details ?? []).join(' | ')}` });
     saveJson('musehub-history', history.slice(0, 50));
-    if (p.sent > 0) broadcastTextEl.value = '';
+    if (p.sent > 0 && !p.cancelled) broadcastTextEl.value = '';
     renderToolsLists();
+    void refreshBroadcastCheckpoint();
   },
 );
 broadcastTextEl.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') void sendBroadcast(null);
 });
+void refreshBroadcastCheckpoint();
 
 /** Salir del modo enfocado: botón grande + Esc. */
 async function restoreGrid(): Promise<void> {
@@ -2603,6 +2761,7 @@ let listSearch = ''; // v0.8.5 buscador propio de Lista
 function statusOf(tab: TabInfo): { key: string; text: string } {
   const st = statusByLabel.get(tab.label);
   if (tab.suspended || st?.suspended) return { key: 'suspended', text: '⏸ Suspendido' };
+  if (st?.approval) return { key: 'approval', text: '✋ Aprobación' };
   if (st?.busy) return { key: 'busy', text: '⏳ Trabajando' };
   if (st?.expired) return { key: 'expired', text: '⚠️ Sesión por revisar' };
   if (st) return { key: 'free', text: st.composer ? 'Libre · composer listo' : 'Libre' };
@@ -4085,6 +4244,7 @@ async function refreshStatus(showPanel: boolean): Promise<void> {
       panel.replaceChildren(table);
     }
     await refreshLayout(true);
+    if (drawerOpen) renderSidebar();
     if (!toolsDialog.hidden) renderToolsTabs();
   } catch (error) {
     if (showPanel) showMessage(String(error), true);
@@ -4255,7 +4415,7 @@ window.setInterval(() => {
   if (!due || sending) return;
   saveJson('musehub-scheduled', items.filter((i) => i.id !== due.id));
   broadcastTextEl.value = due.text;
-  void sendBroadcast(null);
+  void sendBroadcast(null, undefined, 1);
 }, 20000);
 document.getElementById('saved-group-save')?.addEventListener('click', async () => {
   const nameEl = document.getElementById('saved-group-name') as HTMLInputElement;
@@ -4733,6 +4893,196 @@ document.getElementById('default-url-save')?.addEventListener('click', () => {
     })
     .catch((e: unknown) => showMessage(String(e), true));
 });
+
+/** Sidebar + Settings estilo BotArk (patrones MIT, reimplementado
+ * para Muse Hub, sin copiar código): cuentas/rooms limpios con
+ * estado idle/trabajando/aprobación/suspendido y Settings por
+ * secciones. Paneles overlay HTML: al abrir se manda su rect a
+ * set_html_overlay y Rust recorta (avoid_overlay) los webviews que
+ * lo intersectan — el panel nunca queda tapado ni tapa el chat.
+ * Un panel a la vez; al cerrar se manda null y cada webview vuelve
+ * a su rect exacto. Geometría de la cuadrícula intacta. */
+type DrawerKind = 'sidebar' | 'settings' | null;
+let drawerOpen: DrawerKind = null;
+function drawerEl(kind: Exclude<DrawerKind, null>): HTMLElement | null {
+  return document.getElementById(kind === 'sidebar' ? 'hub-sidebar' : 'hub-settings');
+}
+function syncDrawerOverlay(): void {
+  if (IS_PANEL) return;
+  const el = drawerOpen ? drawerEl(drawerOpen) : null;
+  if (!el || el.hidden) return; // sin drawer no se toca el overlay del tooltip
+  const r = el.getBoundingClientRect();
+  void invoke('set_html_overlay', {
+    windowLabel: WINDOW_LABEL,
+    rect: [r.left, r.top, r.width, r.height],
+  }).catch(() => undefined);
+}
+function setDrawer(kind: DrawerKind): void {
+  if (IS_PANEL) return;
+  drawerOpen = kind;
+  for (const k of ['sidebar', 'settings'] as const) {
+    const el = drawerEl(k);
+    if (el) el.hidden = drawerOpen !== k;
+  }
+  document.getElementById('quick-sidebar')?.setAttribute('aria-expanded', String(drawerOpen === 'sidebar'));
+  document.getElementById('quick-settings')?.setAttribute('aria-expanded', String(drawerOpen === 'settings'));
+  if (drawerOpen === 'sidebar') renderSidebar();
+  if (drawerOpen === 'settings') renderSettings();
+  if (drawerOpen) requestAnimationFrame(syncDrawerOverlay);
+  else void invoke('set_html_overlay', { windowLabel: WINDOW_LABEL, rect: null }).catch(() => undefined);
+}
+function sidebarStatus(tab: TabInfo): { key: string; text: string } {
+  const st = statusOf(tab);
+  if (st.key === 'free') return { key: 'idle', text: t('Idle', 'Idle') };
+  if (st.key === 'busy') return { key: 'working', text: t('Trabajando', 'Working') };
+  if (st.key === 'approval') return { key: 'approval', text: t('Aprobación', 'Approval') };
+  if (st.key === 'suspended') return { key: 'suspended', text: t('Suspendido', 'Suspended') };
+  if (st.key === 'expired') return { key: 'expired', text: t('Revisar sesión', 'Check session') };
+  return { key: 'unknown', text: t('Sin revisar', 'Unchecked') };
+}
+function renderSidebar(): void {
+  const roomsEl = document.getElementById('sidebar-rooms');
+  const accountsEl = document.getElementById('sidebar-accounts');
+  const summaryEl = document.getElementById('sidebar-summary');
+  if (!roomsEl || !accountsEl) return;
+  const tabs = [...(layout?.tabs ?? [])].sort((a, b) => posOf(a) - posOf(b) || a.slot - b.slot);
+  const counts = { idle: 0, working: 0, approval: 0, suspended: 0 };
+  for (const tab of tabs) {
+    const k = sidebarStatus(tab).key;
+    if (k in counts) counts[k as keyof typeof counts] += 1;
+  }
+  if (summaryEl) {
+    summaryEl.textContent = t(
+      `${tabs.length} cuentas · ${counts.working} trabajando · ${counts.approval} aprobación · ${counts.idle} idle · ${counts.suspended} suspendidas`,
+      `${tabs.length} accounts · ${counts.working} working · ${counts.approval} approval · ${counts.idle} idle · ${counts.suspended} suspended`);
+  }
+  const activeId = layout?.active_group_id ?? '';
+  const roomBtn = (id: string, name: string, count: number, color: string): HTMLButtonElement => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `sidebar-room${activeId === id ? ' active' : ''}`;
+    const dot = document.createElement('span'); dot.className = 'room-dot'; dot.style.background = color;
+    const label = document.createElement('span'); label.className = 'room-name'; label.textContent = name;
+    const n = document.createElement('span'); n.className = 'room-count'; n.textContent = String(count);
+    b.append(dot, label, n);
+    b.title = t(`Room ${name}: la cuadrícula y el broadcast van solo a este room`, `Room ${name}: grid and broadcast go to this room only`);
+    b.addEventListener('click', () => void setActiveGroup(id).then(renderSidebar));
+    return b;
+  };
+  roomsEl.replaceChildren(
+    roomBtn('', t('Todas las cuentas', 'All accounts'), tabs.length, '#A259FF'),
+    ...groups().map((g) => roomBtn(g.id, g.name, g.here, g.color || '#A259FF')),
+  );
+  if (!tabs.length) {
+    const empty = document.createElement('p');
+    empty.className = 'sidebar-empty';
+    empty.textContent = t('Sin cuentas todavía: abre pestañas desde la barra.', 'No accounts yet: open tabs from the toolbar.');
+    accountsEl.replaceChildren(empty);
+    return;
+  }
+  accountsEl.replaceChildren(...tabs.map((tab) => {
+    const status = sidebarStatus(tab);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `sidebar-account${layout?.focused_label === tab.label ? ' focused' : ''}`;
+    const main = document.createElement('span'); main.className = 'account-main';
+    const name = document.createElement('span'); name.className = 'account-name';
+    name.textContent = `${posOf(tab)}. ${displayName(tab)}`;
+    const meta = document.createElement('span'); meta.className = 'account-meta';
+    meta.textContent = [accountOf(tab), groupById(tab.group_id)?.name ?? ''].filter(Boolean).join(' · ')
+      || t('cuenta sin detectar', 'account not detected');
+    main.append(name, meta);
+    const pill = document.createElement('span');
+    pill.className = `status-pill ${status.key}`;
+    pill.textContent = status.text;
+    b.append(avatarEl(tab), main, pill);
+    // Un toque lleva al contenedor (ahí se aprueba a mano si espera
+    // aprobación). Sin allow-all: nunca se aprueba solo, y menos
+    // pagos o logins.
+    b.title = status.key === 'approval'
+      ? t(`Esperando aprobación: un toque abre ${displayName(tab)} para aprobar ahí`, `Waiting for approval: one tap opens ${displayName(tab)} to approve there`)
+      : t(`Enfocar ${displayName(tab)}`, `Focus ${displayName(tab)}`);
+    b.setAttribute('aria-label', `${name.textContent} — ${status.text}`);
+    b.addEventListener('click', () => {
+      setDrawer(null);
+      void tabAction('set_focus', { label: tab.label }, t(`Enfocado: ${displayName(tab)}`, `Focused: ${displayName(tab)}`));
+    });
+    return b;
+  }));
+}
+function hubTheme(): 'light' | 'dark' {
+  try { return localStorage.getItem('musehub-theme') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
+}
+function applyHubTheme(theme: 'light' | 'dark'): void {
+  document.body.classList.toggle('hub-light', theme === 'light');
+  try { localStorage.setItem('musehub-theme', theme); } catch { /* ok */ }
+  document.getElementById('theme-light')?.classList.toggle('active', theme === 'light');
+  document.getElementById('theme-dark')?.classList.toggle('active', theme === 'dark');
+}
+function renderSettings(): void {
+  const tabs = layout?.tabs ?? [];
+  const accounts = document.getElementById('settings-accounts-summary');
+  if (accounts) {
+    accounts.textContent = t(
+      `${tabs.length} cuenta(s) en esta ventana · ${groups().length} room(s).`,
+      `${tabs.length} account(s) in this window · ${groups().length} room(s).`);
+  }
+  const broadcast = document.getElementById('settings-broadcast-state');
+  if (broadcast) {
+    const indicator = document.getElementById('broadcast-progress-indicator');
+    broadcast.textContent = indicator && !indicator.hidden && indicator.textContent
+      ? indicator.textContent
+      : t(`Sin envío en curso. Pausa entre contenedores: ${dripDelaySecs()} s.`,
+          `No send in progress. Pause between containers: ${dripDelaySecs()} s.`);
+  }
+  applyHubTheme(hubTheme());
+  void getVersion().then((v) => {
+    const el = document.getElementById('settings-version');
+    if (el) el.textContent = `v${v}`;
+  }).catch(() => undefined);
+}
+document.getElementById('quick-sidebar')?.addEventListener('click', () =>
+  setDrawer(drawerOpen === 'sidebar' ? null : 'sidebar'));
+document.getElementById('quick-settings')?.addEventListener('click', () =>
+  setDrawer(drawerOpen === 'settings' ? null : 'settings'));
+document.getElementById('sidebar-close')?.addEventListener('click', () => setDrawer(null));
+document.getElementById('settings-close')?.addEventListener('click', () => setDrawer(null));
+document.getElementById('sidebar-refresh')?.addEventListener('click', () =>
+  void refreshStatus(false).then(renderSidebar));
+document.getElementById('sidebar-open-settings')?.addEventListener('click', () => setDrawer('settings'));
+document.getElementById('sidebar-open-tools')?.addEventListener('click', () => { setDrawer(null); void openPanel('tools'); });
+document.getElementById('settings-open-sidebar')?.addEventListener('click', () => setDrawer('sidebar'));
+document.getElementById('settings-open-list')?.addEventListener('click', () => { setDrawer(null); void openPanel('list'); });
+document.getElementById('settings-open-groups')?.addEventListener('click', () => { setDrawer(null); void openPanel('groups'); });
+document.getElementById('theme-light')?.addEventListener('click', () => applyHubTheme('light'));
+document.getElementById('theme-dark')?.addEventListener('click', () => applyHubTheme('dark'));
+document.getElementById('settings-language')?.addEventListener('click', () => { toggleLanguage(); renderSettings(); });
+document.getElementById('settings-broadcast-focus')?.addEventListener('click', () => {
+  setDrawer(null);
+  if (toolkitCollapsed) void setToolkitCollapsed(false);
+  broadcastTextEl.focus();
+});
+document.getElementById('settings-broadcast-pause')?.addEventListener('click', () => {
+  document.getElementById('broadcast-pause')?.click();
+  renderSettings();
+});
+document.getElementById('settings-broadcast-cancel')?.addEventListener('click', () => {
+  document.getElementById('broadcast-cancel')?.click();
+  renderSettings();
+});
+document.querySelectorAll<HTMLElement>('[data-settings-go]').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.getElementById(b.dataset.settingsGo ?? '')?.scrollIntoView({ block: 'start' });
+  });
+});
+window.addEventListener('resize', syncDrawerOverlay);
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && drawerOpen) {
+    event.stopPropagation();
+    setDrawer(null);
+  }
+}, true);
+applyHubTheme(hubTheme());
 
 initTooltips();
 applyLanguage(false);

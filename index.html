@@ -85,6 +85,8 @@
           <button id="quick-live" title="Live multistream">🔴 Live</button>
           <button id="quick-groups" title="Administrar grupos de bots">👥 Grupos</button>
           <button id="quick-all-tabs" title="Regresar a todas las tabs">↩ Todas</button>
+          <button id="quick-sidebar" type="button" aria-expanded="false" aria-controls="hub-sidebar" title="Cuentas y rooms: estado idle, trabajando, aprobación o suspendido">☰ Cuentas</button>
+          <button id="quick-settings" type="button" aria-expanded="false" aria-controls="hub-settings" title="Ajustes: cuentas, apariencia, broadcast, Mobile PWA y acerca">⚙ Ajustes</button>
         </div>
         <div class="status">
           <span><span class="status-word">Pestañas: </span><strong id="count">0</strong>/50</span>
@@ -98,7 +100,10 @@
         <button id="broadcast-pause" hidden title="Pausar/reanudar envío gota a gota">⏸ Pausar</button>
         <button id="broadcast-cancel" class="danger" hidden title="Cancelar envío gota a gota">Cancelar envío</button>
         <span id="broadcast-progress-indicator" class="broadcast-progress-indicator" role="status" aria-live="polite" hidden></span>
-        <label class="drip-delay" data-tool="broadcast-delay" title="Tiempo entre pestañas del envío gota a gota">Cada <input id="broadcast-delay" type="number" min="0" max="60" step="0.5" value="5" aria-label="Segundos entre pestañas" /> s</label>
+        <label class="drip-delay" data-tool="broadcast-delay" title="Tiempo entre pestañas del envío gota a gota">Cada <input id="broadcast-delay" type="number" min="1" max="60" step="0.5" value="5" aria-label="Segundos entre pestañas" /> s</label>
+        <label class="drip-delay" title="Empezar el envío masivo desde este contenedor (1 = desde el primero); los anteriores se saltan">Desde <input id="broadcast-start-at" type="number" min="1" step="1" value="1" aria-label="Empezar desde el contenedor N" /></label>
+        <button id="broadcast-resume" class="primary" hidden title="Reanudar el envío masivo guardado donde quedó, sin repetir los ya enviados">▶ Reanudar envío</button>
+        <button id="broadcast-discard" class="danger" hidden title="Descartar el envío guardado sin reanudarlo">Descartar</button>
         <button data-tool="all-tabs" id="back-all-tabs" title="Regresar a todas las tabs: quita enfoque, búsqueda y filtro de grupo">↩ Todas las tabs</button>
         <button id="restore-grid" class="restore-grid" hidden title="Salir del modo enfocado (Esc)">⊞ Restaurar cuadrícula</button>
         <input data-tool="search" id="search-tab" type="search" placeholder="Buscar bot, cuenta…" autocomplete="off" aria-label="Buscar bot por nombre, cuenta, etiqueta o URL" />
@@ -190,6 +195,96 @@
         </span>
       </p>
     </main>
+
+
+    <!-- Sidebar + Settings estilo BotArk (patrones MIT, ver Acerca):
+         paneles overlay HTML; al abrir, main.ts manda su rect a
+         set_html_overlay y Rust recorta los webviews nativos que lo
+         intersectan (avoid_overlay): el panel nunca queda tapado y
+         nunca tapa el chat, lo recorta. Un panel a la vez. -->
+    <aside id="hub-sidebar" class="hub-drawer hub-sidebar" hidden aria-label="Cuentas y rooms">
+      <div class="hub-drawer-head">
+        <div><strong id="sidebar-title">Cuentas</strong><span id="sidebar-summary" role="status"></span></div>
+        <button id="sidebar-refresh" type="button" title="Revisar estado de todas las cuentas">↻ Estado</button>
+        <button id="sidebar-close" type="button" aria-label="Cerrar cuentas">✕</button>
+      </div>
+      <div class="hub-drawer-body">
+        <h3 id="sidebar-rooms-title">Rooms</h3>
+        <div id="sidebar-rooms" class="sidebar-rooms"></div>
+        <h3 id="sidebar-accounts-title">Cuentas</h3>
+        <div id="sidebar-accounts" class="sidebar-accounts"></div>
+      </div>
+      <div class="hub-drawer-foot">
+        <button id="sidebar-open-settings" type="button">⚙ Ajustes</button>
+        <button id="sidebar-open-tools" type="button">Herramientas</button>
+      </div>
+    </aside>
+
+    <aside id="hub-settings" class="hub-drawer hub-settings" hidden aria-label="Ajustes de Muse Hub">
+      <div class="hub-drawer-head">
+        <div><strong id="settings-title">Ajustes</strong><span>Settings</span></div>
+        <button id="settings-close" type="button" aria-label="Cerrar ajustes">✕</button>
+      </div>
+      <nav class="settings-nav" aria-label="Secciones de ajustes">
+        <button type="button" data-settings-go="settings-accounts">Cuentas</button>
+        <button type="button" data-settings-go="settings-appearance">Apariencia</button>
+        <button type="button" data-settings-go="settings-broadcast">Broadcast</button>
+        <button type="button" data-settings-go="settings-mobile">Mobile PWA</button>
+        <button type="button" data-settings-go="settings-about">Acerca</button>
+      </nav>
+      <div class="hub-drawer-body" id="settings-body">
+        <section id="settings-accounts" class="settings-section">
+          <h3>Cuentas</h3>
+          <p id="settings-accounts-summary" class="settings-note"></p>
+          <div class="settings-row">
+            <button id="settings-open-sidebar" type="button">☰ Ver cuentas y rooms</button>
+            <button id="settings-open-list" type="button">Lista completa</button>
+            <button id="settings-open-groups" type="button">👥 Grupos</button>
+          </div>
+          <p class="settings-note">Cada contenedor guarda su propia sesión. Aprobar en un chat se hace en ese contenedor: aquí solo se marca qué cuenta espera aprobación, sin allow-all y nunca en pagos o logins.</p>
+        </section>
+        <section id="settings-appearance" class="settings-section">
+          <h3>Apariencia</h3>
+          <div class="settings-row" role="group" aria-label="Tema">
+            <button id="theme-light" type="button">☀ Claro sand</button>
+            <button id="theme-dark" type="button">● Oscuro</button>
+          </div>
+          <p class="settings-note">Claro sand con morado #A259FF para barra, sidebar y ajustes; los chats conservan su propio tema. Se guarda en esta Mac.</p>
+          <div class="settings-row">
+            <button id="settings-language" type="button">Idioma ES / EN</button>
+          </div>
+        </section>
+        <section id="settings-broadcast" class="settings-section">
+          <h3>Broadcast</h3>
+          <p id="settings-broadcast-state" class="settings-note"></p>
+          <div class="settings-row">
+            <button id="settings-broadcast-focus" type="button">Escribir mensaje a todas</button>
+            <button id="settings-broadcast-pause" type="button">⏸ Pausar / reanudar</button>
+            <button id="settings-broadcast-cancel" type="button">Cancelar envío</button>
+          </div>
+          <p class="settings-note">El envío gota a gota, la lista por contenedor y el checkpoint reanudable siguen en la barra y en Herramientas, sin cambios.</p>
+        </section>
+        <section id="settings-mobile" class="settings-section">
+          <h3>Mobile · PWA por QR</h3>
+          <div class="pwa-qr-placeholder" aria-hidden="true"><span>QR</span></div>
+          <p class="settings-note"><strong>Estado exacto: pairing todavía no existe en esta base.</strong> No hay servidor LAN ni token de emparejamiento, así que este cuadro no es un QR escaneable y no empareja ningún teléfono. Nada caduca porque todavía no se genera ningún código.</p>
+          <ol class="settings-steps">
+            <li>Cuando exista, aquí se generará el QR de pairing en esta Mac.</li>
+            <li>El teléfono lo escanea y abre la PWA (sin app iOS nativa).</li>
+            <li>En el teléfono: Compartir → Agregar a pantalla de inicio.</li>
+            <li>El pairing quedará guardado sin caducidad hasta revocarlo aquí.</li>
+          </ol>
+          <div class="settings-row">
+            <button type="button" disabled title="Falta el servidor de pairing en la base">Generar QR de pairing</button>
+          </div>
+        </section>
+        <section id="settings-about" class="settings-section">
+          <h3>Acerca</h3>
+          <p class="settings-note">Muse Hub <span id="settings-version"></span>. Sidebar limpia de cuentas/rooms y Settings por secciones inspirados en patrones de BotArk (licencia MIT), reimplementados para Muse Hub sin copiar su código.</p>
+          <p class="settings-note">Crédito: BotArk — patrones de interfaz MIT. Morado Tonakayo #A259FF.</p>
+        </section>
+      </div>
+    </aside>
 
     <!-- Sin dock global (Damian 2026-12-23): el footer va en cada contenedor. -->
     <!-- Selector de links externos (v0.6.1): popups/window.open de las
@@ -407,12 +502,11 @@
       <div class="boot-card">
         <img id="boot-logo-img" class="boot-logo-img" alt="Muse Hub" width="132" height="132" />
         <div class="boot-logo">Muse Hub</div>
-        <p id="boot-version" class="boot-version">v0.13.0</p>
+        <p id="boot-version" class="boot-version">v0.14.0</p>
         <p class="boot-title">Abriendo contenedores…</p>
         <div class="boot-bar" aria-hidden="true"><div id="boot-bar-fill" class="boot-bar-fill"></div></div>
         <p id="boot-progress-text" class="boot-progress-text">Preparando…</p>
-        <p class="boot-hint">Puedes mover la ventana: la apertura se pausa sola mientras la mueves.</p>
-        <button id="boot-enter" class="primary boot-enter" type="button">Entrar ahora</button>
+        <p class="boot-hint">Abriendo uno por uno para no crashear: cada contenedor espera a que el anterior cargue.</p>
       </div>
     </div>
 

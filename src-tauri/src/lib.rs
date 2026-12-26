@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
     WebviewWindowBuilder, WindowEvent,
@@ -863,6 +863,10 @@ fn save_state(app: &AppHandle, state: &AppState) {
     use std::hash::{Hash, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST_HASH: AtomicU64 = AtomicU64::new(0);
+    // Serializa guardados: dos persist() concurrentes compartían el
+    // mismo state.json.tmp/.bak y podían renombrar un tmp a medias.
+    static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _save_guard = SAVE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(path) = state_path(app) {
         if let Ok(json) = serde_json::to_string_pretty(state) {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -928,10 +932,10 @@ fn sanitize_state(mut state: AppState) -> AppState {
                 tab.zoom = 1.0;
             }
             tab.zoom = tab.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-            tab.name.truncate(120);
+            tab.name = tab.name.chars().take(120).collect(); // truncate(120) panica en límite UTF-8
             tab.account = sanitize_account(&tab.account);
             tab.avatar_url = sanitize_avatar_url(&tab.avatar_url);
-            tab.tag.truncate(60);
+            tab.tag = tab.tag.chars().take(60).collect();
             if !tab.color.starts_with('#') || tab.color.len() > 9 {
                 tab.color.clear();
             }
@@ -1274,13 +1278,24 @@ fn cell_rects_grid(
     } else {
         wanted_cols.min(((width / MIN_CELL_WIDTH).floor() as usize).max(1))
     };
+    // Grid EXPLÍCITO columnas+filas (selector 3x2, Damian
+    // 2026-12-26): manda EXACTO en cualquier ancho, también
+    // tableta M4. Antes el tope ≤1180 (2 columnas) pisaba el
+    // 3x2 elegido y con 6 bots se veía 2x2 + scroll (3 filas
+    // reales, 2 visibles). El zoom (50%) es zoom de página y
+    // no entra en esta geometría: nunca debe forzar columnas.
+    // El tope tableta de abajo solo protege Columnas guardadas
+    // SIN filas (arrastre de escritorio) y el modo Auto.
+    let explicit_grid = (1..=20).contains(&columns) && (1..=20).contains(&rows_wanted);
     // Tableta (Damian 2026-12-23 "sigue sin verse bien en
     // tableta"): en ≤1180px mandan 1 columna vertical / 2
     // horizontal AUNQUE haya Columnas explícitas guardadas de
     // escritorio (5 columnas en iPad = contenedores ilegibles
     // encimados). El ajuste guardado no se toca; solo se topa
     // la geometría en este ancho. Igual en main.ts.
-    let cols = if width <= 1180.0 {
+    let cols = if explicit_grid {
+        cols_wanted
+    } else if width <= 1180.0 {
         cols_wanted.min(if width < area_height { 1 } else { 2 }).max(1)
     } else if width <= 1366.0 {
         // iPad Pro horizontal (1194/1366): nunca celdas <320px
@@ -1412,9 +1427,35 @@ fn enqueue_heavy(key: &str, job: impl FnOnce() + Send + 'static) {
                 }
             };
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(item.1));
-            std::thread::sleep(std::time::Duration::from_millis(40));
+            std::thread::sleep(std::time::Duration::from_millis(250)); // pausa entre operaciones pesadas
         });
     }
+}
+/// COMPUERTA GLOBAL ÚNICA (2026-12-26, crash real Damian 28
+/// contenedores: broadcast + accept + resize + muchas cosas a la
+/// vez). UNA operación pesada de webviews en toda la app:
+/// broadcast por contenedor, bulk/accept, spawn, status, relayout
+/// show/hide/bounds. Quien corre en main (relayout) usa try: si la
+/// compuerta está ocupada se difiere, nunca bloquea main esperando
+/// a un hilo que a su vez espera main (deadlock).
+fn heavy_gate() -> &'static Mutex<()> {
+    use std::sync::OnceLock;
+    static GATE: OnceLock<Mutex<()>> = OnceLock::new();
+    GATE.get_or_init(|| Mutex::new(()))
+}
+/// Log crash: última operación pesada + contenedor + timestamp en
+/// app_data/last-op.txt, escrito ANTES de ejecutar. Si la app muere,
+/// ese archivo dice exactamente qué estaba haciendo.
+fn log_last_op(app: &AppHandle, op: &str, label: &str) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let _ = std::fs::write(dir.join("last-op.txt"), format!("{ts} op={op} contenedor={label}\n"));
+    }
+}
+fn acquire_heavy(app: &AppHandle, op: &str, label: &str) -> std::sync::MutexGuard<'static, ()> {
+    let guard = heavy_gate().lock().unwrap_or_else(|p| p.into_inner());
+    log_last_op(app, op, label);
+    guard
 }
 fn coalesce_key(prefix: &str, parts: &[String]) -> String {
     // Clave estable sin guardar URLs/contenido en logs.
@@ -1558,7 +1599,15 @@ fn invalidate_layout_cache(label: Option<&str>) {
 /// - failsafe 90 s: si algo se traba, la compuerta se abre sola y se
 ///   loguea (nunca dejar a Damian mirando un splash eterno).
 const BOOT_SPLASH_MIN_TABS: usize = 6;
-const BOOT_SPLASH_FAILSAFE_SECS: u64 = 90;
+/// Failsafe del splash (2026-12-26, arranque conservador): ya NO es
+/// fijo 90 s. Abrir 28 contenedores uno por uno esperando carga +
+/// pausa larga tarda minutos a propósito; un failsafe corto
+/// revelaba los webviews a mitad de apertura (justo lo que crashea).
+/// Tope por contenedor: espera de carga 10 s + pausa 4 s + margen
+/// de hilo principal/cola; si ni así avanza, la compuerta se abre.
+fn boot_failsafe_secs(total: usize) -> u64 {
+    60 + (total as u64).saturating_mul(20)
+}
 
 #[derive(Clone, Serialize)]
 struct BootProgress {
@@ -1669,12 +1718,12 @@ fn boot_begin(app: &AppHandle, window_label: &str, total: usize) {
     let handle = app.clone();
     let label = window_label.to_string();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(BOOT_SPLASH_FAILSAFE_SECS));
+        std::thread::sleep(std::time::Duration::from_secs(boot_failsafe_secs(total)));
         let still = boot_gates().lock().ok()
             .and_then(|g| g.get(&label).map(|b| b.active && b.generation == generation))
             .unwrap_or(false);
         if still {
-            boot_finish(&handle, &label, "failsafe-90s");
+            boot_finish(&handle, &label, "failsafe");
         }
     });
 }
@@ -1739,41 +1788,23 @@ fn window_motion_recent(window_label: &str, within_ms: u64) -> bool {
 fn schedule_relayout_after_resize(app: &AppHandle, window_label: &str) {
     use std::sync::OnceLock;
     static SCHEDULED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    static LAST_LIVE: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
     note_window_motion(window_label);
-    // v0.10.0 resize en vivo throttled (~11 fps): los contenedores
-    // siguen el borde sin esperar 350 ms (antes huecos negros y
-    // salto al soltar). Seguro ahora que resize no oculta/muestra
-    // todo: solo set_bounds de rects que cambiaron, coalescido por
-    // schedule_relayout (rate-limit 40 ms + dirty flag).
-    {
-        let last = LAST_LIVE.get_or_init(|| Mutex::new(HashMap::new()));
-        let due = last.lock().map(|mut g| {
-            let now = std::time::Instant::now();
-            if g.get(window_label).map(|t| now.duration_since(*t).as_millis() < 90).unwrap_or(false) {
-                false
-            } else {
-                g.insert(window_label.to_string(), now);
-                true
-            }
-        }).unwrap_or(false);
-        if due {
-            schedule_relayout(app, window_label);
-        }
-    }
+    // DEBOUNCE FUERTE (2026-12-26): nada de relayout en vivo durante
+    // el arrastre; UN solo relayout final tras 450 ms sin eventos.
+    // Antes ~11 fps reposicionando 28 webviews = crash resize abrupto.
     let scheduled = SCHEDULED.get_or_init(|| Mutex::new(HashSet::new()));
     {
         let Ok(mut guard) = scheduled.lock() else { return };
         if !guard.insert(window_label.to_string()) {
-            return; // ya hay un hilo esperando; verá el último movimiento
+            return;
         }
     }
     let handle = app.clone();
     let label = window_label.to_string();
     std::thread::spawn(move || {
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            if !window_motion_recent(&label, 250) {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            if !window_motion_recent(&label, 450) {
                 break;
             }
         }
@@ -1916,30 +1947,38 @@ fn webview_rect_overlay(
     if cell_bottom <= 0.0 || cell_top >= geom.area_height {
         return None;
     }
-    // Header pegado arriba solo si la celda entra parcial por
-    // arriba (con scroll por fila completa casi nunca pasa); el
-    // frontend dibuja el header con la MISMA regla.
-    let header_top = if cell_top < 0.0 {
-        0.0
-    } else {
-        cell_top + GAP / 2.0
-    };
-    // v0.8.2 garantía anti-solape (captura container 7, zoom 90%):
-    // el webview nativo SIEMPRE empieza 2px DEBAJO del fondo del
-    // header HTML de 2 filas. El zoom del contenedor (50-125%) es
-    // zoom de página WKWebView y no entra en esta geometría; el
-    // header vive en la franja reservada que el webview no pisa.
-    let y = (geom.bar_h + header_top + cell.header_h - GAP / 2.0 + 2.0)
-        .max(geom.bar_h + cell.header_h - GAP / 2.0 + 2.0)
-        + extra_top.max(0.0);
-    // Footer por contenedor: el webview termina ENCIMA de la
-    // franja del footer HTML (misma regla que el header arriba).
+    // ORDEN DAMIAN 2026-12-26: pagina del navegador ARRIBA, abajo
+    // el espacio muerto con el toolbar FIJO ahi (header 2 filas +
+    // footer, franja reservada de la celda), abajo el siguiente
+    // contenedor/fila. Nada de toolbar ni tooltip encima del chat:
+    // el webview ocupa solo la parte alta de su celda y termina
+    // ENCIMA de la franja; la franja nunca se encima ni parpadea
+    // porque su alto es constante (no depende de hover).
+    // Pila lateral de enfoque: sin cambio (tarjetas, header llena
+    // la celda y el webview queda fuera).
     let footer_h = if cell.focused_side || cell.h < CELL_FOOTER_MIN_CELL_H {
         0.0
     } else {
         CELL_FOOTER_HEIGHT
     };
-    let bottom = (geom.bar_h + cell_bottom - GAP / 2.0 - footer_h).min(window_height);
+    let (y, bottom) = if cell.focused_side {
+        let header_top = if cell_top < 0.0 { 0.0 } else { cell_top + GAP / 2.0 };
+        let y = (geom.bar_h + header_top + cell.header_h - GAP / 2.0 + 2.0)
+            .max(geom.bar_h + cell.header_h - GAP / 2.0 + 2.0);
+        (y, (geom.bar_h + cell_bottom - GAP / 2.0).min(window_height))
+    } else {
+        // Pagina pegada arriba de la celda; franja muerta de
+        // toolbar (HEADER_HEIGHT + footer) reservada ABAJO, antes
+        // de la siguiente fila. extra_top (menu Tabs, hoy panel
+        // nativo) reserva desde abajo: nunca empuja la pagina
+        // dentro de la franja.
+        let y = geom.bar_h + cell_top.max(0.0) + GAP / 2.0;
+        let strip_h = HEADER_HEIGHT + footer_h;
+        let bottom = (geom.bar_h + cell_bottom - GAP / 2.0 - strip_h
+            - extra_top.max(0.0))
+        .min(window_height);
+        (y, bottom)
+    };
     let x = (cell.x + GAP / 2.0).max(0.0);
     let right = (cell.x + cell.w - GAP / 2.0).min(geom.grid_width);
     let w = right - x;
@@ -2033,6 +2072,21 @@ fn relayout(app: &AppHandle, window_label: &str) {
     if boot_active && boot_hidden {
         return;
     }
+    // Compuerta global: si broadcast/bulk/spawn está operando
+    // webviews, relayout se difiere 350 ms (try, nunca bloquear main).
+    let _gate = match heavy_gate().try_lock() {
+        Ok(g) => g,
+        Err(_) => {
+            let handle = app.clone();
+            let label = window_label.to_string();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                schedule_relayout(&handle, &label);
+            });
+            return;
+        }
+    };
+    log_last_op(app, "relayout", window_label);
     // Un solo lock de la cache de layout para todo el relayout
     // (antes: lock/unlock por tab interna, decenas por pasada).
     let mut cache_guard = layout_cache()
@@ -2729,6 +2783,271 @@ fn popup_response(
     NewWindowResponse::Deny
 }
 
+
+/// Arranque/spawn conservador reanudable (2026-12-26: crash también
+/// SOLO abriendo los 28 contenedores, sin broadcast ni resize).
+/// Antes: pausa 400-900 ms, sin esperar a que la página cargara,
+/// todas las tabs internas de golpe y sin checkpoint: si crasheaba
+/// a mitad, al reabrir repetía los 28 desde cero en el mismo orden
+/// y volvía a crashear en el mismo punto (loop).
+/// Ahora, en tandas grandes (>=6, no paneles/solo):
+/// - UN contenedor a la vez en la cola global, solo su webview
+///   activo (las internas nacen al seleccionarlas);
+/// - no se pasa al siguiente hasta que el anterior terminó de
+///   cargar (on_page_load Finished) o venció el timeout de carga;
+/// - pausa real larga entre contenedores, con la compuerta global
+///   tomada (ninguna otra operación pesada se cuela en la pausa);
+/// - todo nace oculto tras el splash y se revela con UN relayout
+///   al estabilizar (sin "entrar ahora" ni failsafe corto);
+/// - checkpoint en disco (spawn-checkpoint-<ventana>.json, atómico
+///   tmp+sync+rename) ANTES de abrir cada contenedor (in_flight) y
+///   DESPUÉS de confirmarlo (next_index), igual que broadcast;
+/// - log last-op con op=spawn y el contenedor exacto abriendo.
+/// Reanudación tras crash abriendo: al reabrir, si la tanda pedida
+/// es la misma ventana con los mismos contenedores en el mismo
+/// orden, los ya confirmados nacen dormidos (about:blank, sesión
+/// intacta), el in_flight sospechoso queda en cuarentena dormido
+/// (no se carga en este arranque) y se CONTINÚA con el siguiente;
+/// al terminar los restantes, los confirmados se despiertan uno
+/// por uno (backfill, misma pausa/espera) en su orden original.
+/// El orden de la cuadrícula y los perfiles/sesiones no cambian:
+/// el checkpoint solo guarda labels/slots/posiciones, sin URLs ni
+/// contenido. Al completar la tanda el checkpoint se borra y el
+/// siguiente arranque limpio vuelve a intentar todos (incluido el
+/// sospechoso, que mientras tanto se puede despertar a mano ▶).
+const SPAWN_LOAD_TIMEOUT_MS: u64 = 10_000;
+const SPAWN_DORMANT_LOAD_TIMEOUT_MS: u64 = 3_000;
+
+/// Registro de carga terminada por webview (on_page_load Finished).
+/// La cola de spawn espera aquí antes de abrir el siguiente.
+fn webview_loaded() -> &'static Mutex<HashMap<String, std::time::Instant>> {
+    use std::sync::OnceLock;
+    static LOADED: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+    LOADED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn clear_webview_loaded(label: &str) {
+    if let Ok(mut map) = webview_loaded().lock() {
+        map.remove(label);
+    }
+}
+fn mark_webview_loaded(label: &str) {
+    if let Ok(mut map) = webview_loaded().lock() {
+        map.insert(label.to_string(), std::time::Instant::now());
+    }
+}
+/// Espera (fuera del hilo principal) a que el webview reporte carga
+/// terminada. true = cargó; false = timeout (se sigue igual, el
+/// contenedor queda oculto hasta el relayout final).
+fn wait_webview_loaded(label: &str, timeout_ms: u64) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        if webview_loaded()
+            .lock()
+            .map(|map| map.contains_key(label))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        if start.elapsed().as_millis() as u64 >= timeout_ms {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Tandas de spawn en curso (para que el despertar de suspendidas
+/// del arranque y el marcador de modo seguro esperen a que la
+/// apertura estabilice en vez de competir con ella).
+fn spawn_active() -> &'static std::sync::atomic::AtomicUsize {
+    use std::sync::OnceLock;
+    static ACTIVE: OnceLock<std::sync::atomic::AtomicUsize> = OnceLock::new();
+    ACTIVE.get_or_init(|| std::sync::atomic::AtomicUsize::new(0))
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct SpawnJobCheckpoint {
+    label: String,
+    slot: u64,
+    #[serde(default)]
+    position: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct SpawnCheckpoint {
+    version: u32,
+    id: String,
+    window_label: String,
+    window_index: u64,
+    /// Contenedores de la tanda en orden de apertura (= orden de la
+    /// cuadrícula). Solo identidad, jamás URLs/contenido/sesiones.
+    jobs: Vec<SpawnJobCheckpoint>,
+    /// Siguiente índice (0-based) por abrir en la fase opening;
+    /// todo lo anterior ya quedó confirmado en un arranque previo.
+    next_index: usize,
+    /// Índice abriendo sin confirmar (crash a mitad de ese spawn o
+    /// de su despertar en backfill): sospechoso, va a cuarentena.
+    #[serde(default)]
+    in_flight: Option<usize>,
+    /// Labels en cuarentena acumulados entre reanudaciones.
+    #[serde(default)]
+    suspect: Vec<String>,
+    /// opening | backfill
+    #[serde(default = "spawn_phase_opening")]
+    phase: String,
+    /// Índices confirmados a despertar en backfill (orden original).
+    #[serde(default)]
+    backfill: Vec<usize>,
+    #[serde(default)]
+    backfill_next: usize,
+    opened: usize,
+    started_at: u64,
+    updated_at: u64,
+    /// running | finished (finished se borra de disco).
+    status: String,
+}
+fn spawn_phase_opening() -> String {
+    "opening".to_string()
+}
+
+impl SpawnCheckpoint {
+    /// Desde dónde continuar sin repetir el sospechoso: nunca antes
+    /// del siguiente confirmado y nunca el in_flight sin confirmar.
+    fn resume_index(&self) -> usize {
+        let base = match self.in_flight {
+            Some(i) if self.phase != "backfill" => {
+                self.next_index.max(i.saturating_add(1))
+            }
+            _ => self.next_index,
+        };
+        base.min(self.jobs.len())
+    }
+    fn resumable(&self) -> bool {
+        self.status != "finished" && !self.jobs.is_empty()
+    }
+    /// La tanda pedida es exactamente la del checkpoint (misma
+    /// ventana, mismos contenedores, mismo orden): solo así se
+    /// reanuda; si Damian agregó/quitó/reordenó, arranque fresco.
+    fn matches(&self, window_label: &str, window_index: u64, tabs: &[TabInfo]) -> bool {
+        self.window_label == window_label
+            && self.window_index == window_index
+            && self.jobs.len() == tabs.len()
+            && self
+                .jobs
+                .iter()
+                .zip(tabs.iter())
+                .all(|(job, tab)| job.label == tab.label && job.slot == tab.slot)
+    }
+}
+
+/// Plan de apertura derivado del checkpoint (puro, testeable):
+/// qué índices nacen dormidos, cuál va a cuarentena y cuáles se
+/// despiertan en backfill al final, siempre en orden original.
+#[derive(Debug, PartialEq)]
+struct SpawnPlan {
+    /// Primer índice que se abre cargando en esta pasada.
+    resume_index: usize,
+    /// Índice sospechoso en cuarentena dormida (si lo hay).
+    suspect_index: Option<usize>,
+    /// Confirmados previos a despertar tras los restantes.
+    backfill: Vec<usize>,
+    /// Labels en cuarentena (acumulados + el nuevo sospechoso).
+    suspect_labels: Vec<String>,
+}
+fn spawn_plan(checkpoint: Option<&SpawnCheckpoint>) -> SpawnPlan {
+    let Some(ck) = checkpoint.filter(|c| c.resumable()) else {
+        return SpawnPlan {
+            resume_index: 0,
+            suspect_index: None,
+            backfill: Vec::new(),
+            suspect_labels: Vec::new(),
+        };
+    };
+    let mut suspect_labels = ck.suspect.clone();
+    let suspect_index = ck.in_flight.filter(|i| *i < ck.jobs.len());
+    if let Some(i) = suspect_index {
+        let label = ck.jobs[i].label.clone();
+        if !suspect_labels.contains(&label) {
+            suspect_labels.push(label);
+        }
+    }
+    if ck.phase == "backfill" {
+        // Crash despertando confirmados: todos nacen dormidos y el
+        // backfill repite en orden sin los sospechosos (los webviews
+        // del arranque anterior murieron con el crash).
+        let backfill: Vec<usize> = (0..ck.jobs.len())
+            .filter(|i| !suspect_labels.contains(&ck.jobs[*i].label))
+            .collect();
+        return SpawnPlan {
+            resume_index: ck.jobs.len(),
+            suspect_index,
+            backfill,
+            suspect_labels,
+        };
+    }
+    let resume_index = ck.resume_index();
+    let backfill: Vec<usize> = (0..ck.next_index.min(ck.jobs.len()))
+        .filter(|i| !suspect_labels.contains(&ck.jobs[*i].label))
+        .collect();
+    SpawnPlan {
+        resume_index,
+        suspect_index,
+        backfill,
+        suspect_labels,
+    }
+}
+
+fn spawn_checkpoint_path(app: &AppHandle, window_label: &str) -> Option<std::path::PathBuf> {
+    let dir = app.path().app_data_dir().ok()?;
+    let _ = std::fs::create_dir_all(&dir);
+    let safe: String = window_label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    Some(dir.join(format!("spawn-checkpoint-{safe}.json")))
+}
+/// Escritura atómica con sync, igual que broadcast: un crash a
+/// mitad de guardar deja el checkpoint anterior intacto.
+fn save_spawn_checkpoint_to(
+    path: &std::path::Path,
+    checkpoint: &SpawnCheckpoint,
+) -> Result<(), String> {
+    use std::io::Write;
+    let json = serde_json::to_string_pretty(checkpoint)
+        .map_err(|e| format!("checkpoint spawn no serializable: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&tmp)
+        .map_err(|e| format!("no se pudo escribir el checkpoint spawn: {e}"))?;
+    file.write_all(json.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("no se pudo escribir el checkpoint spawn: {e}"))?;
+    drop(file);
+    std::fs::rename(&tmp, path)
+        .map_err(|e| format!("no se pudo guardar el checkpoint spawn: {e}"))
+}
+fn load_spawn_checkpoint_from(path: &std::path::Path) -> Option<SpawnCheckpoint> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+fn save_spawn_checkpoint(
+    app: &AppHandle,
+    checkpoint: &SpawnCheckpoint,
+) -> Result<(), String> {
+    let path = spawn_checkpoint_path(app, &checkpoint.window_label)
+        .ok_or_else(|| "sin carpeta de datos para el checkpoint spawn".to_string())?;
+    save_spawn_checkpoint_to(&path, checkpoint)
+}
+fn clear_spawn_checkpoint(app: &AppHandle, window_label: &str) {
+    if let Some(path) = spawn_checkpoint_path(app, window_label) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Crea UN webview hijo con el perfil dado (v0.6.19, extraído de
 /// spawn_tabs para reusarlo en tabs internas: mismo profile = misma
 /// sesión/cookies que su contenedor).
@@ -2755,6 +3074,10 @@ fn spawn_one_webview(
     } else {
         url
     };
+    // Carga terminada -> registro que la cola de spawn espera
+    // antes de abrir el siguiente contenedor (2026-12-26).
+    clear_webview_loaded(label);
+    let label_for_load = label.to_string();
     let app_for_link = app.clone();
     let win_for_link = window_label.to_string();
     let app_for_nav = app.clone();
@@ -2807,8 +3130,13 @@ fn spawn_one_webview(
             // Popups / window.open (v0.6.1): selector en la barra.
             .on_new_window(move |url, features| {
                 popup_response(&app_for_link, &win_for_link, profile, url, features)
+            })
+            .on_page_load(move |_webview, payload| {
+                if payload.event() == PageLoadEvent::Finished {
+                    mark_webview_loaded(&label_for_load);
+                }
             }),
-        LogicalPosition::new(0.0, CONTROL_BAR_EXPANDED + HEADER_HEIGHT),
+        LogicalPosition::new(0.0, CONTROL_BAR_EXPANDED), // pagina arriba; toolbar va en franja muerta abajo
         LogicalSize::new(100.0, 100.0),
     );
     if let Err(e) = result {
@@ -2830,7 +3158,13 @@ fn spawn_one_webview(
     true
 }
 
-fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) -> u32 {
+fn spawn_tabs(
+    app: &AppHandle,
+    window_label: &str,
+    tabs: &[TabInfo],
+    window_index: u64,
+    force_dormant: bool,
+) -> u32 {
     let Some(window) = app.get_window(window_label) else {
         return 0;
     };
@@ -2838,13 +3172,17 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
     for tab in tabs {
         let (p_index, p_slot) = tab.effective_profile(window_index);
         let profile = profile_id(p_index, p_slot);
-        // Principal + tabs internas (v0.6.19), todas con el MISMO
-        // perfil del contenedor: misma sesión en cada tab.
+        // 2026-12-26 arranque conservador: SOLO el webview activo
+        // del contenedor. Antes nacían también todas las tabs
+        // internas (hasta 10 webviews por contenedor en el mismo
+        // turno del hilo principal); ahora cada interna nace al
+        // seleccionarla (select_inner_tab), misma sesión/perfil.
+        let active = tab.active_label();
         for (id, label, url) in tab.all_inners() {
-            // v0.8.5 stress: tabs internas inactivas nacen en blanco
-            // (about:blank) y cargan al seleccionarlas; no 10 páginas
-            // por contenedor compitiendo al abrir muchas cosas.
-            let dormant = tab.suspended || id != tab.inner_active;
+            if label != active {
+                continue;
+            }
+            let dormant = force_dormant || tab.suspended;
             if spawn_one_webview(
                 app,
                 &window,
@@ -2858,98 +3196,416 @@ fn spawn_tabs(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_inde
             ) && id == 0
             {
                 opened += 1;
+            } else if app.get_webview(&label).is_some() && id == 0 {
+                // Ya existía (reanudación/reintento): cuenta como
+                // presente, no se duplica.
+                opened += 1;
             }
         }
     }
-    // v0.9.10: relayout diferido/coalescido, no síncrono dentro de la
-    // creación del webview (con splash activo la compuerta lo frena;
-    // sin splash, el nuevo contenedor aparece en el siguiente turno).
+    // Relayout diferido/coalescido: con splash activo la compuerta
+    // lo frena y el contenedor sigue oculto; sin splash, la
+    // compuerta global tomada por la cola difiere el relayout
+    // hasta que este contenedor cargó + pausa (no se muestra ni
+    // se activa a mitad de carga).
     schedule_relayout(app, window_label);
     opened
 }
 
-/// Crea pestañas en tandas de 5 (v0.6.5, anti-crash/suavidad): abrir
-/// 25-50 WKWebView de golpe al restaurar o con +20 congela/crashea
-/// AppKit. Cada tanda va al hilo principal con una pausa corta.
-/// v0.9.3 pausa adaptativa de creación: pocas pestañas = rápido,
-/// muchas (25-50) = más aire para que WKWebView no sature memoria/
-/// hilo principal cuando Damian hace varias cosas a la vez.
+/// Pausa REAL larga entre webviews (2026-12-26, crash solo
+/// abriendo 28): antes 400-900 ms y sin esperar carga; 28
+/// WKWebView naciendo/cargando casi juntos saturaban memoria e
+/// hilo principal. Ahora la pausa va DESPUÉS de que el anterior
+/// cargó (o venció su timeout) y con la compuerta global tomada:
+/// 28 contenedores = 3 s de pausa entre cada uno, a propósito.
+/// Tandas chicas (abrir 1-5 a mano) siguen ágiles.
 fn spawn_pause_ms(total: usize) -> u64 {
-    // v0.9.8 arranque conservador: 1 webview cada 1-3 s.
-    // v0.9.10: con el splash protegiendo (webviews ocultos, sin
-    // relayout por spawn, cola pausada si Damian mueve/redimensiona),
-    // la pausa baja a 0.4-0.9 s: 25 contenedores ≈16 s de splash en
-    // vez de ≈50 s. Sigue siendo 1 webview a la vez en el hilo
-    // principal y solo 12 URLs activas (resto about:blank dormido).
-    if total > 30 { 900 } else if total > 15 { 650 } else { 400 }
+    if total > 30 {
+        4_000
+    } else if total > 15 {
+        3_000
+    } else if total >= BOOT_SPLASH_MIN_TABS {
+        2_000
+    } else {
+        400
+    }
+}
+/// Pausa tras crear un webview dormido (about:blank, sin carga de
+/// página): menor que la de uno cargando, pero nunca cero.
+fn spawn_dormant_pause_ms(total: usize) -> u64 {
+    if total >= BOOT_SPLASH_MIN_TABS { 1_000 } else { 250 }
+}
+
+fn spawn_busy() -> &'static std::sync::atomic::AtomicBool {
+    use std::sync::OnceLock;
+    static BUSY: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
+    BUSY.get_or_init(|| std::sync::atomic::AtomicBool::new(false))
+}
+
+/// Espera a que la ventana deje de moverse/redimensionarse antes
+/// de tocar webviews (tope 10 s para no trabarse).
+fn wait_window_settled(window_label: &str) {
+    let start = std::time::Instant::now();
+    while window_motion_recent(window_label, 400)
+        && start.elapsed() < std::time::Duration::from_secs(10)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// UN contenedor por la cola global: compuerta única tomada desde
+/// antes de crear el webview hasta que cargó (o timeout) + pausa
+/// larga. Ninguna otra operación pesada (broadcast/bulk/relayout/
+/// wake) se cuela entre contenedores. last-op queda con
+/// op=spawn|spawn-dormido|spawn-backfill y el contenedor exacto.
+/// Devuelve true si la página reportó carga terminada.
+fn spawn_one_queued(
+    app: &AppHandle,
+    window_label: &str,
+    tab: &TabInfo,
+    window_index: u64,
+    force_dormant: bool,
+    total: usize,
+    op: &str,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    wait_window_settled(window_label);
+    while spawn_busy()
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+    // Compuerta global + log last-op ANTES de ejecutar, con el
+    // contenedor exacto que se está abriendo.
+    let _gate = acquire_heavy(app, op, &tab.label);
+    hub_log(
+        app,
+        &format!(
+            "{op} abriendo contenedor={} ventana={window_label} total={total}",
+            tab.label
+        ),
+    );
+    let dormant = force_dormant || tab.suspended;
+    let active_label = tab.active_label();
+    clear_webview_loaded(&active_label);
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let h = app.clone();
+    let l = window_label.to_string();
+    let chunk = vec![tab.clone()];
+    let h2 = h.clone();
+    enqueue_heavy(
+        &format!("spawn:{l}:{}", tab.label),
+        move || {
+            let _ = h2.run_on_main_thread(move || {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    spawn_tabs(&h, &l, &chunk, window_index, force_dormant);
+                }))
+                .is_err()
+                {
+                    hub_log(&h, &format!("spawn panic recuperado ventana={l}"));
+                }
+                spawn_busy().store(false, Ordering::SeqCst);
+                let _ = done_tx.send(());
+            });
+        },
+    );
+    if done_rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .is_err()
+    {
+        spawn_busy().store(false, Ordering::SeqCst);
+        hub_log(
+            app,
+            &format!(
+                "spawn: timeout cola/hilo principal contenedor={}",
+                tab.label
+            ),
+        );
+    }
+    // No mostrar ni activar el siguiente hasta que este cargó o
+    // venció el timeout; mientras tanto sigue oculto tras el
+    // splash (relayout diferido por la compuerta tomada).
+    let timeout = if dormant {
+        SPAWN_DORMANT_LOAD_TIMEOUT_MS
+    } else {
+        SPAWN_LOAD_TIMEOUT_MS
+    };
+    let loaded = wait_webview_loaded(&active_label, timeout);
+    if !loaded {
+        hub_log(
+            app,
+            &format!(
+                "{op} timeout de carga contenedor={} timeout_ms={timeout}",
+                tab.label
+            ),
+        );
+        log_last_op(app, &format!("{op}-timeout"), &tab.label);
+    }
+    let pause = if dormant {
+        spawn_dormant_pause_ms(total)
+    } else {
+        spawn_pause_ms(total)
+    };
+    std::thread::sleep(std::time::Duration::from_millis(pause));
+    loaded
+}
+
+/// Despierta UN contenedor dormido (backfill tras reanudación):
+/// navega su webview blank a su URL por la misma cola global, con
+/// espera de carga y pausa larga. Sesión/perfil intactos.
+fn wake_one_queued(
+    app: &AppHandle,
+    window_label: &str,
+    tab: &TabInfo,
+    total: usize,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    wait_window_settled(window_label);
+    while spawn_busy()
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+    let _gate = acquire_heavy(app, "spawn-backfill", &tab.label);
+    hub_log(
+        app,
+        &format!(
+            "spawn-backfill despertando contenedor={} ventana={window_label}",
+            tab.label
+        ),
+    );
+    let active_label = tab.active_label();
+    let url = tab
+        .all_inners()
+        .into_iter()
+        .find(|(_, label, _)| label == &active_label)
+        .map(|(_, _, url)| url)
+        .unwrap_or_else(|| tab.url.clone());
+    clear_webview_loaded(&active_label);
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let h = app.clone();
+    let l = window_label.to_string();
+    let label = active_label.clone();
+    let h2 = h.clone();
+    enqueue_heavy(&format!("spawn-backfill:{l}:{}", tab.label), move || {
+        let _ = h2.run_on_main_thread(move || {
+            if let Some(wv) = h.get_webview(&label) {
+                if let Ok(target) = normalize_url(&url) {
+                    let _ = wv.navigate(target);
+                }
+            }
+            spawn_busy().store(false, Ordering::SeqCst);
+            let _ = done_tx.send(());
+        });
+    });
+    if done_rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .is_err()
+    {
+        spawn_busy().store(false, Ordering::SeqCst);
+        hub_log(
+            app,
+            &format!("spawn-backfill: timeout contenedor={}", tab.label),
+        );
+    }
+    let loaded = wait_webview_loaded(&active_label, SPAWN_LOAD_TIMEOUT_MS);
+    if !loaded {
+        hub_log(
+            app,
+            &format!("spawn-backfill timeout de carga contenedor={}", tab.label),
+        );
+        log_last_op(app, "spawn-backfill-timeout", &tab.label);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(spawn_pause_ms(total)));
+    loaded
 }
 
 fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], window_index: u64) {
-    // v0.8.5 stress test: cola GLOBAL de creación. Antes cada llamada
-    // lanzaba sus propias tandas en paralelo (abrir muchas ventanas/
-    // grupos a la vez = decenas de WKWebView naciendo juntos y crash).
-    // Ahora máximo UNA tanda de 2 contenedores a la vez en toda la
-    // app, con pausa entre tandas; el resto espera en cola.
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static SPAWN_BUSY: AtomicBool = AtomicBool::new(false);
     if tabs.is_empty() {
         schedule_relayout(app, window_label);
         return;
     }
-    // v0.9.10: splash solo en tandas grandes (arranque/restauración/
-    // grupo); abrir 1 pestaña suelta no muestra splash.
-    boot_begin(app, window_label, tabs.len());
+    let total = tabs.len();
+    let conservative = boot_splash_wanted(window_label, total);
+    // Checkpoint solo en tandas grandes con splash; abrir 1-5 a
+    // mano no necesita reanudación ni splash.
+    let existing = if conservative {
+        spawn_checkpoint_path(app, window_label)
+            .and_then(|path| load_spawn_checkpoint_from(&path))
+            .filter(|ck| ck.matches(window_label, window_index, tabs))
+    } else {
+        None
+    };
+    let plan = spawn_plan(existing.as_ref());
+    if existing.is_some() {
+        hub_log(
+            app,
+            &format!(
+                "spawn reanudando ventana={window_label} total={total} continua_en={} sospechoso={:?} backfill={}",
+                plan.resume_index + 1,
+                plan.suspect_labels,
+                plan.backfill.len()
+            ),
+        );
+    }
+    // Splash cubre apertura + backfill: nada se revela hasta que
+    // todo estabilizó.
+    boot_begin(app, window_label, total + plan.backfill.len());
     let handle = app.clone();
     let label = window_label.to_string();
     let tabs: Vec<TabInfo> = tabs.to_vec();
+    spawn_active().fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
         // Dejar pintar la ventana principal (y el splash) antes del
         // primer webview hijo.
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        for chunk in tabs.chunks(1) {
-            // v0.9.10 anti-crash: si Damian está moviendo/redimensionando
-            // la ventana, la cola espera a que se asiente (tope 10 s
-            // para no trabarse si el movimiento nunca para).
-            let motion_wait_start = std::time::Instant::now();
-            while window_motion_recent(&label, 400)
-                && motion_wait_start.elapsed() < std::time::Duration::from_secs(10)
-            {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            while SPAWN_BUSY
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-            {
-                std::thread::sleep(std::time::Duration::from_millis(120));
-            }
-            let h = handle.clone();
-            let l = label.clone();
-            let chunk: Vec<TabInfo> = chunk.to_vec();
-            // v0.9.11 spawn comparte cola global con bulk/zoom.
-            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-            let h2 = h.clone();
-            enqueue_heavy(&format!("spawn:{}:{}", l, chunk.first().map(|t| t.label.clone()).unwrap_or_default()), move || {
-                let _ = h2.run_on_main_thread(move || {
-                // v0.8.7: panic creando webview no deja la cola
-                // trabada para siempre; busy se suelta siempre.
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    spawn_tabs(&h, &l, &chunk, window_index);
-                })).is_err() {
-                    hub_log(&h, &format!("spawn panic recuperado ventana={l}"));
-                }
-                SPAWN_BUSY.store(false, Ordering::SeqCst);
-                // Progreso real del splash: contenedor ya creado (o
-                // intento recuperado) en el hilo principal.
-                boot_tick(&h, &l);
-                let _ = done_tx.send(());
-                });
+        std::thread::sleep(std::time::Duration::from_millis(1_200));
+        let mut checkpoint: Option<SpawnCheckpoint> = if conservative {
+            let mut ck = existing.unwrap_or_else(|| SpawnCheckpoint {
+                version: 1,
+                id: format!("s-{}", now_secs()),
+                window_label: label.clone(),
+                window_index,
+                jobs: tabs
+                    .iter()
+                    .map(|tab| SpawnJobCheckpoint {
+                        label: tab.label.clone(),
+                        slot: tab.slot,
+                        position: tab.position,
+                    })
+                    .collect(),
+                next_index: 0,
+                in_flight: None,
+                suspect: Vec::new(),
+                phase: "opening".to_string(),
+                backfill: Vec::new(),
+                backfill_next: 0,
+                opened: 0,
+                started_at: now_secs(),
+                updated_at: now_secs(),
+                status: "running".to_string(),
             });
-            if done_rx.recv_timeout(std::time::Duration::from_secs(20)).is_err() {
-                SPAWN_BUSY.store(false, Ordering::SeqCst);
-                hub_log(&handle, "spawn: timeout esperando cola/hilo principal");
+            ck.suspect = plan.suspect_labels.clone();
+            ck.phase = "opening".to_string();
+            ck.backfill = plan.backfill.clone();
+            ck.backfill_next = 0;
+            ck.status = "running".to_string();
+            ck.updated_at = now_secs();
+            if let Err(e) = save_spawn_checkpoint(&handle, &ck) {
+                hub_log(&handle, &format!("spawn checkpoint no guardado: {e}"));
             }
-            std::thread::sleep(std::time::Duration::from_millis(spawn_pause_ms(tabs.len()))); // v0.9.3 pausa adaptativa
+            Some(ck)
+        } else {
+            None
+        };
+        // Cuarentena visible: el sospechoso queda suspendido en el
+        // estado (▶ lo despierta a mano); sesión intacta.
+        if let Some(i) = plan.suspect_index {
+            if let Some(tab) = tabs.get(i) {
+                let state = handle.state::<Mutex<AppState>>();
+                if let Ok(mut guard) = state.lock() {
+                    if let Some(win) = guard.windows.iter_mut().find(|w| w.label == label) {
+                        if let Some(t) = win.tabs.iter_mut().find(|t| t.label == tab.label) {
+                            t.suspended = true;
+                        }
+                    }
+                }
+                persist(&handle);
+                hub_log(
+                    &handle,
+                    &format!(
+                        "spawn sospechoso en cuarentena dormido contenedor={} ventana={label}",
+                        tab.label
+                    ),
+                );
+            }
         }
+        // Fase opening, en orden original: confirmados previos y
+        // sospechoso nacen dormidos; desde resume_index cargan uno
+        // por uno. Checkpoint ANTES (in_flight) y DESPUÉS
+        // (next_index) de cada contenedor que carga.
+        for (i, tab) in tabs.iter().enumerate() {
+            let dormant = i < plan.resume_index || plan.suspect_index == Some(i);
+            if !dormant {
+                if let Some(ck) = checkpoint.as_mut() {
+                    ck.in_flight = Some(i);
+                    ck.updated_at = now_secs();
+                    if let Err(e) = save_spawn_checkpoint(&handle, ck) {
+                        hub_log(&handle, &format!("spawn checkpoint no guardado: {e}"));
+                    }
+                }
+            }
+            spawn_one_queued(
+                &handle,
+                &label,
+                tab,
+                window_index,
+                dormant,
+                total,
+                if dormant { "spawn-dormido" } else { "spawn" },
+            );
+            if !dormant {
+                if let Some(ck) = checkpoint.as_mut() {
+                    ck.next_index = i + 1;
+                    ck.in_flight = None;
+                    ck.opened += 1;
+                    ck.updated_at = now_secs();
+                    if let Err(e) = save_spawn_checkpoint(&handle, ck) {
+                        hub_log(&handle, &format!("spawn checkpoint no guardado: {e}"));
+                    }
+                }
+            }
+            boot_tick(&handle, &label);
+        }
+        // Fase backfill: despertar confirmados previos uno por uno
+        // en orden original (sin sospechosos ni suspendidos por
+        // cap/usuario: esos los despierta su propio flujo).
+        if !plan.backfill.is_empty() {
+            if let Some(ck) = checkpoint.as_mut() {
+                ck.phase = "backfill".to_string();
+                ck.in_flight = None;
+                ck.updated_at = now_secs();
+                let _ = save_spawn_checkpoint(&handle, ck);
+            }
+            for (pos, i) in plan.backfill.iter().enumerate() {
+                let Some(tab) = tabs.get(*i) else { continue };
+                if tab.suspended {
+                    boot_tick(&handle, &label);
+                    continue;
+                }
+                if let Some(ck) = checkpoint.as_mut() {
+                    ck.in_flight = Some(*i);
+                    ck.backfill_next = pos;
+                    ck.updated_at = now_secs();
+                    if let Err(e) = save_spawn_checkpoint(&handle, ck) {
+                        hub_log(&handle, &format!("spawn checkpoint no guardado: {e}"));
+                    }
+                }
+                wake_one_queued(&handle, &label, tab, total);
+                if let Some(ck) = checkpoint.as_mut() {
+                    ck.in_flight = None;
+                    ck.backfill_next = pos + 1;
+                    ck.opened += 1;
+                    ck.updated_at = now_secs();
+                    if let Err(e) = save_spawn_checkpoint(&handle, ck) {
+                        hub_log(&handle, &format!("spawn checkpoint no guardado: {e}"));
+                    }
+                }
+                boot_tick(&handle, &label);
+            }
+        }
+        // Tanda completa: checkpoint fuera. El siguiente arranque
+        // limpio intenta todos de nuevo, sospechoso incluido.
+        if conservative {
+            clear_spawn_checkpoint(&handle, &label);
+            hub_log(
+                &handle,
+                &format!("spawn completo ventana={label} total={total}"),
+            );
+        }
+        spawn_active().fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        schedule_relayout(&handle, &label);
     });
 }
 
@@ -3065,6 +3721,112 @@ fn startup_recovery() -> &'static Mutex<Option<StartupRecovery>> {
     RECOVERY.get_or_init(|| Mutex::new(None))
 }
 
+/// Compuerta de recuperación (2026-12-26, 29 contenedores encimados):
+/// si el selector va a salir, NINGÚN webview de arranque se crea
+/// antes de que Damian elija. Antes el setup hacía spawn de la
+/// ventana restaurada y el frontend esperaba a que el boot
+/// terminara para mostrar el modal: los 29 ya habían cargado atrás.
+/// El spawn retenido (y el wake lazy) se libera solo al resolver.
+fn recovery_gate_needed(recovery: &StartupRecovery) -> bool {
+    (recovery.unclean_exit || recovery.warning.is_some()) && !recovery.windows.is_empty()
+}
+
+/// Elegir otra ventana NO carga la restaurada retenida; quedarse
+/// (o elegir la misma) sí la restaura staggered con checkpoint.
+fn recovery_choice_spawns_held(choice: Option<&str>, restored_label: &str) -> bool {
+    choice.map(|c| c == restored_label).unwrap_or(true)
+}
+
+struct PendingStartup {
+    restored_label: String,
+    held: Vec<(String, u64)>,
+    wake_queue: Vec<(String, String, String)>,
+}
+
+fn pending_startup() -> &'static Mutex<Option<PendingStartup>> {
+    use std::sync::OnceLock;
+    static PENDING: OnceLock<Mutex<Option<PendingStartup>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(None))
+}
+
+/// Despertar lazy post-arranque (extraído del setup para poder
+/// retenerlo tras la compuerta de recuperación): espera a que el
+/// spawn estabilice y despierta uno por uno por la cola global.
+fn launch_wake_queue(app: &AppHandle, wake_queue: Vec<(String, String, String)>) {
+    if wake_queue.is_empty() {
+        return;
+    }
+    hub_log(app, &format!("lazy startup: {} pestañas se despiertan gradual", wake_queue.len()));
+    let wake_app = app.clone();
+    std::thread::spawn(move || {
+        let wait_start = std::time::Instant::now();
+        while spawn_active().load(std::sync::atomic::Ordering::SeqCst) > 0
+            && wait_start.elapsed() < std::time::Duration::from_secs(15 * 60)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let total_wake = wake_queue.len();
+        for (wake_i, (win_label, tab_label, url)) in wake_queue.into_iter().enumerate() {
+            let tab_snapshot = {
+                let state = wake_app.state::<Mutex<AppState>>();
+                state.lock().ok().and_then(|guard| {
+                    guard
+                        .windows
+                        .iter()
+                        .find(|w| w.label == win_label)
+                        .and_then(|w| w.tabs.iter().find(|t| t.label == tab_label).cloned())
+                })
+            };
+            let Some(mut tab) = tab_snapshot else { continue };
+            if !tab.suspended {
+                continue;
+            }
+            tab.suspended = false;
+            let wake_url = tab
+                .all_inners()
+                .into_iter()
+                .find(|(_, label, _)| label == &tab.active_label())
+                .map(|(_, _, u)| u)
+                .unwrap_or_else(|| url.clone());
+            let _gate = acquire_heavy(&wake_app, "wake", &tab_label);
+            log_last_op(&wake_app, "wake", &tab_label);
+            let h = wake_app.clone();
+            let wl = win_label.clone();
+            let tl = tab_label.clone();
+            let active_label = tab.active_label();
+            let nav_label = active_label.clone();
+            let nav_url = wake_url.clone();
+            clear_webview_loaded(&active_label);
+            let _ = wake_app.run_on_main_thread(move || {
+                if let Ok(mut guard) = h.state::<Mutex<AppState>>().lock() {
+                    if let Some(win) = guard.windows.iter_mut().find(|w| w.label == wl) {
+                        if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == tl) {
+                            tab.suspended = false;
+                        }
+                    }
+                }
+                if let Some(wv) = h.get_webview(&nav_label) {
+                    if let Ok(target) = normalize_url(&nav_url) {
+                        let _ = wv.navigate(target);
+                    }
+                }
+                if wake_i % 6 == 5 || wake_i + 1 == total_wake {
+                    persist(&h);
+                }
+            });
+            let loaded = wait_webview_loaded(&active_label, SPAWN_LOAD_TIMEOUT_MS);
+            if !loaded {
+                hub_log(&wake_app, &format!("wake timeout de carga contenedor={tab_label}"));
+            }
+            drop(_gate);
+            std::thread::sleep(std::time::Duration::from_millis(
+                spawn_pause_ms(total_wake.max(BOOT_SPLASH_MIN_TABS)),
+            ));
+        }
+    });
+}
+
 /// El frontend de la ventana restaurada pide esto al arrancar; si
 /// hubo salida no limpia o aviso de ventana sin nombres, muestra el
 /// selector. Al cerrarlo llama dismiss para no repetirlo.
@@ -3077,6 +3839,67 @@ async fn get_startup_recovery() -> Option<StartupRecovery> {
 async fn dismiss_startup_recovery() {
     if let Ok(mut guard) = startup_recovery().lock() {
         *guard = None;
+    }
+}
+
+/// Damian eligió en el selector: recién aquí se crea webview alguno.
+/// Quedarse/elegir la restaurada libera el spawn retenido staggered
+/// one by one con su checkpoint existente + wake lazy. Elegir otra
+/// abre esa (staggered/checkpoint igual) y la restaurada retenida
+/// NO carga: queda guardada dormida. Idempotente: el pending se
+/// toma una sola vez, doble clic no duplica spawn.
+#[tauri::command]
+async fn resolve_startup_recovery(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    choice_label: Option<String>,
+) -> Result<String, String> {
+    let pending = pending_startup()
+        .lock()
+        .map_err(|_| "Estado bloqueado.".to_string())?
+        .take();
+    if let Ok(mut guard) = startup_recovery().lock() {
+        *guard = None;
+    }
+    let Some(pending) = pending else {
+        // Sin compuerta (ya resuelto o arranque limpio): si pidieron
+        // otra ventana, abrirla normal; quedarse no hace nada.
+        return match choice_label {
+            Some(label) => open_saved_window_inner(&app, &state, &label),
+            None => Ok(String::new()),
+        };
+    };
+    if recovery_choice_spawns_held(choice_label.as_deref(), &pending.restored_label) {
+        let held_windows: Vec<WindowState> = {
+            let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+            pending
+                .held
+                .iter()
+                .filter_map(|(label, _)| guard.windows.iter().find(|w| &w.label == label).cloned())
+                .collect()
+        };
+        hub_log(
+            &app,
+            &format!(
+                "recovery resuelto: restaura retenidas {:?} staggered con checkpoint",
+                pending.held.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>()
+            ),
+        );
+        for win in &held_windows {
+            spawn_tabs_staggered(&app, &win.label, &win.tabs, win.index);
+        }
+        launch_wake_queue(&app, pending.wake_queue);
+        Ok(pending.restored_label)
+    } else {
+        let label = choice_label.unwrap_or_default();
+        hub_log(
+            &app,
+            &format!(
+                "recovery resuelto: abre {label}; retenida {} no carga",
+                pending.restored_label
+            ),
+        );
+        open_saved_window_inner(&app, &state, &label)
     }
 }
 
@@ -3602,11 +4425,45 @@ async fn select_inner_tab(
                             .map(|i| i.url.clone())
                             .unwrap_or_else(|| t.url.clone())
                     };
-                    (t.inner_label(id), url)
+                    (t.clone(), t.inner_label(id), url)
                 })
         });
-        if let Some((inner_label, url)) = target {
+        if let Some((tab, inner_label, url)) = target {
+            let win_label = window_label.clone();
             let _ = on_main(&app, move |app| {
+                // 2026-12-26: las internas ya no nacen en el spawn
+                // (solo el webview activo); al seleccionar una que
+                // aún no existe se crea aquí, mismo perfil/sesión.
+                if app.get_webview(&inner_label).is_none() {
+                    if let Some(window) = app.get_window(&win_label) {
+                        let win_index = {
+                            let state = app.state::<Mutex<AppState>>();
+                            state
+                                .lock()
+                                .ok()
+                                .and_then(|g| {
+                                    g.windows
+                                        .iter()
+                                        .find(|w| w.label == win_label)
+                                        .map(|w| w.index)
+                                })
+                                .unwrap_or(1)
+                        };
+                        let (p_index, p_slot) = tab.effective_profile(win_index);
+                        spawn_one_webview(
+                            &app,
+                            &window,
+                            &win_label,
+                            &inner_label,
+                            &url,
+                            profile_id(p_index, p_slot),
+                            tab.zoom,
+                            tab.muted,
+                            tab.suspended,
+                        );
+                    }
+                    return;
+                }
                 if let Some(wv) = app.get_webview(&inner_label) {
                     let blank = wv
                         .url()
@@ -4351,6 +5208,7 @@ async fn set_tabs_visible(
             .flat_map(|t| t.all_inners().into_iter().map(|(_, l, _)| l))
             .collect()
     })?;
+    let _gate = acquire_heavy(&app, if visible { "show-tabs" } else { "hide-tabs" }, &window_label);
     if !visible {
         on_main(&app, move |app| {
             for label in &labels {
@@ -4591,6 +5449,9 @@ fn is_muse_url(url: &tauri::Url) -> bool {
 #[derive(Serialize)]
 struct BroadcastResult {
     total: usize,
+    /// Posición ya cubierta en la lista completa (reanudar/desde N):
+    /// el indicador arranca en `done de total`, no en 0.
+    done: usize,
     sent: usize,
     skipped: usize,
     details: Vec<String>,
@@ -4738,6 +5599,255 @@ fn clamp_delay_ms(delay_secs: f64) -> u64 {
     (delay_secs.clamp(0.5, 60.0) * 1000.0) as u64 // v0.9.4 mínimo 500ms: 0 saturaba
 }
 
+
+/// Envío masivo reanudable (2026-12-26: la app crasheó a medio envío
+/// en el contenedor 9 y no había manera de seguir desde el 10).
+/// Checkpoint atómico en app_data/broadcast-checkpoint.json: se
+/// escribe ANTES de intentar cada contenedor (in_flight) y DESPUÉS de
+/// confirmarlo (next_index/detalle), con tmp+sync+rename, antes de
+/// pasar al siguiente. Si la app muere a mitad, al reabrir se ofrece
+/// reanudar desde el siguiente sin reenviar los confirmados. Un
+/// contenedor in_flight sin confirmar se SALTA al reanudar (pudo
+/// haberse enviado justo antes del crash) para no duplicar; queda
+/// anotado en details y se puede reenviar a mano con "desde N".
+#[derive(Serialize, Deserialize, Clone)]
+struct BroadcastJobCheckpoint {
+    label: String,
+    slot: u64,
+    #[serde(default)]
+    name: String,
+    message: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct BroadcastCheckpoint {
+    version: u32,
+    id: String,
+    window_label: String,
+    jobs: Vec<BroadcastJobCheckpoint>,
+    /// Siguiente índice (0-based) por intentar; todo lo anterior ya
+    /// quedó confirmado o saltado a propósito (desde N).
+    next_index: usize,
+    /// Índice intentado sin confirmar (crash a mitad de ese envío).
+    #[serde(default)]
+    in_flight: Option<usize>,
+    sent: usize,
+    details: Vec<String>,
+    started_at: u64,
+    updated_at: u64,
+    delay_ms: u64,
+    /// running | cancelled | finished (finished se borra de disco).
+    status: String,
+}
+
+impl BroadcastCheckpoint {
+    /// Desde dónde reanudar sin duplicar: nunca antes del siguiente
+    /// confirmado y nunca repite el in_flight sin confirmar.
+    fn resume_index(&self) -> usize {
+        let base = match self.in_flight {
+            Some(i) => self.next_index.max(i.saturating_add(1)),
+            None => self.next_index,
+        };
+        base.min(self.jobs.len())
+    }
+
+    fn resumable(&self) -> bool {
+        self.status != "finished" && self.resume_index() < self.jobs.len()
+    }
+}
+
+#[derive(Serialize)]
+struct BroadcastCheckpointSummary {
+    total: usize,
+    done: usize,
+    /// Número humano (1-based) del próximo contenedor al reanudar.
+    resume_at: usize,
+    sent: usize,
+    status: String,
+    window_label: String,
+    updated_at: u64,
+    preview: String,
+    unconfirmed: bool,
+    running: bool,
+}
+
+fn broadcast_checkpoint_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let dir = app.path().app_data_dir().ok()?;
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join("broadcast-checkpoint.json"))
+}
+
+/// Escritura atómica con sync: un crash a mitad de guardar deja el
+/// checkpoint anterior intacto, nunca un JSON a medias.
+fn save_broadcast_checkpoint_to(
+    path: &std::path::Path,
+    checkpoint: &BroadcastCheckpoint,
+) -> Result<(), String> {
+    use std::io::Write;
+    let json = serde_json::to_string_pretty(checkpoint)
+        .map_err(|e| format!("checkpoint no serializable: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&tmp)
+        .map_err(|e| format!("no se pudo escribir el checkpoint: {e}"))?;
+    file.write_all(json.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("no se pudo escribir el checkpoint: {e}"))?;
+    drop(file);
+    std::fs::rename(&tmp, path)
+        .map_err(|e| format!("no se pudo guardar el checkpoint: {e}"))
+}
+
+fn load_broadcast_checkpoint_from(path: &std::path::Path) -> Option<BroadcastCheckpoint> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn save_broadcast_checkpoint(
+    app: &AppHandle,
+    checkpoint: &BroadcastCheckpoint,
+) -> Result<(), String> {
+    let path = broadcast_checkpoint_path(app)
+        .ok_or_else(|| "sin carpeta de datos para el checkpoint".to_string())?;
+    save_broadcast_checkpoint_to(&path, checkpoint)
+}
+
+fn clear_broadcast_checkpoint(app: &AppHandle) {
+    if let Some(path) = broadcast_checkpoint_path(app) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn broadcast_checkpoint_summary(
+    checkpoint: &BroadcastCheckpoint,
+    running: bool,
+) -> BroadcastCheckpointSummary {
+    let resume = checkpoint.resume_index();
+    BroadcastCheckpointSummary {
+        total: checkpoint.jobs.len(),
+        done: resume,
+        resume_at: resume + 1,
+        sent: checkpoint.sent,
+        status: checkpoint.status.clone(),
+        window_label: checkpoint.window_label.clone(),
+        updated_at: checkpoint.updated_at,
+        preview: checkpoint
+            .jobs
+            .first()
+            .map(|j| j.message.chars().take(80).collect())
+            .unwrap_or_default(),
+        unconfirmed: checkpoint
+            .in_flight
+            .map(|i| i >= checkpoint.next_index)
+            .unwrap_or(false),
+        running,
+    }
+}
+
+/// ¿Quedó un envío sin terminar (crash/cancelado)? La UI ofrece
+/// "Reanudar desde el N" con esto al abrir.
+#[tauri::command]
+async fn broadcast_checkpoint_status(
+    app: AppHandle,
+) -> Result<Option<BroadcastCheckpointSummary>, String> {
+    let Some(path) = broadcast_checkpoint_path(&app) else {
+        return Ok(None);
+    };
+    let Some(checkpoint) = load_broadcast_checkpoint_from(&path) else {
+        return Ok(None);
+    };
+    if !checkpoint.resumable() {
+        return Ok(None);
+    }
+    Ok(Some(broadcast_checkpoint_summary(
+        &checkpoint,
+        BROADCAST_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
+    )))
+}
+
+#[tauri::command]
+async fn broadcast_discard_checkpoint(app: AppHandle) -> Result<(), String> {
+    if BROADCAST_RUNNING.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("Hay un envío en curso; cancélalo antes de descartar.".into());
+    }
+    clear_broadcast_checkpoint(&app);
+    Ok(())
+}
+
+/// Reanudar el envío guardado en el checkpoint desde donde quedó,
+/// sin reenviar confirmados ni el in_flight sin confirmar.
+#[tauri::command]
+async fn broadcast_resume(
+    app: AppHandle,
+    window_label: String,
+    delay_secs: Option<f64>,
+) -> Result<BroadcastResult, String> {
+    let path = broadcast_checkpoint_path(&app)
+        .ok_or_else(|| "sin carpeta de datos para el checkpoint".to_string())?;
+    let mut checkpoint = load_broadcast_checkpoint_from(&path)
+        .ok_or_else(|| "No hay envío guardado para reanudar.".to_string())?;
+    if !checkpoint.resumable() {
+        return Err("El envío guardado ya terminó; nada que reanudar.".into());
+    }
+    if BROADCAST_RUNNING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return Err("Ya hay un envío en curso; cancélalo o espera a que termine.".into());
+    }
+    BROADCAST_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    BROADCAST_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+    match delay_secs {
+        Some(secs) => {
+            BROADCAST_DELAY_MS.store(clamp_delay_ms(secs), std::sync::atomic::Ordering::Relaxed)
+        }
+        // Sin delay nuevo, reanuda con el escalonado guardado.
+        None => BROADCAST_DELAY_MS.store(
+            checkpoint.delay_ms.clamp(500, 60_000),
+            std::sync::atomic::Ordering::Relaxed,
+        ),
+    }
+    if let Some(i) = checkpoint.in_flight {
+        if i >= checkpoint.next_index {
+            checkpoint.details.push(format!(
+                "Contenedor {}: sin confirmar tras el cierre, saltado para no duplicar",
+                i + 1
+            ));
+        }
+    }
+    checkpoint.next_index = checkpoint.resume_index();
+    checkpoint.in_flight = None;
+    checkpoint.status = "running".into();
+    checkpoint.window_label = window_label.clone();
+    checkpoint.delay_ms = BROADCAST_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
+    checkpoint.updated_at = now_secs();
+    // Pestañas actuales por label (todas las ventanas): el orden y
+    // los mensajes salen del checkpoint, no de la cuadrícula actual.
+    let tabs: Vec<Option<TabInfo>> = {
+        let state = app.state::<Mutex<AppState>>();
+        let locked = state.lock();
+        match &locked {
+            Ok(guard) => checkpoint
+                .jobs
+                .iter()
+                .map(|job| {
+                    guard
+                        .windows
+                        .iter()
+                        .flat_map(|w| w.tabs.iter())
+                        .find(|t| t.label == job.label)
+                        .cloned()
+                })
+                .collect(),
+            Err(_) => {
+                BROADCAST_RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
+                return Err("Estado bloqueado.".into());
+            }
+        }
+    };
+    if let Err(e) = save_broadcast_checkpoint(&app, &checkpoint) {
+        BROADCAST_RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
+        return Err(e);
+    }
+    Ok(launch_broadcast(&app, window_label, checkpoint, tabs))
+}
+
 #[tauri::command]
 async fn broadcast_pause(paused: bool) -> Result<(), String> {
     BROADCAST_PAUSED.store(paused, std::sync::atomic::Ordering::Relaxed);
@@ -4770,8 +5880,9 @@ async fn broadcast_message(
     message: String,
     labels: Option<Vec<String>>,
     delay_secs: Option<f64>,
+    start_at: Option<usize>,
 ) -> Result<BroadcastResult, String> {
-    start_broadcast(&app, window_label, message, labels, delay_secs)
+    start_broadcast(&app, window_label, message, labels, delay_secs, start_at)
 }
 
 /// v0.9.9 Lista/array: plantilla {item}/{n}, un item por contenedor
@@ -4785,6 +5896,7 @@ async fn broadcast_list(
     items: Vec<String>,
     labels: Option<Vec<String>>,
     delay_secs: Option<f64>,
+    start_at: Option<usize>,
 ) -> Result<BroadcastResult, String> {
     let template = template.trim().to_string();
     if !template.contains("{item}") && !template.contains("{n}") {
@@ -4812,7 +5924,7 @@ async fn broadcast_list(
             let msg = template.replace("{item}", item).replace("{n}", &(i + 1).to_string());
             (tab, msg)
         }).collect();
-    start_broadcast_assignments(&app, window_label, assignments, delay_secs)
+    start_broadcast_assignments(&app, window_label, assignments, delay_secs, start_at)
 }
 
 /// Núcleo compartido UI/API local (v0.6.14): mismo drip, cancelación
@@ -4823,6 +5935,7 @@ fn start_broadcast(
     message: String,
     labels: Option<Vec<String>>,
     delay_secs: Option<f64>,
+    start_at: Option<usize>,
 ) -> Result<BroadcastResult, String> {
     let tabs: Vec<TabInfo> = {
         let state = app.state::<Mutex<AppState>>();
@@ -4845,7 +5958,7 @@ fn start_broadcast(
             .collect(),
         _ => tabs,
     };
-    start_broadcast_tabs(app, window_label, message, selected, delay_secs)
+    start_broadcast_tabs(app, window_label, message, selected, delay_secs, start_at)
 }
 
 /// Núcleo drip con pestañas ya resueltas (v0.7.8): el puente puede
@@ -4857,9 +5970,10 @@ fn start_broadcast_tabs(
     message: String,
     selected: Vec<TabInfo>,
     delay_secs: Option<f64>,
+    start_at: Option<usize>,
 ) -> Result<BroadcastResult, String> {
     let assignments = selected.into_iter().map(|t| (t, message.clone())).collect();
-    start_broadcast_assignments(app, window_label, assignments, delay_secs)
+    start_broadcast_assignments(app, window_label, assignments, delay_secs, start_at)
 }
 
 fn start_broadcast_assignments(
@@ -4867,13 +5981,27 @@ fn start_broadcast_assignments(
     window_label: String,
     selected: Vec<(TabInfo, String)>,
     delay_secs: Option<f64>,
+    start_at: Option<usize>,
 ) -> Result<BroadcastResult, String> {
-    let app = app.clone();
+    // Orden visible de la cuadrícula: "desde el contenedor N" y el
+    // checkpoint hablan del mismo orden que ve Damian.
+    let mut selected = selected;
+    selected.sort_by_key(|(t, _)| (if t.position == 0 { t.slot } else { t.position }, t.slot));
     if selected.iter().any(|(_, m)| m.trim().is_empty()) {
         return Err("Escribe el mensaje primero.".into());
     }
     if selected.iter().any(|(_, m)| m.chars().count() > 4000) {
         return Err("Mensaje demasiado largo (máx. 4000 caracteres).".into());
+    }
+    let total = selected.len();
+    if total == 0 {
+        return Err("No hay pestañas seleccionadas.".into());
+    }
+    let start_at = start_at.unwrap_or(1);
+    if start_at == 0 || start_at > total {
+        return Err(format!(
+            "Empezar desde el {start_at}: solo hay {total} contenedor(es) en este envío."
+        ));
     }
     if BROADCAST_RUNNING.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return Err("Ya hay un envío en curso; cancélalo o espera a que termine.".into());
@@ -4882,11 +6010,6 @@ fn start_broadcast_assignments(
     BROADCAST_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
     if let Some(secs) = delay_secs {
         BROADCAST_DELAY_MS.store(clamp_delay_ms(secs), std::sync::atomic::Ordering::Relaxed);
-    }
-    let total = selected.len();
-    if total == 0 {
-        BROADCAST_RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
-        return Err("No hay pestañas seleccionadas.".into());
     }
     use std::sync::atomic::{AtomicU64, Ordering};
     static BROADCAST_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -4898,20 +6021,66 @@ fn start_broadcast_assignments(
             .unwrap_or(0),
         BROADCAST_SEQ.fetch_add(1, Ordering::Relaxed)
     );
-    // v0.9.9: JS por contenedor (mensaje distinto en lista/array).
-    let jobs: Vec<(TabInfo, String, String)> = selected.into_iter().enumerate().map(|(i, (tab, msg))| {
-        let id = format!("{broadcast_id}-{i}");
-        let js = broadcast_js(msg.trim(), &id);
-        let check = broadcast_check_js(&id);
-        (tab, js, check)
-    }).collect();
+    let now = now_secs();
+    let mut details: Vec<String> = Vec::new();
+    if start_at > 1 {
+        details.push(format!(
+            "Saltados 1-{} a propósito (empezar desde el {start_at})",
+            start_at - 1
+        ));
+    }
+    let checkpoint = BroadcastCheckpoint {
+        version: 1,
+        id: broadcast_id,
+        window_label: window_label.clone(),
+        jobs: selected
+            .iter()
+            .map(|(tab, msg)| BroadcastJobCheckpoint {
+                label: tab.label.clone(),
+                slot: tab.slot,
+                name: tab.name.clone(),
+                message: msg.trim().to_string(),
+            })
+            .collect(),
+        next_index: start_at - 1,
+        in_flight: None,
+        sent: 0,
+        details,
+        started_at: now,
+        updated_at: now,
+        delay_ms: BROADCAST_DELAY_MS.load(Ordering::Relaxed),
+        status: "running".into(),
+    };
+    // Sin checkpoint en disco no se envía nada: si no se puede
+    // guardar, un crash dejaría duplicados al reintentar.
+    if let Err(e) = save_broadcast_checkpoint(app, &checkpoint) {
+        BROADCAST_RUNNING.store(false, Ordering::Relaxed);
+        return Err(format!("No se inició el envío: {e}"));
+    }
+    let tabs: Vec<Option<TabInfo>> = selected.into_iter().map(|(tab, _)| Some(tab)).collect();
+    Ok(launch_broadcast(app, window_label, checkpoint, tabs))
+}
+
+/// Hilo gota a gota compartido por envío nuevo y reanudado. Exige
+/// BROADCAST_RUNNING ya reclamado y checkpoint ya guardado. Un
+/// contenedor a la vez con pausa escalonada (anti-crash), checkpoint
+/// antes y después de cada uno; pausar/cancelar en vivo. Cancelar
+/// deja el checkpoint reanudable; terminar lo borra.
+fn launch_broadcast(
+    app: &AppHandle,
+    window_label: String,
+    mut checkpoint: BroadcastCheckpoint,
+    tabs: Vec<Option<TabInfo>>,
+) -> BroadcastResult {
+    use std::sync::atomic::Ordering;
     let handle = app.clone();
+    let total = checkpoint.jobs.len();
+    let done_at_start = checkpoint.next_index;
     std::thread::spawn(move || {
-        let mut sent = 0usize;
-        let mut details: Vec<String> = Vec::new();
         let mut cancelled = false;
-        for (i, (tab, js, check_js)) in jobs.iter().enumerate() {
-            // Pausa (v0.6.8): espera sin enviar; cancelar sigue funcionando.
+        let mut i = checkpoint.next_index;
+        while i < total {
+            // Pausa: espera sin enviar; cancelar sigue funcionando.
             let mut announced_pause = false;
             while BROADCAST_PAUSED.load(Ordering::Relaxed)
                 && !BROADCAST_CANCEL.load(Ordering::Relaxed)
@@ -4922,7 +6091,7 @@ fn start_broadcast_assignments(
                         &window_label,
                         "broadcast-progress",
                         serde_json::json!({
-                            "done": i, "total": total, "sent": sent,
+                            "done": i, "total": total, "sent": checkpoint.sent,
                             "detail": "pausado", "finished": false, "cancelled": false,
                         }),
                     );
@@ -4933,22 +6102,72 @@ fn start_broadcast_assignments(
                 cancelled = true;
                 break;
             }
-            let detail = drip_one(&handle, tab, js, check_js);
-            if detail.contains(": ok:") {
-                sent += 1;
+            // Checkpoint ANTES de intentar: si la app muere en este
+            // contenedor, al reanudar se salta y no se duplica. Si no
+            // se puede guardar, se aborta antes de enviar.
+            checkpoint.in_flight = Some(i);
+            checkpoint.updated_at = now_secs();
+            if let Err(e) = save_broadcast_checkpoint(&handle, &checkpoint) {
+                checkpoint.in_flight = None;
+                checkpoint.details.push(format!(
+                    "Abortado antes del contenedor {}: {e}",
+                    i + 1
+                ));
+                cancelled = true;
+                break;
             }
-            details.push(detail.clone());
+            let job = checkpoint.jobs[i].clone();
+            let attempt_id = format!(
+                "{}-{}-{}",
+                checkpoint.id,
+                i,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+            let detail = match &tabs[i] {
+                Some(tab) => {
+                    let _gate = acquire_heavy(&handle, "broadcast", &tab.label);
+                    let d = drip_one(
+                    &handle,
+                    tab,
+                    &broadcast_js(&job.message, &attempt_id),
+                    &broadcast_check_js(&attempt_id),
+                    );
+                    d
+                }
+                None => format!("Pestaña {}: skip:ya-no-existe", job.slot),
+            };
+            if detail.contains(": ok:") {
+                checkpoint.sent += 1;
+            }
+            checkpoint.details.push(detail.clone());
+            checkpoint.next_index = i + 1;
+            checkpoint.in_flight = None;
+            checkpoint.updated_at = now_secs();
+            // Checkpoint confirmado ANTES de pasar al siguiente.
+            let save_error = save_broadcast_checkpoint(&handle, &checkpoint).err();
             let _ = handle.emit_to(
                 &window_label,
                 "broadcast-progress",
                 serde_json::json!({
-                    "done": i + 1, "total": total, "sent": sent,
+                    "done": i + 1, "total": total, "sent": checkpoint.sent,
                     "detail": detail, "finished": false, "cancelled": false,
                 }),
             );
-            // Gota a gota: tiempo intermedio configurable en vivo
-            // (v0.6.8); pausar congela la cuenta, cancelar corta.
-            if i + 1 < total {
+            i += 1;
+            if let Some(e) = save_error {
+                checkpoint.details.push(format!(
+                    "Abortado tras el contenedor {i}: no se pudo guardar el checkpoint ({e}); reanudar puede repetirlo"
+                ));
+                cancelled = true;
+                break;
+            }
+            // Escalonado anti-crash: pausa configurable en vivo entre
+            // contenedores, nunca envíos simultáneos; pausar congela
+            // la cuenta y cancelar corta.
+            if i < total {
                 let mut waited_ms: u64 = 0;
                 loop {
                     if BROADCAST_CANCEL.load(Ordering::Relaxed) {
@@ -4964,23 +6183,32 @@ fn start_broadcast_assignments(
                 }
             }
         }
+        if cancelled {
+            checkpoint.status = "cancelled".into();
+            checkpoint.in_flight = None;
+            checkpoint.updated_at = now_secs();
+            let _ = save_broadcast_checkpoint(&handle, &checkpoint);
+        } else {
+            clear_broadcast_checkpoint(&handle);
+        }
         BROADCAST_RUNNING.store(false, Ordering::Relaxed);
         let _ = handle.emit_to(
             &window_label,
             "broadcast-progress",
             serde_json::json!({
-                "done": details.len(), "total": total, "sent": sent,
+                "done": checkpoint.next_index, "total": total, "sent": checkpoint.sent,
                 "detail": if cancelled { "cancelado".to_string() } else { "terminado".to_string() },
-                "details": details, "finished": true, "cancelled": cancelled,
+                "details": checkpoint.details, "finished": true, "cancelled": cancelled,
             }),
         );
     });
-    Ok(BroadcastResult {
+    BroadcastResult {
         total,
+        done: done_at_start,
         sent: 0,
-        skipped: total,
+        skipped: total - done_at_start,
         details: vec!["iniciado".into()],
-    })
+    }
 }
 
 fn drip_one(app: &AppHandle, tab: &TabInfo, js: &str, check_js: &str) -> String {
@@ -5045,6 +6273,9 @@ struct TabStatus {
     is_muse: bool,
     composer: bool,
     busy: bool,
+    /// Botón visible de aprobación en el chat (solo detección para
+    /// la sidebar; nunca se hace clic solo, sin allow-all).
+    approval: bool,
     expired: bool,
     email: String,
     account: String,
@@ -5063,6 +6294,16 @@ const STATUS_JS: &str = r#"
     const email = emailMatch ? emailMatch[0] : '';
     const composer = !!document.querySelector('textarea, [contenteditable="true"], [role="textbox"]');
     const busy = lower.includes('stop task') || lower.includes('detener tarea') || !!document.querySelector('[aria-label*="Stop" i]');
+    // Aprobación esperando: botón VISIBLE cuyo texto es aprobar/
+    // permitir (no texto del chat). Solo se marca el estado en la
+    // sidebar; Muse Hub nunca hace clic ni allow-all, y pagos o
+    // logins quedan fuera por el texto exacto buscado.
+    const approval = [...document.querySelectorAll('button, [role="button"]')].some((b) => {
+      const r = b.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) return false;
+      const label = (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
+      return /^(approve|allow|aprobar|permitir)(\s+(once|always|una vez|siempre))?$/.test(label);
+    });
     const expired = !composer && (lower.includes('sign in') || lower.includes('log in') || lower.includes('iniciar sesión') || lower.includes('inicia sesión'));
     // PFP (v0.6.14): imagen de perfil visible. Se puntúan alt/clase/
     // aria y tamaño; se descartan logos/iconos y URLs no https.
@@ -5087,9 +6328,9 @@ const STATUS_JS: &str = r#"
       .sort((a, b) => b.score - a.score);
     // Exige señal de perfil (avatar/cuenta/correo), no solo tamaño.
     const avatar = imgs.length && imgs[0].score >= 50 ? imgs[0].src : '';
-    return JSON.stringify({ composer, busy, expired, email, avatar_url: avatar, title: document.title || '' });
+    return JSON.stringify({ composer, busy, approval, expired, email, avatar_url: avatar, title: document.title || '' });
   } catch (e) {
-    return JSON.stringify({ composer: false, busy: false, expired: false, email: '', avatar_url: '', title: '', error: String(e) });
+    return JSON.stringify({ composer: false, busy: false, approval: false, expired: false, email: '', avatar_url: '', title: '', error: String(e) });
   }
 })()
 "#;
@@ -5103,6 +6344,7 @@ async fn check_tabs_status(
     window_label: String,
 ) -> Result<Vec<TabStatus>, String> {
     let tabs: Vec<TabInfo> = with_window(&state, &window_label, |win| win.tabs.clone())?;
+    let _gate = acquire_heavy(&app, "check-status", &window_label);
     let (tx, rx) = std::sync::mpsc::channel::<(u64, String)>();
     let mut statuses: Vec<TabStatus> = on_main(&app, move |app| {
         let mut out: Vec<TabStatus> = Vec::new();
@@ -5116,6 +6358,7 @@ async fn check_tabs_status(
                 is_muse: false,
                 composer: false,
                 busy: false,
+                approval: false,
                 expired: false,
                 email: tab.account.clone(),
                 account: tab.account.clone(),
@@ -5165,6 +6408,7 @@ async fn check_tabs_status(
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                         st.composer = v.get("composer").and_then(|x| x.as_bool()).unwrap_or(false);
                         st.busy = v.get("busy").and_then(|x| x.as_bool()).unwrap_or(false);
+                        st.approval = v.get("approval").and_then(|x| x.as_bool()).unwrap_or(false);
                         st.expired = v.get("expired").and_then(|x| x.as_bool()).unwrap_or(false);
                         st.email =
                             sanitize_account(v.get("email").and_then(|x| x.as_str()).unwrap_or(""));
@@ -5512,6 +6756,7 @@ fn bulk_staggered(app: &AppHandle, jobs: Vec<(String, Option<String>)>, what: &s
         hub_log(&handle, &format!("bulk {what} inicio n={}", jobs.len()));
         let pause = bulk_pause_ms(jobs.len());
         for (label, url) in &jobs {
+            let _gate = acquire_heavy(&handle, &format!("bulk-{what}"), label);
             let label = label.clone(); let url = url.clone();
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _ = on_main(&handle, move |app| {
@@ -6838,6 +8083,15 @@ async fn open_saved_window(
     state: State<'_, Mutex<AppState>>,
     label: String,
 ) -> Result<String, String> {
+    open_saved_window_inner(&app, &state, &label)
+}
+
+fn open_saved_window_inner(
+    app: &AppHandle,
+    state: &State<'_, Mutex<AppState>>,
+    label: &str,
+) -> Result<String, String> {
+    let label = label.to_string();
     let win = {
         let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
         guard
@@ -6855,7 +8109,7 @@ async fn open_saved_window(
         } else {
             (1400.0, 900.0, 800.0, 600.0)
         };
-        on_main(&app, move |app| {
+        on_main(app, move |app| {
             WebviewWindowBuilder::new(&app, &label2, WebviewUrl::App("index.html".into()))
                 .title(title)
                 .inner_size(w, h)
@@ -6866,16 +8120,16 @@ async fn open_saved_window(
         })??;
     } else {
         let label2 = label.clone();
-        let _ = on_main(&app, move |app| {
+        let _ = on_main(app, move |app| {
             if let Some(window) = app.get_window(&label2) {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
         });
     }
-    watch_resize(&app, &label);
-    spawn_tabs_staggered(&app, &label, &win.tabs, win.index);
-    mark_last_window(&app, &label);
+    watch_resize(app, &label);
+    spawn_tabs_staggered(app, &label, &win.tabs, win.index);
+    mark_last_window(app, &label);
     Ok(label)
 }
 
@@ -7232,6 +8486,209 @@ mod broadcast_tests {
         assert!(tab_matches_query(&tab, "REYMEZ"));
         assert!(tab_matches_query(&tab, "7"));
         assert!(!tab_matches_query(&tab, "tonakayo"));
+    }
+
+
+    fn checkpoint_fixture(total: usize) -> BroadcastCheckpoint {
+        BroadcastCheckpoint {
+            version: 1,
+            id: "b-test".into(),
+            window_label: "main".into(),
+            jobs: (0..total)
+                .map(|i| BroadcastJobCheckpoint {
+                    label: format!("tab-{}", i + 1),
+                    slot: (i + 1) as u64,
+                    name: format!("Bot {}", i + 1),
+                    message: "hola".into(),
+                })
+                .collect(),
+            next_index: 0,
+            in_flight: None,
+            sent: 0,
+            details: Vec::new(),
+            started_at: 1,
+            updated_at: 1,
+            delay_ms: 5000,
+            status: "running".into(),
+        }
+    }
+
+    /// Crash tras confirmar el contenedor 9 de 25: el checkpoint en
+    /// disco reanuda en el 10 y jamás repite 1-9.
+    #[test]
+    fn broadcast_checkpoint_crash_en_9_reanuda_en_10_sin_duplicar() {
+        let dir = std::env::temp_dir().join(format!(
+            "musehub-ck-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("broadcast-checkpoint.json");
+        let mut checkpoint = checkpoint_fixture(25);
+        // Simula el hilo: confirma 1..=9 guardando tras cada uno.
+        for i in 0..9 {
+            checkpoint.in_flight = Some(i);
+            save_broadcast_checkpoint_to(&path, &checkpoint).unwrap();
+            checkpoint.sent += 1;
+            checkpoint.details.push(format!("Pestaña {}: ok:enviado", i + 1));
+            checkpoint.next_index = i + 1;
+            checkpoint.in_flight = None;
+            save_broadcast_checkpoint_to(&path, &checkpoint).unwrap();
+        }
+        // "Crash": se descarta el estado en memoria y se lee de disco.
+        drop(checkpoint);
+        let loaded = load_broadcast_checkpoint_from(&path).expect("checkpoint en disco");
+        assert!(loaded.resumable());
+        assert_eq!(loaded.resume_index(), 9, "reanuda en el contenedor 10");
+        assert_eq!(loaded.sent, 9);
+        assert_eq!(loaded.jobs[loaded.resume_index()].label, "tab-10");
+        // Sin archivo temporal huérfano tras guardar atómico.
+        assert!(!path.with_extension("json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Crash DURANTE el contenedor 9 (in_flight sin confirmar): al
+    /// reanudar se salta el 9 para no duplicar si sí se envió.
+    #[test]
+    fn broadcast_checkpoint_in_flight_se_salta_para_no_duplicar() {
+        let mut checkpoint = checkpoint_fixture(25);
+        checkpoint.next_index = 8;
+        checkpoint.sent = 8;
+        checkpoint.in_flight = Some(8);
+        assert_eq!(checkpoint.resume_index(), 9);
+        let summary = broadcast_checkpoint_summary(&checkpoint, false);
+        assert_eq!(summary.resume_at, 10);
+        assert_eq!(summary.done, 9);
+        assert!(summary.unconfirmed);
+    }
+
+    #[test]
+    fn broadcast_checkpoint_desde_n_y_terminado() {
+        // Selector "empezar desde el 10": next_index=9, reanuda ahí.
+        let mut checkpoint = checkpoint_fixture(25);
+        checkpoint.next_index = 9;
+        assert_eq!(checkpoint.resume_index(), 9);
+        assert!(checkpoint.resumable());
+        // Terminado o cubierto completo: nada que reanudar.
+        checkpoint.next_index = 25;
+        assert!(!checkpoint.resumable());
+        checkpoint.next_index = 9;
+        checkpoint.status = "finished".into();
+        assert!(!checkpoint.resumable());
+        // Cancelado sí se puede reanudar.
+        checkpoint.status = "cancelled".into();
+        assert!(checkpoint.resumable());
+    }
+
+    fn spawn_checkpoint_fixture(total: usize) -> SpawnCheckpoint {
+        SpawnCheckpoint {
+            version: 1,
+            id: "s-test".into(),
+            window_label: "main".into(),
+            window_index: 1,
+            jobs: (0..total)
+                .map(|i| SpawnJobCheckpoint {
+                    label: format!("tab-{}", i + 1),
+                    slot: (i + 1) as u64,
+                    position: (i + 1) as u64,
+                })
+                .collect(),
+            next_index: 0,
+            in_flight: None,
+            suspect: Vec::new(),
+            phase: "opening".into(),
+            backfill: Vec::new(),
+            backfill_next: 0,
+            opened: 0,
+            started_at: 1,
+            updated_at: 1,
+            status: "running".into(),
+        }
+    }
+
+    /// Crash abriendo el contenedor 14 de 28 (13 confirmados):
+    /// reabrir continúa en el 15, el 14 va a cuarentena dormido y
+    /// 1-13 se despiertan en backfill en orden. Orden intacto.
+    #[test]
+    fn spawn_checkpoint_crash_en_14_de_28_reanuda_en_15() {
+        let dir = std::env::temp_dir().join(format!(
+            "musehub-spawn-ck-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("spawn-checkpoint-main.json");
+        let mut ck = spawn_checkpoint_fixture(28);
+        for i in 0..13 {
+            ck.in_flight = Some(i);
+            save_spawn_checkpoint_to(&path, &ck).unwrap();
+            ck.next_index = i + 1;
+            ck.in_flight = None;
+            ck.opened += 1;
+            save_spawn_checkpoint_to(&path, &ck).unwrap();
+        }
+        // Abriendo el 14 (índice 13): checkpoint antes, crash.
+        ck.in_flight = Some(13);
+        save_spawn_checkpoint_to(&path, &ck).unwrap();
+        drop(ck);
+        let loaded = load_spawn_checkpoint_from(&path).expect("checkpoint spawn en disco");
+        assert!(loaded.resumable());
+        assert_eq!(loaded.resume_index(), 14, "continúa en el contenedor 15");
+        let plan = spawn_plan(Some(&loaded));
+        assert_eq!(plan.resume_index, 14);
+        assert_eq!(plan.suspect_index, Some(13), "el 14 a cuarentena");
+        assert_eq!(plan.suspect_labels, vec!["tab-14".to_string()]);
+        assert_eq!(plan.backfill, (0..13).collect::<Vec<_>>(), "backfill 1-13 en orden");
+        assert!(!path.with_extension("json.tmp").exists());
+        // La tanda debe ser idéntica para reanudar; si cambió, no.
+        let tabs: Vec<TabInfo> = (1..=28u64)
+            .map(|slot| TabInfo::new(slot, format!("tab-{slot}"), "https://muse.ai/".into()))
+            .collect();
+        assert!(loaded.matches("main", 1, &tabs));
+        let mut changed = tabs.clone();
+        changed.swap(0, 1);
+        assert!(!loaded.matches("main", 1, &changed), "reordenado = arranque fresco");
+        assert!(!loaded.matches("grupo-2", 1, &tabs));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Crash en backfill despertando el 5: todos dormidos, backfill
+    /// repite en orden sin sospechosos (14 previo + 5 nuevo).
+    #[test]
+    fn spawn_checkpoint_crash_en_backfill_acumula_sospechosos() {
+        let mut ck = spawn_checkpoint_fixture(28);
+        ck.phase = "backfill".into();
+        ck.next_index = 28;
+        ck.suspect = vec!["tab-14".into()];
+        ck.backfill = (0..13).collect();
+        ck.in_flight = Some(4);
+        let plan = spawn_plan(Some(&ck));
+        assert_eq!(plan.resume_index, 28, "opening todo dormido");
+        assert_eq!(plan.suspect_index, Some(4));
+        assert_eq!(
+            plan.suspect_labels,
+            vec!["tab-14".to_string(), "tab-5".to_string()]
+        );
+        assert!(!plan.backfill.contains(&4) && !plan.backfill.contains(&13));
+        assert_eq!(plan.backfill.len(), 26);
+        assert_eq!(plan.backfill.first(), Some(&0));
+        assert_eq!(plan.backfill.last(), Some(&27));
+    }
+
+    #[test]
+    fn spawn_sin_checkpoint_o_terminado_arranca_fresco() {
+        let plan = spawn_plan(None);
+        assert_eq!(plan.resume_index, 0);
+        assert_eq!(plan.suspect_index, None);
+        assert!(plan.backfill.is_empty());
+        let mut ck = spawn_checkpoint_fixture(28);
+        ck.status = "finished".into();
+        ck.next_index = 13;
+        ck.in_flight = Some(13);
+        assert_eq!(spawn_plan(Some(&ck)).resume_index, 0);
+        // in_flight corrupto enorme: clampa, no panica.
+        ck.status = "running".into();
+        ck.in_flight = Some(usize::MAX);
+        assert_eq!(ck.resume_index(), 28);
+        assert_eq!(spawn_plan(Some(&ck)).suspect_index, None);
     }
 
     #[test]
@@ -7963,6 +9420,7 @@ async fn approve_queue_command(
                     cmd.message.clone(),
                     targets,
                     Some(cmd.delay_secs.unwrap_or(5.0)),
+                    None,
                 )?;
                 Ok(serde_json::json!({
                     "started": true, "total": started.total,
@@ -8646,7 +10104,11 @@ fn handle_control_request(app: &AppHandle, token: &str, stream: &mut std::net::T
             );
         }
         let delay = json_body.get("delay_secs").and_then(|v| v.as_f64());
-        return match start_broadcast(app, window_label, message.to_string(), labels, delay) {
+        let start_at = json_body
+            .get("start_at")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+        return match start_broadcast(app, window_label, message.to_string(), labels, delay, start_at) {
             Ok(result) => api_respond(
                 stream,
                 202,
@@ -8784,6 +10246,13 @@ pub fn run() {
                 let marker2 = marker.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(30));
+                    // Arranque conservador: abrir 28 tarda minutos
+                    // a propósito; el marcador de modo seguro vive
+                    // hasta que el spawn estabiliza, si no un crash
+                    // abriendo a los 60 s no se detectaba como tal.
+                    while spawn_active().load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                    }
                     let _ = std::fs::remove_file(marker2);
                 });
             }
@@ -8816,58 +10285,32 @@ pub fn run() {
                     }
                 }
             }
-            if !wake_queue.is_empty() {
-                hub_log(app.handle(), &format!("lazy startup: {} pestañas se despiertan gradual", wake_queue.len()));
-                let wake_app = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(20));
-                    let total_wake = wake_queue.len();
-                    for (wake_i, (win_label, tab_label, url)) in wake_queue.into_iter().enumerate() {
-                        let h = wake_app.clone();
-                        let wl = win_label.clone();
-                        let tl = tab_label.clone();
-                        let _ = wake_app.run_on_main_thread(move || {
-                            if let Ok(mut guard) = h.state::<Mutex<AppState>>().lock() {
-                                if let Some(win) = guard.windows.iter_mut().find(|w| w.label == wl) {
-                                    if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == tl) {
-                                        tab.suspended = false;
-                                    }
-                                }
-                            }
-                            if let Some(wv) = h.get_webview(&tl) {
-                                if let Ok(target) = normalize_url(&url) {
-                                    let _ = wv.navigate(target);
-                                }
-                            }
-                            // Persist por lotes: antes cada despertar
-                            // reescribía state.json completo.
-                            if wake_i % 6 == 5 || wake_i + 1 == total_wake {
-                                persist(&h);
-                            }
-                        });
-                        std::thread::sleep(std::time::Duration::from_secs(4));
-                    }
-                });
-            }
+            // Compuerta recovery ANTES de spawn/wake (2026-12-26):
+            // si el selector va a salir, ningún webview carga atrás
+            // mientras Damian elige. Spawn + wake quedan retenidos
+            // en pending_startup hasta resolve_startup_recovery.
             let to_open = startup_window_labels(&restored);
-            // Selector/aviso de recuperación: solo si hubo crash o la
-            // ventana restaurada es casi toda sin nombre habiendo otra
-            // con bots nombrados. En arranque limpio normal, None.
-            {
-                let restored_label = to_open.last().cloned().unwrap_or_else(|| "main".into());
-                let recovery =
-                    build_startup_recovery(&restored, &restored_label, unclean_exit, safe_mode);
-                if recovery.unclean_exit || recovery.warning.is_some() {
-                    if let Ok(mut slot) = startup_recovery().lock() {
-                        *slot = Some(recovery);
-                    }
+            let restored_label = to_open.last().cloned().unwrap_or_else(|| "main".into());
+            let recovery =
+                build_startup_recovery(&restored, &restored_label, unclean_exit, safe_mode);
+            let recovery_gate = recovery_gate_needed(&recovery);
+            if recovery_gate {
+                if let Ok(mut slot) = startup_recovery().lock() {
+                    *slot = Some(recovery);
                 }
+                hub_log(
+                    app.handle(),
+                    &format!(
+                        "recovery gate: selector antes de spawn, retenida {restored_label} sin cargar webviews"
+                    ),
+                );
             }
             let windows = restored.windows.clone();
             match app.state::<Mutex<AppState>>().lock() {
                 Ok(mut g) => *g = restored,
                 Err(poisoned) => *poisoned.into_inner() = restored,
             }
+            let mut held: Vec<(String, u64)> = Vec::new();
             for win in windows.iter().filter(|w| to_open.contains(&w.label)) {
                 if win.label != "main" && app.get_window(&win.label).is_none() {
                     let _ = WebviewWindowBuilder::new(
@@ -8882,7 +10325,22 @@ pub fn run() {
                     .build();
                 }
                 watch_resize(app.handle(), &win.label);
-                spawn_tabs_staggered(app.handle(), &win.label, &win.tabs, win.index);
+                if recovery_gate {
+                    held.push((win.label.clone(), win.index));
+                } else {
+                    spawn_tabs_staggered(app.handle(), &win.label, &win.tabs, win.index);
+                }
+            }
+            if recovery_gate {
+                if let Ok(mut slot) = pending_startup().lock() {
+                    *slot = Some(PendingStartup {
+                        restored_label: restored_label.clone(),
+                        held,
+                        wake_queue,
+                    });
+                }
+            } else {
+                launch_wake_queue(app.handle(), wake_queue);
             }
             // La principal la crea la config sí o sí: si la última
             // fue otra, se oculta dormida (sin cargar sus pestañas)
@@ -8932,6 +10390,7 @@ pub fn run() {
             get_boot_progress,
             get_startup_recovery,
             dismiss_startup_recovery,
+            resolve_startup_recovery,
             dismiss_boot_splash,
             set_container_webview_visible,
             set_container_menu_overlay,
@@ -8950,6 +10409,9 @@ pub fn run() {
             set_tabs_visible,
             broadcast_message,
             broadcast_list,
+            broadcast_checkpoint_status,
+            broadcast_discard_checkpoint,
+            broadcast_resume,
             broadcast_cancel,
             broadcast_pause,
             broadcast_set_delay,
@@ -9335,20 +10797,31 @@ mod tests {
                                     // Mismo x/ancho que el header HTML.
                                     assert!((x - (cell.x + GAP / 2.0).max(0.0)).abs() < 0.01);
                                     assert!(x + w <= geom.grid_width + 0.01, "tapa scrollbar");
-                                    // Borde superior = fondo del header
-                                    // completo (2 filas), nunca encima.
-                                    if cell_top >= 0.0 {
-                                        let header_bottom =
-                                            geom.bar_h + cell_top + GAP / 2.0 + cell.header_h
-                                                - GAP / 2.0;
+                                    // Orden Damian: pagina ARRIBA de la
+                                    // celda, franja muerta de toolbar
+                                    // ABAJO (header+footer), siguiente
+                                    // fila despues. Sin encime.
+                                    if cell_top >= 0.0 && !cell.focused_side {
+                                        let want_y = geom.bar_h + cell_top + GAP / 2.0;
                                         assert!(
-                                            y >= header_bottom + 1.99 && y <= header_bottom + 2.01,
+                                            (y - want_y).abs() < 0.01,
                                             "n={n} cols={columns} preset={preset} \
                                              collapsed={collapsed} scroll={scroll}: \
-                                             webview y={y} header_bottom={header_bottom}"
+                                             webview y={y} want_y={want_y}"
+                                        );
+                                        let strip = HEADER_HEIGHT
+                                            + if cell.h >= CELL_FOOTER_MIN_CELL_H {
+                                                CELL_FOOTER_HEIGHT
+                                            } else {
+                                                0.0
+                                            };
+                                        let cell_bottom =
+                                            geom.bar_h + cell_top + cell.h - GAP / 2.0;
+                                        assert!(
+                                            y + h <= cell_bottom - strip + 0.01,
+                                            "webview invade franja toolbar"
                                         );
                                     }
-                                    assert!(y >= geom.bar_h + cell.header_h - GAP / 2.0 - 0.01);
                                     assert!(y + h <= height + 0.01, "se sale por abajo");
                                     assert!(w >= 8.0 && h >= 8.0);
                                 }
@@ -9421,13 +10894,28 @@ mod tests {
                             for cell in &geom.cells {
                                 let r = webview_rect(cell, &geom, height);
                                 if let Some((x, y, w, h)) = r {
-                                    let header_bottom = geom.bar_h
-                                        + (cell.y - geom.scroll_y).max(0.0)
-                                        + cell.header_h;
-                                    assert!(
-                                        y >= header_bottom - 0.01,
-                                        "n={n} focused={focused} collapsed={collapsed}                                          {width}x{height} zoom={zoom}: webview y={y}                                          tapa header_bottom={header_bottom}"
-                                    );
+                                    if !cell.focused_side {
+                                        // Pagina arriba; toolbar en la
+                                        // franja muerta de abajo.
+                                        let want_y = geom.bar_h
+                                            + (cell.y - geom.scroll_y).max(0.0)
+                                            + GAP / 2.0;
+                                        assert!(
+                                            (y - want_y).abs() < 0.01,
+                                            "n={n} focused={focused} collapsed={collapsed} {width}x{height} zoom={zoom}: webview y={y} want_y={want_y}"
+                                        );
+                                        let strip = HEADER_HEIGHT
+                                            + if cell.h >= CELL_FOOTER_MIN_CELL_H {
+                                                CELL_FOOTER_HEIGHT
+                                            } else {
+                                                0.0
+                                            };
+                                        let cell_bottom = geom.bar_h
+                                            + (cell.y - geom.scroll_y)
+                                            + cell.h
+                                            - GAP / 2.0;
+                                        assert!(y + h <= cell_bottom - strip + 0.01);
+                                    }
                                     assert!(y + h <= height + 0.01);
                                     assert!(x + w <= geom.grid_width + 0.01);
                                 }
@@ -9453,17 +10941,19 @@ mod tests {
     }
 
     #[test]
-    fn header_reserve_v083_lowers_webview() {
-        // Captura 2026-12-19 container 1 (50%): fila 2 tapada.
-        // Reserva 94 = webview 28px mas abajo que v0.8.2 (66).
+    fn toolbar_strip_reserve_below_page() {
+        // Orden Damian 2026-12-26: pagina arriba, franja muerta
+        // de toolbar 94+44 abajo, siguiente contenedor despues.
         assert_eq!(HEADER_HEIGHT, 94.0);
         let mut win = WindowState::new("main", 1);
         win.tabs = vec![TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into())];
         for zoom in [0.5, 0.9, 1.0] {
             win.tabs[0].zoom = zoom;
             let geom = compute_geometry(&win, 800.0, 900.0).unwrap();
-            let (_, y, _, _) = webview_rect(&geom.cells[0], &geom, 900.0).unwrap();
-            assert!(y >= geom.bar_h + 94.0, "zoom {zoom} y={y}");
+            let (_, y, _, h) = webview_rect(&geom.cells[0], &geom, 900.0).unwrap();
+            assert!((y - (geom.bar_h + GAP / 2.0)).abs() < 0.01, "zoom {zoom} y={y}");
+            let cell_bottom = geom.bar_h + geom.cells[0].h - GAP / 2.0;
+            assert!(y + h <= cell_bottom - HEADER_HEIGHT - CELL_FOOTER_HEIGHT + 0.01);
         }
     }
 
@@ -9493,10 +10983,10 @@ mod tests {
                     geom.area_height
                 );
                 let (_, y, _, h) = webview_rect(cell, &geom, 982.0).unwrap();
-                // Footer por contenedor: el webview termina encima
-                // de la franja de 44px, sin taparla ni hueco extra.
+                // Franja muerta de toolbar (94+44) abajo: el
+                // webview termina encima, sin taparla ni hueco.
                 assert!(
-                    (y + h - (982.0 - GAP / 2.0 - CELL_FOOTER_HEIGHT)).abs() < 0.01,
+                    (y + h - (982.0 - GAP / 2.0 - HEADER_HEIGHT - CELL_FOOTER_HEIGHT)).abs() < 0.01,
                     "bottom={}",
                     y + h
                 );
@@ -9514,7 +11004,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_menu_v084_constrained_and_webview_lowers() {
+    fn tabs_menu_v084_constrained_and_webview_shrinks_from_bottom() {
         // Captura 2026-12-19 container 3: 5 columnas, zoom 50%,
         // preset 1080x1920. El menú no debe salir de su header
         // (vecino a la derecha) en ninguna posición, incl. borde
@@ -9534,8 +11024,8 @@ mod tests {
             );
             assert!(left + width <= 1512.0 - 3.99);
         }
-        // Webview baja el alto del menú y sigue visible; al
-        // cerrar (extra=0) regresa exacto.
+        // Extra reserva desde abajo (nunca empuja la pagina a la
+        // franja de toolbar) y sigue visible; extra=0 regresa.
         let mut win = WindowState::new("main", 1);
         win.columns = 5;
         win.preset = "custom:1080x1920".into();
@@ -9550,7 +11040,8 @@ mod tests {
         let cell = &geom.cells[2]; // container 3
         let normal = webview_rect(cell, &geom, 982.0).unwrap();
         let lowered = webview_rect_overlay(cell, &geom, 982.0, 340.0).unwrap();
-        assert!((lowered.1 - normal.1 - 340.0).abs() < 0.01);
+        assert!((lowered.1 - normal.1).abs() < 0.01);
+        assert!((normal.3 - lowered.3 - 340.0).abs() < 0.01);
         assert!(lowered.3 > 8.0, "webview desaparece: h={}", lowered.3);
         assert_eq!(normal.0, lowered.0);
         assert_eq!(normal.2, lowered.2);
@@ -9567,8 +11058,9 @@ mod tests {
     fn perf_stress_v093() {
         // Pausa adaptativa: rápido con pocas, estable con 25-50.
         assert_eq!(spawn_pause_ms(5), 400);
-        assert_eq!(spawn_pause_ms(25), 650);
-        assert_eq!(spawn_pause_ms(50), 900);
+        assert_eq!(spawn_pause_ms(25), 3_000);
+        assert_eq!(spawn_pause_ms(28), 3_000);
+        assert_eq!(spawn_pause_ms(50), 4_000);
         assert_eq!(bulk_pause_ms(5), 250);
         assert_eq!(bulk_pause_ms(25), 450);
         assert_eq!(bulk_pause_ms(50), 650);
@@ -9745,6 +11237,31 @@ mod tests {
         let ok = build_startup_recovery(&state, "grupo-10", true, false);
         assert!(ok.warning.is_none());
         assert!(ok.suggested_label.is_none());
+    }
+
+    #[test]
+    fn recovery_gate_antes_de_spawn_29() {
+        // Crash con ventana de 29: compuerta cerrada, nada spawnea
+        // hasta elegir. Arranque limpio sin aviso: sin compuerta.
+        let mut state = AppState::default();
+        let mut win = WindowState::new("grupo-29", 29);
+        for slot in 1..=29u64 {
+            win.tabs.push(TabInfo::new(
+                slot,
+                tab_label("grupo-29", slot),
+                "https://muse.ai/".into(),
+            ));
+        }
+        state.windows.push(win);
+        let crash = build_startup_recovery(&state, "grupo-29", true, false);
+        assert_eq!(crash.windows[0].tabs, 29);
+        assert!(recovery_gate_needed(&crash));
+        let limpio = build_startup_recovery(&state, "grupo-29", false, false);
+        assert!(!recovery_gate_needed(&limpio));
+        // Quedarse/elegir la misma restaura retenida; otra no la carga.
+        assert!(recovery_choice_spawns_held(None, "grupo-29"));
+        assert!(recovery_choice_spawns_held(Some("grupo-29"), "grupo-29"));
+        assert!(!recovery_choice_spawns_held(Some("grupo-10"), "grupo-29"));
     }
 
     #[test]
@@ -9929,10 +11446,12 @@ mod tests {
         assert!(boot_splash_wanted("grupo-2", 25));
         assert!(!boot_splash_wanted("solo-3", 25));
         assert!(!boot_splash_wanted("panel-tools", 25));
-        // Pausas v0.9.10: splash de 25 ≈16 s, nunca más lentas que v0.9.8.
-        assert_eq!(spawn_pause_ms(25), 650);
-        assert!(spawn_pause_ms(50) < 3000);
-        assert!(spawn_pause_ms(6) < 1000);
+        // Pausas conservadoras 2026-12-26 (crash solo abriendo 28):
+        // pausa real larga tras carga, failsafe del splash acorde.
+        assert_eq!(spawn_pause_ms(28), 3_000);
+        assert_eq!(spawn_pause_ms(6), 2_000);
+        assert!(boot_failsafe_secs(28) > 28 * 13);
+        assert!(boot_failsafe_secs(6) >= 180);
     }
 
     #[test]
@@ -9945,6 +11464,36 @@ mod tests {
         // Número libre fuera de preset: 7 columnas, 3 filas.
         let r = cell_rects_grid(21, None, 1400.0, 900.0, "libre", 7, 3);
         assert!((r[0].2 - 200.0).abs() < 0.01 && (r[0].3 - 300.0).abs() < 0.01);
+        // Grid explícito 3x2 con 6 bots en tableta M4 (Damian
+        // 2026-12-26): 3 columnas x 2 filas EXACTAS aunque el
+        // ancho útil sea ≤1180 (tope tableta) o ≤1366 con celda
+        // <320; 6 visibles, sin scroll ni corte. Anchos útiles =
+        // ventana - scrollbar 24; altos de área = ventana - 92.
+        for (w, h) in [
+            (1156.0, 742.0),  // ventana 1180x834 (M4 11" recortada)
+            (1186.0, 742.0),  // ventana 1210x834 (M4 11" completa)
+            (1352.0, 940.0),  // ventana 1376x1032 (M4 13")
+            (810.0, 1118.0),  // ventana 834x1210 (M4 11" vertical)
+            (1000.0, 700.0),  // ventana partida / Stage Manager
+        ] {
+            let r = cell_rects_grid(6, None, w, h, "libre", 3, 2);
+            assert_eq!(r.len(), 6);
+            assert!((r[0].2 - w / 3.0).abs() < 0.01, "ancho celda {w}x{h}: {r:?}");
+            assert!((r[0].3 - h / 2.0).abs() < 0.01, "alto celda {w}x{h}: {r:?}");
+            // Posiciones 3x2 exactas: fila 1 y 0, fila 2 y h/2.
+            for (i, rect) in r.iter().enumerate() {
+                assert!((rect.0 - (i % 3) as f64 * w / 3.0).abs() < 0.01);
+                assert!((rect.1 - (i / 3) as f64 * h / 2.0).abs() < 0.01);
+                assert!(rect.0 + rect.2 <= w + 0.01 && rect.1 + rect.3 <= h + 0.01);
+            }
+            // Contenido = área exacta: scroll máximo 0.
+            let bottom = r.iter().map(|x| x.1 + x.3).fold(0.0, f64::max);
+            assert!((bottom - h).abs() < 0.01);
+        }
+        // Sin filas (Columnas guardadas de escritorio) el tope
+        // tableta sigue protegiendo: 1180 útil = 2 columnas.
+        let r = cell_rects_grid(6, None, 1180.0, 742.0, "libre", 5, 0);
+        assert!(r[0].2 > 500.0, "tope tableta sin filas: {r:?}");
         // Sanitize: columnas+filas fuerzan Libre; >20 vuelve Auto.
         let mut st = AppState::default();
         st.windows[0].preset = "9:16".into();
@@ -9987,7 +11536,7 @@ mod tests {
             if let Some((_, y, _, h)) = webview_rect(cell, &geom, 982.0) {
                 let cell_bottom = geom.bar_h + cell.y - geom.scroll_y + cell.h;
                 if cell.h >= CELL_FOOTER_MIN_CELL_H {
-                    assert!(y + h <= cell_bottom - CELL_FOOTER_HEIGHT + 0.01);
+                    assert!(y + h <= cell_bottom - HEADER_HEIGHT - CELL_FOOTER_HEIGHT + 0.01);
                 }
             }
         }
