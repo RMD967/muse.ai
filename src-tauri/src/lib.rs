@@ -315,6 +315,19 @@ struct WindowState {
     /// No se persiste.
     #[serde(skip)]
     html_overlay: Option<(f64, f64, f64, f64)>,
+    /// Estado INDEPENDIENTE por ventana/grupo (bug v0.16): esta
+    /// ventana estaba abierta en la sesión. Cerrar una ventana solo
+    /// apaga SU was_open; nunca sobrescribe ni borra las demás.
+    /// Estados viejos sin el campo: true (merge de todas las que
+    /// traen contenedores, así la de 28 no queda tapada por la
+    /// última separada de 7).
+    #[serde(default = "default_true")]
+    was_open: bool,
+    /// Último foco de ESTA ventana (epoch secs). Solo ordena;
+    /// jamás decide qué se restaura (eso era el bug: la última
+    /// enfocada/cerrada pisaba la sesión).
+    #[serde(default)]
+    last_focused_at: u64,
 }
 
 impl WindowState {
@@ -339,6 +352,8 @@ impl WindowState {
             solo_origin: String::new(),
             menu_overlay: None,
             html_overlay: None,
+            was_open: true,
+            last_focused_at: 0,
         }
     }
     fn free_slot(&self) -> Option<u64> {
@@ -577,14 +592,15 @@ struct AppState {
     /// cambiable en Herramientas y persistente en state.json.
     #[serde(default = "default_link")]
     default_url: String,
-    /// Al abrir, restaurar SOLO la última ventana usada (v0.7.9,
-    /// default ON: antes salían las 6 ventanas guardadas y sus
-    /// pestañas de golpe). Las demás quedan guardadas/dormidas y
-    /// se reabren con ↗ Ventana de grupo / Principal. Ajuste en
-    /// Herramientas → Ajustes.
+    /// LEGADO v0.7.9 (bug v0.16): ya NO filtra el restore. Antes
+    /// "solo la última ventana" hacía que al cerrar varias ventanas
+    /// fuera de orden la última separada (7) tapara al grupo de
+    /// 28/29. El restore fusiona TODAS las ventanas was_open; el
+    /// campo se conserva solo para compatibilidad de state.json.
     #[serde(default = "default_true")]
     restore_last_window_only: bool,
-    /// Última ventana de contenedores enfocada/creada (v0.7.9).
+    /// Última ventana enfocada (v0.7.9). Solo foco/orden: nunca
+    /// decide qué ventana se restaura ni sobrescribe la sesión.
     #[serde(default)]
     last_window_label: String,
     /// Historial + pestañas cerradas restaurables (v0.7.7).
@@ -3611,23 +3627,95 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
     });
 }
 
-/// Ventanas a abrir al arrancar (v0.7.9): por defecto SOLO la
-/// última usada (antes salían las 6 guardadas con todas sus
-/// pestañas: lento y crash al reabrir). Sin última válida, main.
-/// Con el ajuste apagado, todas como antes.
-fn startup_window_labels(state: &AppState) -> Vec<String> {
-    if !state.restore_last_window_only {
-        return state.windows.iter().map(|w| w.label.clone()).collect();
-    }
-    if state
+/// Puntaje de una ventana para elegir el grupo correcto en
+/// restore/recovery (bug v0.16): contenedores + nombrados (un
+/// nombrado vale doble). Grupo de 28 (aunque sin nombre: 28) le
+/// gana a la ventana separada de 7 nombrados (14); 25 bots
+/// nombrados (50) le ganan a 26 sin nombre (26, incidente
+/// 2026-12-23). La última enfocada/cerrada NO entra en la cuenta.
+fn window_score(win: &WindowState) -> usize {
+    win.tabs.len() + win.tabs.iter().filter(|t| tab_is_named(t)).count()
+}
+
+/// Grupo correcto a mostrar/sugerir: mayor puntaje entre ventanas
+/// con contenedores; desempate por conteo, foco reciente e índice.
+/// Nunca "la última separada".
+fn suggested_window_label(state: &AppState) -> Option<String> {
+    state
         .windows
         .iter()
-        .any(|w| w.label == state.last_window_label)
-    {
-        vec![state.last_window_label.clone()]
-    } else {
-        vec!["main".to_string()]
+        .filter(|w| !w.tabs.is_empty())
+        .max_by_key(|w| (window_score(w), w.tabs.len(), w.last_focused_at, w.index))
+        .map(|w| w.label.clone())
+}
+
+/// Ventanas a abrir al arrancar (bug v0.16): MERGE de todas las
+/// ventanas que estaban abiertas (was_open) con contenedores, cada
+/// grupo con su estado independiente. Cerrar fuera de orden ya no
+/// deja solo la última separada: si A(28), B(7) y C estaban
+/// abiertas, reabren las tres y la enfocada (última de la lista,
+/// como espera el setup) es el grupo correcto A, no B. Sin
+/// ninguna was_open con contenedores (estado viejo/crash), merge
+/// de todas las guardadas con contenedores; sin nada, main.
+fn startup_window_labels(state: &AppState) -> Vec<String> {
+    let mut open: Vec<&WindowState> = state
+        .windows
+        .iter()
+        .filter(|w| w.was_open && !w.tabs.is_empty())
+        .collect();
+    if open.is_empty() {
+        open = state.windows.iter().filter(|w| !w.tabs.is_empty()).collect();
     }
+    if open.is_empty() {
+        return vec!["main".to_string()];
+    }
+    // Ascendente por puntaje: la sugerida queda al final (el setup
+    // enfoca/restaura la última de la lista).
+    open.sort_by_key(|w| (window_score(w), w.tabs.len(), w.last_focused_at, w.index));
+    open.iter().map(|w| w.label.clone()).collect()
+}
+
+/// Cerrar UNA ventana (bug v0.16): solo apaga el was_open de ESA
+/// ventana; las demás ventanas/grupos quedan byte a byte intactos
+/// (tabs, conteo, estado). Si es la última ventana de
+/// contenedores abierta, es salida de la app: la sesión se
+/// preserva tal cual para el merge al reabrir. Paneles, popups y
+/// ventanas solo no cuentan como sesión. Devuelve si cambió algo.
+fn close_window_in_state(state: &mut AppState, label: &str, other_open: &[String]) -> bool {
+    if label.starts_with("panel-") || label.starts_with("popup-") || label.starts_with("solo-") {
+        return false;
+    }
+    let others: Vec<&String> = other_open
+        .iter()
+        .filter(|l| {
+            l.as_str() != label
+                && !l.starts_with("panel-")
+                && !l.starts_with("popup-")
+                && !l.starts_with("solo-")
+        })
+        .collect();
+    if others.is_empty() {
+        return false; // última abierta = salir; sesión intacta
+    }
+    let mut changed = false;
+    if let Some(win) = state.windows.iter_mut().find(|w| w.label == label) {
+        if win.was_open {
+            win.was_open = false;
+            changed = true;
+        }
+    }
+    if changed && state.last_window_label == label {
+        // La cerrada ya no manda: el foco pasa al grupo correcto
+        // entre las que siguen abiertas, no a "la última".
+        state.last_window_label = state
+            .windows
+            .iter()
+            .filter(|w| w.was_open && !w.tabs.is_empty())
+            .max_by_key(|w| (window_score(w), w.tabs.len(), w.last_focused_at, w.index))
+            .map(|w| w.label.clone())
+            .unwrap_or_default();
+    }
+    changed
 }
 
 /// Recuperación tras crash (incidente 2026-12-23): al reabrir tras
@@ -3644,6 +3732,9 @@ struct SavedWindowInfo {
     tabs: usize,
     named: usize,
     unnamed: usize,
+    /// Estaba abierta en la sesión (merge al restaurar). Las
+    /// cerradas a mano siguen listadas con su conteo real.
+    was_open: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -3654,6 +3745,9 @@ struct StartupRecovery {
     warning: Option<String>,
     suggested_label: Option<String>,
     windows: Vec<SavedWindowInfo>,
+    /// Conteo REAL total: suma de todas las ventanas guardadas,
+    /// no el de la última ventana separada.
+    total_tabs: usize,
 }
 
 fn tab_is_named(tab: &TabInfo) -> bool {
@@ -3682,31 +3776,32 @@ fn build_startup_recovery(
                 tabs: w.tabs.len(),
                 named,
                 unnamed: w.tabs.len() - named,
+                was_open: w.was_open,
             }
         })
         .collect();
     let restored = windows.iter().find(|w| w.label == restored_label);
-    let best_other = windows
-        .iter()
-        .filter(|w| w.label != restored_label)
-        .max_by_key(|w| w.named);
-    let (warning, suggested_label) = match (restored, best_other) {
-        (Some(r), Some(other))
-            if r.tabs >= 4
-                && r.unnamed * 2 > r.tabs
-                && other.named >= 4
-                && other.named > r.named =>
+    // Recovery elige el grupo correcto (28/29) por puntaje, nunca
+    // la última ventana separada (7) que quedó enfocada al cerrar
+    // fuera de orden (bug v0.16).
+    let suggested_label = suggested_window_label(state);
+    let suggested = suggested_label
+        .as_ref()
+        .and_then(|label| windows.iter().find(|w| &w.label == label));
+    let warning = match (restored, suggested) {
+        (Some(r), Some(best))
+            if best.label != r.label
+                && (best.tabs > r.tabs
+                    || (r.tabs >= 4 && r.unnamed * 2 > r.tabs && best.named > r.named)) =>
         {
-            (
-                Some(format!(
-                    "La ventana restaurada ({}) trae {} contenedores y {} sin nombre/sesión.                      Tus bots con nombre están en {} ({} nombrados). Nada se borró.",
-                    r.title, r.tabs, r.unnamed, other.title, other.named
-                )),
-                Some(other.label.clone()),
-            )
+            Some(format!(
+                "La ventana restaurada ({}) trae {} contenedores. Tus bots están en {} ({} contenedores, {} con nombre). Nada se borró.",
+                r.title, r.tabs, best.title, best.tabs, best.named
+            ))
         }
-        _ => (None, None),
+        _ => None,
     };
+    let total_tabs = windows.iter().map(|w| w.tabs).sum();
     StartupRecovery {
         unclean_exit,
         safe_mode,
@@ -3714,6 +3809,7 @@ fn build_startup_recovery(
         warning,
         suggested_label,
         windows,
+        total_tabs,
     }
 }
 
@@ -3919,8 +4015,10 @@ fn window_title(win: &WindowState) -> String {
     }
 }
 
-/// Recuerda la última ventana de contenedores usada (v0.7.9) para
-/// reabrir solo esa. Paneles no cuentan.
+/// Foco de una ventana (v0.7.9, bug v0.16): marca SOLO esa
+/// ventana como abierta/enfocada ahora. No toca el estado de
+/// ninguna otra ni decide el restore: enfocar/cerrar la ventana
+/// separada de 7 ya no tapa al grupo de 28/29. Paneles no cuentan.
 fn mark_last_window(app: &AppHandle, label: &str) {
     if label.starts_with("panel-") || label.starts_with("popup-") {
         return;
@@ -3928,14 +4026,42 @@ fn mark_last_window(app: &AppHandle, label: &str) {
     let changed = {
         let state = app.state::<Mutex<AppState>>();
         let Ok(mut guard) = state.lock() else { return };
-        if guard.last_window_label == label || !guard.windows.iter().any(|w| w.label == label) {
-            false
+        let now = now_secs();
+        let mut changed = guard.last_window_label != label;
+        guard.last_window_label = label.to_string();
+        if let Some(win) = guard.windows.iter_mut().find(|w| w.label == label) {
+            if !win.was_open {
+                win.was_open = true;
+                changed = true;
+            }
+            if win.last_focused_at != now {
+                win.last_focused_at = now;
+                // El foco por segundo no amerita persistir solo:
+                // se guarda con el próximo persist o si cambió algo más.
+            }
         } else {
-            guard.last_window_label = label.to_string();
-            true
+            return;
         }
+        changed
     };
     if changed {
+        persist(app);
+    }
+}
+
+/// Cierre de una ventana de contenedores (bug v0.16): apaga solo
+/// su was_open si quedan otras abiertas; si es la última, es la
+/// salida de la app y la sesión completa se preserva para el
+/// merge al reabrir. Ninguna otra ventana se sobrescribe/borra.
+fn note_window_closed(app: &AppHandle, label: &str) {
+    let other_open: Vec<String> = app.windows().keys().cloned().collect();
+    let changed = {
+        let state = app.state::<Mutex<AppState>>();
+        let Ok(mut guard) = state.lock() else { return };
+        close_window_in_state(&mut guard, label, &other_open)
+    };
+    if changed {
+        hub_log(app, &format!("ventana cerrada {label}: solo su estado se apaga, las demás intactas"));
         persist(app);
     }
 }
@@ -3974,6 +4100,11 @@ fn watch_resize(app: &AppHandle, window_label: &str) {
             }
             WindowEvent::Focused(true) => {
                 mark_last_window(&handle, &label);
+            }
+            // Bug v0.16: cerrar esta ventana solo apaga SU estado;
+            // las demás ventanas/grupos no se pisan ni se borran.
+            WindowEvent::CloseRequested { .. } => {
+                note_window_closed(&handle, &label);
             }
             _ => {}
         });
@@ -8131,6 +8262,15 @@ fn open_saved_window_inner(
     }
     watch_resize(app, &label);
     spawn_tabs_staggered(app, &label, &win.tabs, win.index);
+    // Reabrirla la vuelve parte de la sesión (merge al restaurar);
+    // las demás ventanas no se tocan.
+    {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        if let Some(w) = guard.windows.iter_mut().find(|w| w.label == label) {
+            w.was_open = true;
+        }
+    }
+    persist(app);
     mark_last_window(app, &label);
     Ok(label)
 }
@@ -10261,10 +10401,11 @@ pub fn run() {
             if safe_mode {
                 hub_log(app.handle(), "arranque en modo seguro: crash previo al abrir, máximo 8 pestañas activas");
             }
-            // Restaurar estado guardado: por defecto SOLO la última
-            // ventana usada (v0.7.9, ajuste en Herramientas). Las
-            // demás quedan guardadas sin abrir ni cargar pestañas;
-            // se reabren con ↗ Ventana de grupo / Principal.
+            // Restaurar estado guardado (bug v0.16): MERGE de todas
+            // las ventanas que estaban abiertas, cada grupo con su
+            // estado independiente; la enfocada es el grupo
+            // correcto (28/29), no la última separada (7). Spawn
+            // staggered serializado por la cola global de siempre.
             let mut restored = load_state(app.handle());
             // v0.9.8 lazy startup SIEMPRE: solo las primeras 12
             // pestañas (8 en modo seguro) cargan al abrir; el resto
@@ -11182,23 +11323,119 @@ mod tests {
     }
 
     #[test]
-    fn startup_only_last_window_by_default() {
-        // v0.7.9: 6 ventanas guardadas -> abre solo la última.
+    fn startup_merge_todas_las_ventanas_abiertas_v016() {
+        // Bug v0.16: A(28) + B(7 separada, última enfocada) + C(3)
+        // abiertas -> reabren TODAS (merge) y la enfocada es A,
+        // no la última separada B que mostraba 7.
+        fn win_with(label: &str, index: u64, tabs: u64, named: bool) -> WindowState {
+            let mut win = WindowState::new(label, index);
+            for slot in 1..=tabs {
+                let mut tab = TabInfo::new(slot, tab_label(label, slot), "https://muse.ai/".into());
+                if named {
+                    tab.name = format!("bot{slot}@gmail.com");
+                }
+                win.tabs.push(tab);
+            }
+            win
+        }
         let mut state = AppState::default();
-        state.windows.push(WindowState::new("grupo-2", 2));
-        state.windows.push(WindowState::new("grupo-3", 3));
-        state.last_window_label = "grupo-3".into();
-        assert_eq!(startup_window_labels(&state), vec!["grupo-3"]);
-        // Ajuste apagado: todas, como antes.
+        state.windows.clear();
+        state.windows.push(win_with("grupo-28", 28, 28, true));
+        state.windows.push(win_with("grupo-7", 7, 7, true));
+        state.windows.push(win_with("grupo-3", 3, 3, false));
+        state.last_window_label = "grupo-7".into(); // última separada
+        let labels = startup_window_labels(&state);
+        assert_eq!(labels.len(), 3, "merge de las 3 ventanas abiertas");
+        assert_eq!(labels.last().map(String::as_str), Some("grupo-28"));
+        assert_eq!(suggested_window_label(&state).as_deref(), Some("grupo-28"));
+        // El ajuste legado ya no filtra el restore.
         state.restore_last_window_only = false;
         assert_eq!(startup_window_labels(&state).len(), 3);
-        // Sin última válida: principal. Estado viejo sin el campo
-        // nuevo entra con el ajuste ON (default).
-        state.restore_last_window_only = true;
-        state.last_window_label = "grupo-99".into();
-        assert_eq!(startup_window_labels(&state), vec!["main"]);
-        let old: AppState = serde_json::from_str(r#"{"windows":[],"next_group":2}"#).unwrap();
-        assert!(old.restore_last_window_only);
+        // 29 también le gana a la separada de 7.
+        state.windows[0].tabs.push(TabInfo::new(29, tab_label("grupo-28", 29), "https://muse.ai/".into()));
+        assert_eq!(suggested_window_label(&state).as_deref(), Some("grupo-28"));
+        assert_eq!(startup_window_labels(&state).last().map(String::as_str), Some("grupo-28"));
+        // Sin contenedores en ninguna: principal.
+        let empty = AppState::default();
+        assert_eq!(startup_window_labels(&empty), vec!["main"]);
+        // Estado viejo sin was_open: default true = merge (la de
+        // 28 no queda tapada por la última guardada).
+        let old: AppState = serde_json::from_str(
+            r#"{"windows":[{"label":"grupo-28","index":28,"preset":"libre","tabs":[]}],"next_group":29}"#,
+        )
+        .unwrap();
+        assert!(old.windows[0].was_open);
+    }
+
+    #[test]
+    fn cerrar_fuera_de_orden_no_pisa_otras_ventanas_v016() {
+        fn win_with(label: &str, index: u64, tabs: u64) -> WindowState {
+            let mut win = WindowState::new(label, index);
+            for slot in 1..=tabs {
+                let mut tab = TabInfo::new(slot, tab_label(label, slot), "https://muse.ai/".into());
+                tab.name = format!("bot{slot}@gmail.com");
+                win.tabs.push(tab);
+            }
+            win
+        }
+        // Todas las permutaciones de cierre B/C/A en distinto orden:
+        // ninguna ventana pierde tabs; la sesión que reabre es la
+        // última que quedaba (salida de la app) y recovery siempre
+        // sugiere el grupo de 28 con conteo real total 38.
+        let orders: [[&str; 3]; 6] = [
+            ["grupo-7", "grupo-3", "grupo-28"],
+            ["grupo-7", "grupo-28", "grupo-3"],
+            ["grupo-3", "grupo-7", "grupo-28"],
+            ["grupo-3", "grupo-28", "grupo-7"],
+            ["grupo-28", "grupo-7", "grupo-3"],
+            ["grupo-28", "grupo-3", "grupo-7"],
+        ];
+        for order in orders {
+            let mut state = AppState::default();
+            state.windows.clear();
+            state.windows.push(win_with("grupo-28", 28, 28));
+            state.windows.push(win_with("grupo-7", 7, 7));
+            state.windows.push(win_with("grupo-3", 3, 3));
+            state.last_window_label = "grupo-7".into();
+            let mut open: Vec<String> =
+                vec!["grupo-28".into(), "grupo-7".into(), "grupo-3".into()];
+            for label in order {
+                let others: Vec<String> = open.iter().filter(|l| l.as_str() != label).cloned().collect();
+                close_window_in_state(&mut state, label, &others);
+                open.retain(|l| l.as_str() != label);
+                // Cerrar una jamás borra/sobrescribe las otras.
+                let counts: Vec<usize> = state.windows.iter().map(|w| w.tabs.len()).collect();
+                assert_eq!(counts, vec![28, 7, 3], "orden {order:?} cerrando {label}");
+            }
+            // Reabrir: merge de la sesión preservada (la última que
+            // quedaba) con sus tabs intactos.
+            let labels = startup_window_labels(&state);
+            assert_eq!(labels, vec![order[2].to_string()], "orden {order:?}");
+            let reopened = state.windows.iter().find(|w| w.label == labels[0]).unwrap();
+            assert_eq!(reopened.tabs.len(), if order[2] == "grupo-28" { 28 } else if order[2] == "grupo-7" { 7 } else { 3 });
+            // Recovery: grupo correcto 28 (no la última separada),
+            // conteo real total y las 3 ventanas listadas intactas.
+            let recovery = build_startup_recovery(&state, &labels[0], true, false);
+            assert_eq!(recovery.suggested_label.as_deref(), Some("grupo-28"), "orden {order:?}");
+            assert_eq!(recovery.total_tabs, 38);
+            assert_eq!(recovery.windows.len(), 3);
+            assert_eq!(
+                recovery.windows.iter().find(|w| w.label == "grupo-28").unwrap().tabs,
+                28
+            );
+        }
+        // Caso reportado: cerrar B(7), C(3), A(28) -> reabre A con
+        // sus 28 intactos, no muestra 7.
+        let mut state = AppState::default();
+        state.windows.clear();
+        state.windows.push(win_with("grupo-28", 28, 28));
+        state.windows.push(win_with("grupo-7", 7, 7));
+        state.windows.push(win_with("grupo-3", 3, 3));
+        assert!(close_window_in_state(&mut state, "grupo-7", &["grupo-28".into(), "grupo-3".into()]));
+        assert!(close_window_in_state(&mut state, "grupo-3", &["grupo-28".into()]));
+        assert!(!close_window_in_state(&mut state, "grupo-28", &[]));
+        assert_eq!(startup_window_labels(&state), vec!["grupo-28"]);
+        assert_eq!(state.windows[0].tabs.len(), 28);
     }
 
     #[test]
@@ -11240,10 +11477,12 @@ mod tests {
         assert_eq!(recovery.suggested_label.as_deref(), Some("grupo-10"));
         let soporte_info = recovery.windows.iter().find(|w| w.label == "grupo-13").unwrap();
         assert_eq!((soporte_info.tabs, soporte_info.named), (26, 0));
-        // Restaurando la ventana de bots: sin aviso.
+        // Restaurando la ventana de bots: sin aviso y la sugerida
+        // es ella misma (grupo correcto, bug v0.16).
         let ok = build_startup_recovery(&state, "grupo-10", true, false);
         assert!(ok.warning.is_none());
-        assert!(ok.suggested_label.is_none());
+        assert_eq!(ok.suggested_label.as_deref(), Some("grupo-10"));
+        assert_eq!(ok.total_tabs, 51);
     }
 
     #[test]

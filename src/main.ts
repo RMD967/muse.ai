@@ -310,10 +310,11 @@ if (!IS_PANEL && !WINDOW_LABEL.startsWith('solo-')) {
  * muestra el selector con conteo de contenedores (y aviso si la
  * restaurada es casi toda sin nombre habiendo otra con bots
  * nombrados) en vez de abrir la última ventana en silencio. */
-interface SavedWindowInfo { label: string; title: string; tabs: number; named: number; unnamed: number }
+interface SavedWindowInfo { label: string; title: string; tabs: number; named: number; unnamed: number; was_open: boolean }
 interface StartupRecovery {
   unclean_exit: boolean; safe_mode: boolean; restored_label: string;
   warning: string | null; suggested_label: string | null; windows: SavedWindowInfo[];
+  total_tabs: number;
 }
 async function maybeShowRecovery(): Promise<void> {
   if (IS_PANEL || WINDOW_LABEL.startsWith('solo-') || WINDOW_LABEL.startsWith('panel-')) return;
@@ -368,12 +369,24 @@ async function maybeShowRecovery(): Promise<void> {
       + (win.label === recovery.suggested_label ? ' ★ tus bots están aquí' : '');
     const count = document.createElement('span');
     count.className = 'recovery-count';
-    count.textContent = `${win.tabs} contenedores · ${win.named} con nombre`;
+    count.textContent = `${win.tabs} contenedores · ${win.named} con nombre`
+      + (win.was_open ? ' · estaba abierta' : '');
     row.append(name, count);
     row.addEventListener('click', () => { void close(win.label); });
     list.appendChild(row);
   }
-  document.getElementById('recovery-stay')?.addEventListener('click', () => { void close(null); }, { once: true });
+  const stay = document.getElementById('recovery-stay');
+  if (stay) {
+    // Bug v0.16: quedarse restaura el MERGE de todas las ventanas
+    // que estaban abiertas (conteo real), no solo la última
+    // separada; elegir una fila abre solo esa y las demás quedan
+    // guardadas intactas.
+    const openCount = recovery.windows.filter((w) => w.was_open).length;
+    stay.textContent = openCount > 1
+      ? `Restaurar las ${openCount} ventanas que estaban abiertas (${recovery.total_tabs} contenedores en total)`
+      : 'Quedarme en esta ventana';
+    stay.addEventListener('click', () => { void close(null); }, { once: true });
+  }
   recoveryOpen = true;
   document.body.classList.add('recovery-open');
   const splash = document.getElementById('boot-splash');
@@ -1759,7 +1772,7 @@ async function refreshLayoutInner(force = false, forceUrlSync = false): Promise<
     positionHeaders();
   }
   if (!IS_PANEL) void refreshLiveRunning();
-  if (layout) { syncPresetControls(layout.preset); syncColumns(layout.columns ?? 0, layout.rows ?? 0); syncRestoreLast(layout.restore_last_window_only ?? true); }
+  if (layout) { syncPresetControls(layout.preset); syncColumns(layout.columns ?? 0, layout.rows ?? 0); }
   if (layout) syncGlobalZoom(layout.tabs);
   // v0.6.21: estado colapsado/expandido persistido por ventana.
   // v0.15 topbar mínima por defecto: migración una vez a la
@@ -2279,23 +2292,10 @@ document.getElementById('notes-input')?.addEventListener('keydown', (event) => {
   }
 });
 
-/** Ajuste v0.7.9: al abrir solo la última ventana (default ON). */
-function syncRestoreLast(enabled: boolean): void {
-  const box = document.getElementById('restore-last-window') as HTMLInputElement | null;
-  if (box && document.activeElement !== box) box.checked = enabled;
-}
-document.getElementById('restore-last-window')?.addEventListener('change', (event) => {
-  const enabled = (event.target as HTMLInputElement).checked;
-  void invoke<boolean>('set_restore_last_window_only', { enabled })
-    .then((value) => showMessage(
-      value
-        ? 'Al abrir: solo la última ventana. Las demás quedan guardadas.'
-        : 'Al abrir: todas las ventanas guardadas, como antes.',
-      false,
-    ))
-    .catch((e: unknown) => showMessage(String(e), true))
-    .finally(() => void refreshLayout(true));
-});
+// Bug v0.16: ya no hay ajuste "solo la última ventana": al abrir
+// se fusionan todas las ventanas que estaban abiertas, cada grupo
+// independiente, y se enfoca el grupo correcto (28/29), no la
+// última separada (7).
 
 /** Selector de links externos (v0.6.1). */
 const linkDialog = document.getElementById('link-dialog') as HTMLElement;
