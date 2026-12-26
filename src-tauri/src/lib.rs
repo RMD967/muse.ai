@@ -55,8 +55,8 @@ use tauri::{
 /// relayout posiciona los webviews nativos debajo de la franja que
 /// toque, para que nunca tapen el toolkit. Coincide con
 /// --control-bar-height / TOOLKIT_*_H en el frontend.
-const CONTROL_BAR_EXPANDED: f64 = 92.0;
-const CONTROL_BAR_COLLAPSED: f64 = 52.0; // v0.15 topbar minima una fila (46 + margen 6)
+const CONTROL_BAR_EXPANDED: f64 = 84.0; // v0.17 dos filas exactas, sin margen
+const CONTROL_BAR_COLLAPSED: f64 = 48.0; // v0.17 topbar minima una fila, sin margen
 /// Footer POR CONTENEDOR (Damian 2026-12-23 15:53): ya no hay
 /// dock global abajo; cada celda reserva esta franja al fondo
 /// para su footer HTML (Uso/Tarjetas/Lista/Grupos/Herramientas/
@@ -84,9 +84,14 @@ fn control_bar_height(collapsed: bool) -> f64 {
 }
 /// v0.7.0 header de SOLO 2 filas: número+nombre+chips de tabs
 /// internas++tab+ventana+zoom / navegación+URL+sesión.
-const HEADER_HEIGHT: f64 = 46.0; // v0.15 UNA fila: elemento toolbar 40px (46-GAP); = main.ts
+const HEADER_HEIGHT: f64 = 40.0; // v0.17 UNA fila: toolbar llena franja exacta; = main.ts/CSS
 const MAX_TABS: usize = 50;
 const GAP: f64 = 6.0;
+/// v0.17 layout exacto: sidebar columna real pegada izquierda
+/// (no overlay que recorta la primera columna). = main.ts/CSS.
+const SIDEBAR_OPEN_W: f64 = 264.0;
+const SIDEBAR_RAIL_W: f64 = 56.0;
+fn default_sidebar_w() -> f64 { SIDEBAR_OPEN_W }
 /// v0.7.1: scrollbar PRINCIPAL de toda la app pegada a la derecha.
 /// Los webviews nativos viven encima del HTML, así que relayout
 /// reserva esta franja y ningún contenedor la tapa. Coincide con
@@ -315,6 +320,10 @@ struct WindowState {
     /// No se persiste.
     #[serde(skip)]
     html_overlay: Option<(f64, f64, f64, f64)>,
+    /// v0.17 ancho sidebar (264 abierta / 56 rail) de ESTA ventana:
+    /// la cuadrícula empieza pegada a su borde derecho exacto.
+    #[serde(skip, default = "default_sidebar_w")]
+    sidebar_w: f64,
     /// Estado INDEPENDIENTE por ventana/grupo (bug v0.16): esta
     /// ventana estaba abierta en la sesión. Cerrar una ventana solo
     /// apaga SU was_open; nunca sobrescribe ni borra las demás.
@@ -352,6 +361,7 @@ impl WindowState {
             solo_origin: String::new(),
             menu_overlay: None,
             html_overlay: None,
+            sidebar_w: SIDEBAR_OPEN_W,
             was_open: true,
             last_focused_at: 0,
         }
@@ -762,6 +772,8 @@ struct CellGeometry {
 
 #[derive(Serialize, Clone)]
 struct GridGeometry {
+    grid_x: f64,
+    sidebar_w: f64,
     grid_width: f64,
     area_height: f64,
     bar_h: f64,
@@ -1360,15 +1372,13 @@ fn cell_rects_grid(
         ((area_height / preset_h.max(MIN_CELL_H)).floor() as usize).clamp(1, rows)
     };
     let cell_h = area_height / visible_rows as f64;
-    let last_row = n - (rows - 1) * cols;
     // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
     // NO se estira; mismo tamaño que las demás y CENTRADA.
     (0..n)
         .map(|i| {
             let row = i / cols;
             let col = i % cols;
-            let in_row = if row == rows - 1 { last_row } else { cols };
-            let offset_x = (width - in_row as f64 * cell_w) / 2.0;
+            let offset_x = 0.0; // v0.17 grid pegada izquierda, sin huecos laterales
             (
                 offset_x + col as f64 * cell_w,
                 row as f64 * cell_h,
@@ -1846,7 +1856,9 @@ fn compute_geometry(win: &WindowState, width: f64, height: f64) -> Option<GridGe
         return None;
     }
     let area_height = (height - bar_h).max(0.0);
-    let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
+    let sidebar_w = if win.sidebar_w.is_finite() { win.sidebar_w.clamp(0.0, SIDEBAR_OPEN_W) } else { SIDEBAR_OPEN_W };
+    let grid_x = sidebar_w;
+    let grid_width = (width - sidebar_w - SCROLLBAR_WIDTH).max(0.0);
     let visible = visible_tabs(win);
     let focused = win
         .focused_label
@@ -1927,6 +1939,8 @@ fn compute_geometry(win: &WindowState, width: f64, height: f64) -> Option<GridGe
         })
         .collect();
     Some(GridGeometry {
+        grid_x,
+        sidebar_w,
         grid_width,
         area_height,
         bar_h,
@@ -1997,8 +2011,8 @@ fn webview_rect_overlay(
         .min(window_height);
         (y, bottom)
     };
-    let x = (cell.x + GAP / 2.0).max(0.0);
-    let right = (cell.x + cell.w - GAP / 2.0).min(geom.grid_width);
+    let x = (geom.grid_x + cell.x + GAP / 2.0).max(geom.grid_x);
+    let right = (geom.grid_x + cell.x + cell.w - GAP / 2.0).min(geom.grid_x + geom.grid_width);
     let w = right - x;
     let h = bottom - y;
     if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 8.0 || h < 8.0 {
@@ -2445,6 +2459,29 @@ async fn set_html_overlay(
     })?;
     invalidate_layout_cache(None);
     schedule_relayout(&app, &window_label);
+    Ok(())
+}
+
+/// v0.17 sidebar columna real: TS manda 264/56 al abrir/cerrar/
+/// resize; relayout mueve webviews pegados al borde exacto, sin
+/// hueco ni primera columna recortada por overlay.
+#[tauri::command]
+async fn set_sidebar_width(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    width: f64,
+) -> Result<(), String> {
+    let want = if width.is_finite() && width <= SIDEBAR_RAIL_W + 1.0 { SIDEBAR_RAIL_W } else { SIDEBAR_OPEN_W };
+    let changed = with_window(&state, &window_label, |win| {
+        let c = (win.sidebar_w - want).abs() > 0.5;
+        win.sidebar_w = want;
+        c
+    })?;
+    if changed {
+        invalidate_layout_cache(None);
+        schedule_relayout(&app, &window_label);
+    }
     Ok(())
 }
 
@@ -5089,7 +5126,7 @@ async fn set_scroll(
                     .unwrap_or(CONTROL_BAR_EXPANDED)
             };
             (
-                (inner.width as f64 / scale - SCROLLBAR_WIDTH).max(0.0),
+                (inner.width as f64 / scale - SIDEBAR_OPEN_W - SCROLLBAR_WIDTH).max(0.0), // v0.17 aprox sidebar; relayout exacto manda
                 (inner.height as f64 / scale - collapsed).max(0.0),
             )
         }
@@ -5150,7 +5187,7 @@ async fn scroll_grid_by(
     };
     let area_height = (inner.height as f64 / scale - collapsed).max(0.0);
     // v0.7.1: mismo ancho útil que relayout (sin scrollbar principal).
-    let grid_width = (width - SCROLLBAR_WIDTH).max(0.0);
+    let grid_width = (width - SIDEBAR_OPEN_W - SCROLLBAR_WIDTH).max(0.0); // v0.17 sidebar
     let applied = with_window(&state, &window_label, |win| {
         let n = visible_tabs(win).len();
         let rects = cell_rects_grid(
@@ -7097,7 +7134,7 @@ async fn set_control_bar_height(
 ) -> Result<f64, String> {
     if !height.is_finite() { return Err("Alto inválido.".into()); }
     let applied = with_window(&state, &window_label, |win| {
-        let next = height.clamp(36.0, if win.toolkit_collapsed { 56.0 } else { 92.0 }); // v0.9.4 máximo 2 filas
+        let next = height.clamp(36.0, if win.toolkit_collapsed { CONTROL_BAR_COLLAPSED } else { CONTROL_BAR_EXPANDED }); // v0.9.4 máximo 2 filas
         let changed = (win.bar_h_measured - next).abs() > 1.0;
         win.bar_h_measured = next;
         (next, changed)
@@ -10538,6 +10575,7 @@ pub fn run() {
             set_container_webview_visible,
             set_container_menu_overlay,
             set_html_overlay,
+            set_sidebar_width,
             scroll_grid_by,
             open_external,
             navigate_tab,
@@ -10941,8 +10979,8 @@ mod tests {
                                     };
                                     let cell_top = cell.y - geom.scroll_y;
                                     // Mismo x/ancho que el header HTML.
-                                    assert!((x - (cell.x + GAP / 2.0).max(0.0)).abs() < 0.01);
-                                    assert!(x + w <= geom.grid_width + 0.01, "tapa scrollbar");
+                                    assert!((x - (geom.grid_x + cell.x + GAP / 2.0)).abs() < 0.01);
+                                    assert!(x + w <= geom.grid_x + geom.grid_width + 0.01, "tapa scrollbar");
                                     // Orden Damian: pagina ARRIBA de la
                                     // celda, franja muerta de toolbar
                                     // ABAJO (header+footer), siguiente
@@ -11090,7 +11128,7 @@ mod tests {
     fn toolbar_strip_reserve_below_page() {
         // Orden Damian 2026-12-26: pagina arriba, franja muerta
         // de toolbar 94+44 abajo, siguiente contenedor despues.
-        assert_eq!(HEADER_HEIGHT, 46.0);
+        assert_eq!(HEADER_HEIGHT, 40.0);
         assert_eq!(CELL_FOOTER_HEIGHT, 0.0);
         let mut win = WindowState::new("main", 1);
         win.tabs = vec![TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into())];

@@ -16,13 +16,13 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const rs = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
 
 // --- Constantes espejo TS = Rust = CSS
-assert.match(main, /const HEADER_HEIGHT = 46;/);
-assert.match(rs, /const HEADER_HEIGHT: f64 = 46\.0;/);
+assert.match(main, /const HEADER_HEIGHT = 40;/);
+assert.match(rs, /const HEADER_HEIGHT: f64 = 40\.0;/);
 assert.match(main, /const CELL_FOOTER_HEIGHT = 0;/);
 assert.match(rs, /const CELL_FOOTER_HEIGHT: f64 = 0\.0;/);
-assert.match(main, /const TOOLKIT_COLLAPSED_H = 52;/);
-assert.match(rs, /const CONTROL_BAR_COLLAPSED: f64 = 52\.0;/);
-assert.match(css, /:root\{--control-bar-height:52px\}/);
+assert.match(main, /const TOOLKIT_COLLAPSED_H = 48;/);
+assert.match(rs, /const CONTROL_BAR_COLLAPSED: f64 = 48\.0;/);
+assert.match(css, /:root\{--sidebar-width:264px;--control-bar-height:48px\}/);
 assert.match(main, /const MIN_CELL_H = 220;/);
 assert.match(rs, /const MIN_CELL_H: f64 = 220\.0;/);
 console.log('OK constantes: franja 46, toolbar 40, sin footer, topbar 52, celda mín 220');
@@ -32,7 +32,7 @@ assert.match(html, /<body class="hub-light">/);
 assert.match(html, /id="hub-sidebar" class="hub-drawer hub-sidebar" aria-label/); // sin hidden
 assert.match(main, /localStorage\.getItem\('musehub-sidebar-mode'\) === 'rail' \? 'rail' : 'open'/);
 assert.match(main, /syncDrawer\(\); \/\/ v0\.15 sidebar visible/);
-assert.match(css, /body\.sidebar-rail \.hub-sidebar\{width:60px\}/);
+assert.match(css, /body\.sidebar-rail \.hub-sidebar\{width:56px\}/);
 assert.match(main, /musehub-theme-v015/);
 assert.match(css, /body\.hub-light \.tab-header\{background:#fbf6ea/);
 assert.match(css, /border-top:2px solid #a259ff/);
@@ -40,7 +40,7 @@ console.log('OK sidebar visible default/rail 60 + sand default morado acento');
 
 // --- Topbar mínima: una fila, lo demás solo al expandir
 assert.match(main, /musehub-topbar-v015/);
-assert.match(css, /body\.toolkit-collapsed \.control-bar\{\s*height:46px!important/);
+assert.match(css, /body\.toolkit-collapsed \.control-bar\{\s*height:48px!important/);
 assert.match(css, /body\.toolkit-collapsed #broadcast-text\{order:3/);
 assert.match(css, /body\.toolkit-collapsed \.control-bar #url,/); // URL fuera de la mínima
 assert.match(html, /id="quick-sidebar"/);
@@ -65,7 +65,7 @@ for (const label of ['Acercar zoom', 'Alejar zoom', 'Atrás', 'Adelante',
 console.log('OK toolbar una fila 40px, un chip %, un Tabs, secundario en panel Tabs');
 
 // --- Geometría espejo (constantes reales)
-const GAP = 6, HEADER = 46, BAR = 52, MIN_CELL_H = 220, SCROLLBAR = 24;
+const GAP = 6, HEADER = 40, BAR = 48, MIN_CELL_H = 220, SCROLLBAR = 24;
 function layout(n, W, H, colsWanted = 0, rowsWanted = 0) {
   const areaH = H - BAR, gridW = W - SCROLLBAR;
   const baseCols = Math.ceil(Math.sqrt(n));
@@ -79,7 +79,7 @@ function layout(n, W, H, colsWanted = 0, rowsWanted = 0) {
   const cellW = gridW / cols, cellH = areaH / visibleRows;
   const maxScroll = Math.max(0, (rows - visibleRows)) * cellH;
   return { areaH, gridW, cols, rows, visibleRows, cellW, cellH, maxScroll,
-    pageH: cellH - GAP - HEADER, toolbarH: HEADER - GAP };
+    pageH: cellH - GAP - HEADER, toolbarH: HEADER };
 }
 const cases = [
   // nombre, n, W, H, cols, rows, colsEsp, visEsp
@@ -108,9 +108,9 @@ for (const [name, n, W, H, c, r, colsEsp, visEsp] of cases) {
 // Alturas exactas ventana tipo captura 1512x982
 {
   const g = layout(8, 1512, 982, 4, 2);
-  assert.equal(g.areaH, 930); assert.equal(g.cellH, 465); assert.equal(g.pageH, 413);
+  assert.equal(g.areaH, 934); assert.equal(g.cellH, 467); assert.equal(g.pageH, 421);
   const g28 = layout(28, 1512, 982);
-  assert.equal(g28.cellH, 232.5); assert.equal(g28.pageH, 180.5);
+  assert.equal(g28.cellH, 233.5); assert.equal(g28.pageH, 187.5);
   console.log('OK alturas 1512x982: topbar 52 + área 930; 4x2 celda 465/página 413; 28 celda 232.5/página 180.5');
 }
 // Tooltip en franja 40: nunca sobre chat ni vecino
@@ -127,10 +127,10 @@ for (const [name, n, W, H, c, r, colsEsp, visEsp] of cases) {
 }
 // Sidebar overlay recorta primera columna, rail recorta menos
 {
-  const cell = [3, 55, 366, 413]; // primera celda 4x2 bajo topbar 52
+  const cell = [267, 51, 306, 467]; // v0.17 primera celda pegada a sidebar 264
   const clipW = (sbW) => cell[0] + cell[2] - Math.max(cell[0], sbW);
-  assert.ok(clipW(268) > 90, 'sidebar abierta: primera columna recortada visible');
-  assert.ok(clipW(60) > 300, 'rail 60: casi toda la columna visible');
+  assert.equal(clipW(264), 306, 'sidebar abierta: primera columna entera');
+  assert.equal(clipW(56), 306, 'rail 56: columna entera');
   console.log('OK sidebar 268/rail 60 recorta sin tapar chat (avoid_overlay)');
 }
 console.log('simulate-v015-layout: TODO OK');

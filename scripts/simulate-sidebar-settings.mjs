@@ -25,7 +25,7 @@ for (const section of ['Cuentas', 'Apariencia', 'Broadcast', 'Mobile', 'Acerca']
   assert.ok(html.includes(section), `sección Settings ${section}`);
 }
 assert.match(main, /invoke\('set_html_overlay', \{\s*windowLabel: WINDOW_LABEL,\s*rect: \[r\.left, r\.top, r\.width, r\.height\]/);
-assert.match(main, /el\.hidden = drawerOpen !== k/); // un panel a la vez
+assert.match(main, /sb\.hidden = false; \/\/ v0\.17 siempre pegada/); assert.match(main, /st\.hidden = !settingsOpen/);
 assert.match(main, /let sidebarMode: 'open' \| 'rail'/); // v0.15 sidebar visible por defecto
 assert.match(main, /musehub-sidebar-mode/);
 assert.match(main, /syncDrawer\(\); \/\/ v0\.15 sidebar visible/);
@@ -62,9 +62,9 @@ function avoidOverlay(rect, overlay) {
 }
 const intersects = (a, b) => a && b && a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
 // Ventana 1600x1000, barra 92, grid 3 columnas de ~525
-const cells = [0, 1, 2].map((i) => [6 + i * 531, 98, 525, 600]);
-const sidebar = [0, 52, 268, 948];
-const settings = [1180, 52, 420, 948];
+const cells = [0, 1, 2].map((i) => [267 + i * 444, 51, 438, 600]);
+const sidebar = [0, 0, 264, 1000];
+const settings = [1180, 48, 420, 952];
 for (const cell of cells) {
   const clipped = avoidOverlay(cell, sidebar);
   assert.ok(!intersects(clipped, sidebar), 'sidebar nunca tapada ni tapando chat');
@@ -74,7 +74,7 @@ for (const cell of cells) {
 }
 // Columna lejana intacta; la intersectada se recorta, no desaparece
 assert.deepEqual(avoidOverlay(cells[2], sidebar), cells[2]);
-assert.ok(avoidOverlay(cells[0], sidebar)[2] > 100, 'primera columna recortada visible');
+assert.deepEqual(avoidOverlay(cells[0], sidebar), cells[0], 'v0.17 primera columna pegada, sin recorte');
 console.log('OK geometría: recorte sidebar/settings sin tapar chat, cierre restaura');
 
 // --- Un panel a la vez + tooltip re-afirma recorte (orden de invokes)

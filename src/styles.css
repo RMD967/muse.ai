@@ -1616,3 +1616,83 @@ body.hub-light .link-dialog-box{background:#fbf6ea;color:#241d33}
 body.hub-light .tabs-menu{background:#fbf6ea;color:#241d33}
 body.hub-light .tabs-menu-head{color:#7c3aed}
 body.hub-light .tabs-menu-pick{background:#fffaf0;color:#241d33;border-color:#e3d5ba}
+
+/* ============================================================
+   v0.17 layout exacto (2026-12-26): sidebar columna real pegada
+   a la izquierda (264 abierta / 56 rail, <900 rail forzado),
+   topbar minima 48px y grid empiezan pegados a su borde: sin
+   hueco, sin overlay que recorte la primera columna. Toolbar
+   de contenedor 40px llena su franja pegada a la pagina, gaps
+   uniformes de 6px, nada recortado en 3x2 / 4x2 / 28.
+   Constantes espejo: main.ts SIDEBAR_* / HEADER_HEIGHT y
+   lib.rs SIDEBAR_* / HEADER_HEIGHT / CONTROL_BAR_*.
+   ============================================================ */
+:root{--sidebar-width:264px;--control-bar-height:48px}
+body.sidebar-rail{--sidebar-width:56px}
+@media (max-width:899px){body:not(.panel-window){--sidebar-width:56px}}
+body.panel-window{--sidebar-width:0px}
+.hub-sidebar{left:0;top:0;bottom:0;width:var(--sidebar-width);
+  border-right:1px solid #a259ff;box-shadow:none}
+body.sidebar-rail .hub-sidebar{width:56px}
+.hub-settings{top:var(--control-bar-height)}
+.control-bar{margin:0 0 0 var(--sidebar-width)!important;
+  width:calc(100% - var(--sidebar-width));height:var(--control-bar-height)!important;
+  max-height:var(--control-bar-height)!important;border-radius:0!important;
+  box-shadow:none!important;box-sizing:border-box}
+body.toolkit-collapsed .control-bar{height:48px!important;max-height:48px!important;
+  margin:0 0 0 var(--sidebar-width)!important;padding:6px 8px;gap:6px}
+body:not(.toolkit-collapsed) .control-bar{height:84px!important;max-height:84px!important;
+  padding:8px;gap:4px;overflow:hidden}
+body:not(.toolkit-collapsed) .tool-row{min-height:32px;gap:6px}
+.grid-area{left:var(--sidebar-width);top:var(--control-bar-height);right:0;bottom:0}
+body.panel-window .control-bar{margin-left:0!important;width:100%}
+body.panel-window .grid-area{left:0}
+#scrollbar{right:0;width:24px}
+.tab-header{min-height:40px!important;height:40px!important;padding:4px 6px;
+  border-radius:0 0 8px 8px;box-sizing:border-box}
+.tab-frame{border-width:1px;border-radius:8px}
+.sidebar-account{gap:8px;padding:7px 8px;min-height:50px}
+.sidebar-account .bot-avatar{width:32px;height:32px}
+.sidebar-account .account-main{flex:1 1 auto;min-width:0}
+.sidebar-account .account-name{font-size:13.5px;line-height:1.25}
+.sidebar-account .account-meta{font-size:11px;line-height:1.25}
+.sidebar-account .status-pill{max-width:86px;overflow:hidden;text-overflow:ellipsis;
+  padding:3px 7px;font-size:10.5px}
+.sidebar-room{gap:8px;padding:7px 8px}
+.sidebar-room .room-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hub-drawer-head{padding:10px;gap:6px;min-height:48px;box-sizing:border-box}
+.hub-drawer-body{padding:8px}
+.hub-drawer-foot{padding:8px;gap:6px}
+body.hub-light .hub-sidebar{background:#fbf6ea}
+body:not(.hub-light) .hub-sidebar{background:#1d1a38}
+@media (max-width:899px){
+  body:not(.panel-window) .hub-sidebar{width:56px}
+  body:not(.panel-window) .hub-sidebar .hub-drawer-head{justify-content:center;padding:8px 4px}
+  body:not(.panel-window) .hub-sidebar .hub-drawer-head>div,
+  body:not(.panel-window) #sidebar-refresh,
+  body:not(.panel-window) .hub-sidebar .hub-drawer-body h3,
+  body:not(.panel-window) .sidebar-rooms,
+  body:not(.panel-window) .hub-sidebar .hub-drawer-foot,
+  body:not(.panel-window) .sidebar-account .account-main{display:none!important}
+  body:not(.panel-window) .hub-sidebar .hub-drawer-body{padding:8px 6px}
+  body:not(.panel-window) .sidebar-account{justify-content:center;padding:6px 2px;min-height:46px}
+  body:not(.panel-window) .sidebar-account .status-pill{position:absolute;top:4px;right:4px;
+    width:10px;height:10px;padding:0;font-size:0;border-radius:50%;border:2px solid #fbf6ea}
+}
+/* v0.17 responsive: nada recortado ni inaccesible */
+@media (max-width:1100px){
+  body:not(.toolkit-collapsed) .control-bar{overflow-y:auto;overflow-x:hidden;scroll-snap-type:y mandatory}
+  body:not(.toolkit-collapsed) .tool-row{scroll-snap-align:start;flex-wrap:wrap}
+}
+@media (max-width:760px){
+  body.toolkit-collapsed #search-tab,body.toolkit-collapsed .status{display:none!important}
+  body.toolkit-collapsed #broadcast-text{min-width:64px}
+  body.toolkit-collapsed .control-bar button{padding:0 7px}
+}
+@media (max-width:520px){
+  body.toolkit-collapsed #quick-sidebar{max-width:38px}
+  body.toolkit-collapsed #broadcast-all{max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}
+.tab-header.narrow2 .usage-chip{display:none}
+.tab-header.narrow2 .tab-title{font-size:12.5px}
+.tab-header.narrow2 button.tabs-menu-btn{min-width:48px;padding:0 4px}

@@ -139,6 +139,7 @@ function initTooltips(): void {
     const band = el.closest<HTMLElement>('.tab-header,.control-bar,.hub-sidebar');
     tip.classList.toggle('in-band', !!band);
     tip.style.maxHeight = band ? `${Math.max(24, band.getBoundingClientRect().height - 4)}px` : '';
+    tip.style.maxWidth = band ? `${Math.max(80, band.getBoundingClientRect().width - 4)}px` : '';
     tip.textContent = text; tip.hidden = false;
     const r = el.getBoundingClientRect(); const tr = tip.getBoundingClientRect();
     // En franja, tambien horizontal DENTRO de la franja de SU
@@ -411,8 +412,10 @@ void maybeShowRecovery();
  * que se sondea tras cada acción, al redimensionar y periódicamente.
  */
 
-const HEADER_HEIGHT = 46; // v0.15 UNA fila: elemento toolbar 40px (46-GAP) en franja reservada; = lib.rs
+const HEADER_HEIGHT = 40; // v0.17 UNA fila: toolbar llena su franja exacta, sin vacío; = lib.rs/CSS
 const GAP = 6; // debe coincidir con GAP en lib.rs
+const SIDEBAR_OPEN_W = 264; // v0.17 columna real pegada; = lib.rs/CSS
+const SIDEBAR_RAIL_W = 56; // v0.17 rail exacto; = lib.rs/CSS
 const CELL_FOOTER_HEIGHT = 0; // v0.15 sin footer por contenedor: una sola fila; = lib.rs
 const CELL_FOOTER_MIN_CELL_H = 300; // = lib.rs: celdas bajas no llevan footer
 // v0.7.1: scrollbar PRINCIPAL de toda la app, pegada a la derecha.
@@ -619,6 +622,7 @@ interface CellGeometry {
   header_h: number; focused_side: boolean;
 }
 interface GridGeometry {
+  grid_x?: number; sidebar_w?: number;
   grid_width: number; area_height: number; bar_h: number;
   scroll_y: number; max_scroll?: number; cells: CellGeometry[];
 }
@@ -1013,15 +1017,13 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
     ? Math.min(rowsWanted, rows)
     : Math.max(1, Math.min(rows, Math.floor(height / Math.max(presetH, MIN_CELL_H))));
   const cellH = height / visibleRows;
-  const lastRow = n - (rows - 1) * cols;
   // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
   // NO se estira (antes esos contenedores salían más anchos que los
   // demás); queda del mismo tamaño y CENTRADA en el área.
   return Array.from({ length: n }, (_, i) => {
     const row = Math.floor(i / cols);
     const col = i % cols;
-    const inRow = row === rows - 1 ? lastRow : cols;
-    const offsetX = (width - inRow * cellW) / 2;
+    const offsetX = 0; // v0.17 grid pegada izquierda: última fila sin huecos laterales
     return { x: offsetX + col * cellW, y: row * cellH, w: cellW, h: cellH };
   });
 }
@@ -1676,6 +1678,8 @@ function positionHeaders(): void {
       cell.frame.style.top = `${fy}px`;
       // v0.8.6 borde completo: marco 2px adentro de la celda para
       // que el borde inferior no quede cortado por el área/webview.
+      // v0.17 borde uniforme 2px: borde interno en inset 3 =
+      // mismo pixel que header/webview; gap entre contenedores 6.
       cell.frame.style.left = `${fx + 2}px`;
       cell.frame.style.top = `${fy + 2}px`;
       cell.frame.style.width = `${Math.max(0, Math.min(rect.x + rect.w, width) - fx - 4)}px`;
@@ -1693,8 +1697,8 @@ function positionHeaders(): void {
     const footerReserve = !focusedSide && rect.h >= CELL_FOOTER_MIN_CELL_H ? CELL_FOOTER_HEIGHT : 0;
     const headerTop = focusedSide
       ? (rect.y < 0 ? 0 : rect.y + GAP / 2)
-      : rect.y + rect.h - GAP / 2 - footerReserve - (hh - GAP);
-    const showHeader = visible && headerTop < height && headerTop + (hh - GAP) > 0;
+      : rect.y + rect.h - GAP / 2 - footerReserve - hh;
+    const showHeader = visible && headerTop < height && headerTop + hh > 0;
     cell.header.style.display = showHeader ? '' : 'none';
     if (showHeader) {
       cell.header.classList.toggle('compact', hh < HEADER_HEIGHT);
@@ -1703,7 +1707,7 @@ function positionHeaders(): void {
       cell.header.style.left = `${Math.max(rect.x + GAP / 2, 0)}px`;
       cell.header.style.top = `${headerTop}px`;
       cell.header.style.width = `${Math.max(0, Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0)))}px`;
-      cell.header.style.height = `${hh - GAP}px`;
+      cell.header.style.height = `${hh}px`; // v0.17 franja exacta, sin vacío
     }
     cell.footer.style.display = showFooter ? '' : 'none';
     if (showFooter) {
@@ -4744,8 +4748,8 @@ if (IS_PANEL) {
  * con marca, contador, aviso y botón ▼ Expandir. El estado se
  * guarda por ventana en Rust (state.json) y Rust reposiciona los
  * webviews nativos debajo de la franja: nunca tapan el toolkit. */
-const TOOLKIT_EXPANDED_H = 92; // coincide con CONTROL_BAR_EXPANDED en lib.rs
-const TOOLKIT_COLLAPSED_H = 52; // v0.15 topbar mínima una fila; coincide con CONTROL_BAR_COLLAPSED en lib.rs
+const TOOLKIT_EXPANDED_H = 84; // v0.17 2 filas exactas; = CONTROL_BAR_EXPANDED lib.rs
+const TOOLKIT_COLLAPSED_H = 48; // v0.17 topbar mínima una fila sin margen; = lib.rs
 let toolkitCollapsed = false;
 let toolkitSyncing = false;
 function applyToolkit(collapsed: boolean): void {
@@ -4801,7 +4805,7 @@ if (!IS_PANEL) {
   let lastBarH = 0; let barTimer: number | undefined;
   const reportBar = () => {
     if (!bar) return;
-    const h = Math.ceil(bar.getBoundingClientRect().height) + 6; // margen superior
+    const h = Math.ceil(bar.getBoundingClientRect().height); // v0.17 sin margen: alto exacto
     if (Math.abs(h - lastBarH) < 2) return;
     lastBarH = h;
     document.documentElement.style.setProperty('--control-bar-height', `${h}px`);
@@ -4878,10 +4882,19 @@ let drawerOpen: DrawerKind = null;
 function drawerEl(kind: Exclude<DrawerKind, null>): HTMLElement | null {
   return document.getElementById(kind === 'sidebar' ? 'hub-sidebar' : 'hub-settings');
 }
+function effectiveSidebarW(): number {
+  // v0.17: <900px rail forzado (CSS igual), nunca sidebar que
+  // recorte contenedores en ventana chica/iPad vertical.
+  return window.innerWidth < 900 || sidebarMode === 'rail' ? SIDEBAR_RAIL_W : SIDEBAR_OPEN_W;
+}
 function syncDrawerOverlay(): void {
   if (IS_PANEL) return;
-  const el = drawerOpen ? drawerEl(drawerOpen) : null;
-  if (!el || el.hidden) return; // sin drawer no se toca el overlay del tooltip
+  // Sidebar = columna de layout (set_sidebar_width), no overlay.
+  void invoke('set_sidebar_width', {
+    windowLabel: WINDOW_LABEL, width: effectiveSidebarW(),
+  }).catch(() => undefined);
+  const el = settingsOpen ? drawerEl('settings') : null;
+  if (!el || el.hidden) return; // sin settings no se toca el tooltip
   const r = el.getBoundingClientRect();
   void invoke('set_html_overlay', {
     windowLabel: WINDOW_LABEL,
@@ -4901,12 +4914,11 @@ let settingsOpen = false;
 function syncDrawer(): void {
   if (IS_PANEL) return;
   drawerOpen = settingsOpen ? 'settings' : 'sidebar';
-  for (const k of ['sidebar', 'settings'] as const) {
-    const el = drawerEl(k);
-    if (el) el.hidden = drawerOpen !== k;
-  }
-  document.body.classList.toggle('sidebar-rail', sidebarMode === 'rail' && !settingsOpen);
-  document.body.classList.toggle('sidebar-open', sidebarMode === 'open' && !settingsOpen);
+  const sb = drawerEl('sidebar'); if (sb) sb.hidden = false; // v0.17 siempre pegada
+  const st = drawerEl('settings'); if (st) st.hidden = !settingsOpen;
+  document.body.classList.toggle('sidebar-rail', effectiveSidebarW() === SIDEBAR_RAIL_W);
+  document.body.classList.toggle('sidebar-open', effectiveSidebarW() === SIDEBAR_OPEN_W);
+  document.documentElement.style.setProperty('--sidebar-width', `${effectiveSidebarW()}px`);
   document.getElementById('quick-sidebar')?.setAttribute('aria-expanded', String(sidebarMode === 'open'));
   document.getElementById('quick-settings')?.setAttribute('aria-expanded', String(settingsOpen));
   const closeBtn = document.getElementById('sidebar-close');
@@ -4915,7 +4927,7 @@ function syncDrawer(): void {
     closeBtn.title = sidebarMode === 'rail' ? 'Expandir cuentas' : 'Colapsar cuentas a rail';
     closeBtn.setAttribute('aria-label', closeBtn.title);
   }
-  if (drawerOpen === 'sidebar') renderSidebar();
+  renderSidebar();
   if (drawerOpen === 'settings') renderSettings();
   requestAnimationFrame(syncDrawerOverlay);
 }
@@ -4991,6 +5003,7 @@ function renderSidebar(): void {
     const main = document.createElement('span'); main.className = 'account-main';
     const name = document.createElement('span'); name.className = 'account-name';
     name.textContent = `${posOf(tab)}. ${displayName(tab)}`;
+    name.title = name.textContent;
     const meta = document.createElement('span'); meta.className = 'account-meta';
     meta.textContent = [accountOf(tab), groupById(tab.group_id)?.name ?? ''].filter(Boolean).join(' · ')
       || t('cuenta sin detectar', 'account not detected');
@@ -4998,6 +5011,7 @@ function renderSidebar(): void {
     const pill = document.createElement('span');
     pill.className = `status-pill ${status.key}`;
     pill.textContent = status.text;
+    pill.title = status.text;
     b.append(avatarEl(tab), main, pill);
     // Un toque lleva al contenedor (ahí se aprueba a mano si espera
     // aprobación). Sin allow-all: nunca se aprueba solo, y menos
@@ -5088,7 +5102,7 @@ document.querySelectorAll<HTMLElement>('[data-settings-go]').forEach((b) => {
     document.getElementById(b.dataset.settingsGo ?? '')?.scrollIntoView({ block: 'start' });
   });
 });
-window.addEventListener('resize', syncDrawerOverlay);
+window.addEventListener('resize', syncDrawer); // v0.17 rail forzado <900 al redimensionar
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && settingsOpen) {
     // Solo Settings: la sidebar real no roba Esc a restaurar grid.

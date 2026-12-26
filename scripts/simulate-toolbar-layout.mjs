@@ -16,7 +16,7 @@ const rs = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
 
 // Código real: orden página -> franja -> siguiente fila en TS+Rust
 assert.match(main, /headerTop = focusedSide/);
-assert.match(main, /rect\.y \+ rect\.h - GAP \/ 2 - footerReserve - \(hh - GAP\)/);
+assert.match(main, /rect\.y \+ rect\.h - GAP \/ 2 - footerReserve - hh/);
 assert.match(rs, /let strip_h = HEADER_HEIGHT \+ footer_h;/);
 assert.match(rs, /let y = geom\.bar_h \+ cell_top\.max\(0\.0\) \+ GAP \/ 2\.0;/);
 assert.match(css, /border-top: 2px solid #a259ff;/);
@@ -30,7 +30,7 @@ assert.doesNotMatch(main, /\['usage', '%', '% Uso'/);
 console.log('OK código: página arriba, franja abajo, tooltip en franja, sin duplicados');
 
 // Geometría espejo (constantes reales)
-const GAP = 6, HEADER = 46, FOOTER = 0, BAR = 52;
+const GAP = 6, HEADER = 40, FOOTER = 0, BAR = 48;
 function layout(cols, rows, W, H, scrollRows = 0) {
   const areaH = H - BAR, cellW = W / cols, cellH = areaH / Math.min(rows, 2);
   const cells = [];
@@ -39,7 +39,7 @@ function layout(cols, rows, W, H, scrollRows = 0) {
     const footer = cellH >= 300 ? FOOTER : 0;
     const page = { x: x + GAP / 2, y: BAR + Math.max(y, 0) + GAP / 2, w: cellW - GAP,
       h: (BAR + y + cellH - GAP / 2 - HEADER - footer) - (BAR + Math.max(y, 0) + GAP / 2) };
-    const toolbar = { x: x + GAP / 2, y: BAR + y + cellH - GAP / 2 - footer - (HEADER - GAP), h: HEADER - GAP };
+    const toolbar = { x: x + GAP / 2, y: BAR + y + cellH - GAP / 2 - footer - HEADER, h: HEADER };
     const foot = { x: x + GAP / 2, y: BAR + y + cellH - GAP / 2 - footer, h: footer };
     cells.push({ r, c, cellTop: BAR + y, cellBottom: BAR + y + cellH, page, toolbar, foot });
   }
@@ -58,7 +58,7 @@ for (const [name, cols, rows, W, H, scroll] of [
     assert.ok(cell.toolbar.y + cell.toolbar.h <= cell.foot.y + 0.01, `${name}: toolbar encimado al footer`);
     assert.ok(cell.foot.y + cell.foot.h <= cell.cellBottom + 0.01, `${name}: franja se sale de la celda`);
     // Franja muerta constante: no depende de hover, sin flicker
-    assert.equal(cell.toolbar.h, HEADER - GAP);
+    assert.equal(cell.toolbar.h, HEADER); assert.equal(cell.toolbar.y, cell.page.y + cell.page.h);
     // Siguiente fila empieza DESPUÉS de la franja
     assert.ok(cell.cellBottom >= cell.foot.y + cell.foot.h);
   }
