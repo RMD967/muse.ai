@@ -56,14 +56,14 @@ use tauri::{
 /// toque, para que nunca tapen el toolkit. Coincide con
 /// --control-bar-height / TOOLKIT_*_H en el frontend.
 const CONTROL_BAR_EXPANDED: f64 = 92.0;
-const CONTROL_BAR_COLLAPSED: f64 = 40.0;
+const CONTROL_BAR_COLLAPSED: f64 = 52.0; // v0.15 topbar minima una fila (46 + margen 6)
 /// Footer POR CONTENEDOR (Damian 2026-12-23 15:53): ya no hay
 /// dock global abajo; cada celda reserva esta franja al fondo
 /// para su footer HTML (Uso/Tarjetas/Lista/Grupos/Herramientas/
 /// Live/Todas/EN/Subir/Bajar) y el webview nativo termina encima
 /// de él, sin taparlo. 44px = target táctil en tableta.
 /// Coincide con CELL_FOOTER_HEIGHT en main.ts.
-const CELL_FOOTER_HEIGHT: f64 = 44.0;
+const CELL_FOOTER_HEIGHT: f64 = 0.0; // v0.15 sin footer: una sola fila de toolbar por celda
 /// Celdas más bajas que esto (pila lateral de enfoque, filas
 /// mínimas) no llevan footer: la franja comería el webview.
 const CELL_FOOTER_MIN_CELL_H: f64 = 300.0;
@@ -84,7 +84,7 @@ fn control_bar_height(collapsed: bool) -> f64 {
 }
 /// v0.7.0 header de SOLO 2 filas: número+nombre+chips de tabs
 /// internas++tab+ventana+zoom / navegación+URL+sesión.
-const HEADER_HEIGHT: f64 = 94.0; // v0.8.3: +28px (captura container 1, 50%: fila 2 tapada; Damian: bajar la ventana un poco mas); = main.ts
+const HEADER_HEIGHT: f64 = 46.0; // v0.15 UNA fila: elemento toolbar 40px (46-GAP); = main.ts
 const MAX_TABS: usize = 50;
 const GAP: f64 = 6.0;
 /// v0.7.1: scrollbar PRINCIPAL de toda la app pegada a la derecha.
@@ -1332,16 +1332,18 @@ fn cell_rects_grid(
     // exacta (667px en área 866 dejaba 199px de hueco abajo).
     // v0.8.6 filas libres: exactamente N filas visibles llenan el
     // área (Tamaño ya pasó a Libre en set_grid); resto scroll.
+    // v0.15 grid legible sin fila cortada: en Auto ninguna celda
+    // baja de MIN_CELL_H (28 en Libre antes: 7 filas de 133px y
+    // la franja se comia la pagina). Filas visibles ENTERAS que
+    // llenan el area exacta; resto scroll por fila completa.
+    // Grid explicito (4x2/3x2) manda como antes. Igual main.ts.
+    const MIN_CELL_H: f64 = 220.0;
     let visible_rows = if (1..=20).contains(&rows_wanted) {
         (rows_wanted as usize).min(rows)
     } else {
-        ((area_height / preset_h.max(1.0)).floor() as usize).clamp(1, rows)
+        ((area_height / preset_h.max(MIN_CELL_H)).floor() as usize).clamp(1, rows)
     };
-    let cell_h = if (1..=20).contains(&rows_wanted) {
-        area_height / visible_rows as f64
-    } else {
-        (area_height / visible_rows as f64).max(160.0_f64.min(area_height))
-    };
+    let cell_h = area_height / visible_rows as f64;
     let last_row = n - (rows - 1) * cols;
     // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
     // NO se estira; mismo tamaño que las demás y CENTRADA.
@@ -6964,7 +6966,7 @@ async fn set_control_bar_height(
 ) -> Result<f64, String> {
     if !height.is_finite() { return Err("Alto inválido.".into()); }
     let applied = with_window(&state, &window_label, |win| {
-        let next = height.clamp(36.0, if win.toolkit_collapsed { 46.0 } else { 92.0 }); // v0.9.4 máximo 2 filas
+        let next = height.clamp(36.0, if win.toolkit_collapsed { 56.0 } else { 92.0 }); // v0.9.4 máximo 2 filas
         let changed = (win.bar_h_measured - next).abs() > 1.0;
         win.bar_h_measured = next;
         (next, changed)
@@ -10709,8 +10711,11 @@ mod tests {
         // excepción (la última fila de 1 NO se estira: mismo ancho
         // que las demás y centrada), sin hueco abajo.
         let rects = cell_rects(21, None, 1900.0, 900.0, "libre", 0);
+        // v0.15 legible: 5 cols x 5 filas, visibles 4 enteras de
+        // 225 (nunca <220), contenido 1125 con scroll por fila.
         let bottom = rects.iter().map(|r| r.1 + r.3).fold(0.0, f64::max);
-        assert!((bottom - 900.0).abs() < 0.01);
+        assert!((rects[0].3 - 225.0).abs() < 0.01);
+        assert!((bottom - 1125.0).abs() < 0.01);
         assert!(rects.iter().all(|r| (r.2 - rects[0].2).abs() < 0.01));
         assert!(rects.iter().all(|r| (r.3 - rects[0].3).abs() < 0.01));
         assert!((rects[20].0 - (1900.0 - rects[20].2) / 2.0).abs() < 0.01);
@@ -10944,7 +10949,8 @@ mod tests {
     fn toolbar_strip_reserve_below_page() {
         // Orden Damian 2026-12-26: pagina arriba, franja muerta
         // de toolbar 94+44 abajo, siguiente contenedor despues.
-        assert_eq!(HEADER_HEIGHT, 94.0);
+        assert_eq!(HEADER_HEIGHT, 46.0);
+        assert_eq!(CELL_FOOTER_HEIGHT, 0.0);
         let mut win = WindowState::new("main", 1);
         win.tabs = vec![TabInfo::new(1, "tab-1".into(), "https://muse.ai/".into())];
         for zoom in [0.5, 0.9, 1.0] {
@@ -11085,8 +11091,9 @@ mod tests {
         assert_eq!(snap_scroll_offset(row_h, row_h, raw_max, 800.0), 400.0);
         assert_eq!(snap_scroll_offset(99999.0, row_h, raw_max, 800.0), 1200.0);
         assert_eq!(snap_scroll_offset(0.0, row_h, raw_max, 800.0), 0.0);
-        // Sin filas (viejo) el contenido cabía: esa era la causa.
-        assert_eq!(content_height(25, None, 1800.0, 800.0, "libre", 6), 800.0);
+        // v0.15 sin filas: visibles 3 enteras de 800/3 (celda
+        // nunca <220), contenido 5 filas = 4000/3 con scroll.
+        assert!((content_height(25, None, 1800.0, 800.0, "libre", 6) - 4000.0 / 3.0).abs() < 0.01);
     }
     #[test]
     fn avatar_manual_data_v092() {
@@ -11098,7 +11105,7 @@ mod tests {
     fn toolkit_bar_height_expand_collapse() {
         // v0.6.21: pegado expandido 116 (2 filas; angosta 3 con snap) / colapsado 40, sin flotante.
         assert_eq!(control_bar_height(false), 92.0);
-        assert_eq!(control_bar_height(true), 40.0);
+        assert_eq!(control_bar_height(true), 52.0);
         // Estado viejo sin toolkit_collapsed abre expandido.
         let win: WindowState =
             serde_json::from_str(r#"{"label":"main","index":1,"preset":"libre","tabs":[]}"#)

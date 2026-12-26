@@ -6,7 +6,7 @@
     <title>Muse Hub</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
-  <body>
+  <body class="hub-light">
     <!-- Toolkit (v0.6.21): PEGADO arriba de cada ventana de
          contenedores (principal o de grupo), expandible/colapsable
          con el botón ▲/▼. Nada de ventana flotante: el flotador de
@@ -23,8 +23,8 @@
            interno que encaja por fila: se ven 2 de 3 completas,
            nunca a medias (ver styles.css v0.7.4). -->
       <div class="tool-row tool-row-1">
-        <button id="toggle-toolkit" type="button" aria-expanded="true"
-          title="Colapsar el toolkit pegado (Cmd/Ctrl+B o K lo expande y enfoca mensaje/búsqueda)">▲ Colapsar</button>
+        <button id="toggle-toolkit" type="button" aria-expanded="false"
+          title="Más herramientas: URL, abrir, tamaño, zoom, grupos">▼ Más</button>
         <div class="brand">
           <h1>Muse Hub</h1>
           <p class="subtitle">Cada pestaña, sus propias cookies.</p>
@@ -85,9 +85,9 @@
           <button id="quick-live" title="Live multistream">🔴 Live</button>
           <button id="quick-groups" title="Administrar grupos de bots">👥 Grupos</button>
           <button id="quick-all-tabs" title="Regresar a todas las tabs">↩ Todas</button>
-          <button id="quick-sidebar" type="button" aria-expanded="false" aria-controls="hub-sidebar" title="Cuentas y rooms: estado idle, trabajando, aprobación o suspendido">☰ Cuentas</button>
-          <button id="quick-settings" type="button" aria-expanded="false" aria-controls="hub-settings" title="Ajustes: cuentas, apariencia, broadcast, Mobile PWA y acerca">⚙ Ajustes</button>
         </div>
+        <button id="quick-sidebar" type="button" aria-expanded="true" aria-controls="hub-sidebar" title="Cuentas y rooms: estado idle, trabajando, aprobación o suspendido. Clic colapsa a rail">☰ Cuentas</button>
+        <button id="quick-settings" type="button" aria-expanded="false" aria-controls="hub-settings" title="Ajustes: cuentas, apariencia, broadcast, Mobile PWA y acerca">⚙</button>
         <div class="status">
           <span><span class="status-word">Pestañas: </span><strong id="count">0</strong>/50</span>
           <button id="close-all" data-tool="close-all" class="danger" title="Cerrar todas las pestañas de esta ventana">Cerrar todas</button>
@@ -202,11 +202,11 @@
          set_html_overlay y Rust recorta los webviews nativos que lo
          intersectan (avoid_overlay): el panel nunca queda tapado y
          nunca tapa el chat, lo recorta. Un panel a la vez. -->
-    <aside id="hub-sidebar" class="hub-drawer hub-sidebar" hidden aria-label="Cuentas y rooms">
+    <aside id="hub-sidebar" class="hub-drawer hub-sidebar" aria-label="Cuentas y rooms">
       <div class="hub-drawer-head">
         <div><strong id="sidebar-title">Cuentas</strong><span id="sidebar-summary" role="status"></span></div>
         <button id="sidebar-refresh" type="button" title="Revisar estado de todas las cuentas">↻ Estado</button>
-        <button id="sidebar-close" type="button" aria-label="Cerrar cuentas">✕</button>
+        <button id="sidebar-close" type="button" aria-label="Colapsar cuentas a rail" title="Colapsar cuentas a rail">‹</button>
       </div>
       <div class="hub-drawer-body">
         <h3 id="sidebar-rooms-title">Rooms</h3>
@@ -249,7 +249,7 @@
             <button id="theme-light" type="button">☀ Claro sand</button>
             <button id="theme-dark" type="button">● Oscuro</button>
           </div>
-          <p class="settings-note">Claro sand con morado #A259FF para barra, sidebar y ajustes; los chats conservan su propio tema. Se guarda en esta Mac.</p>
+          <p class="settings-note">Claro sand con morado #A259FF es el look por defecto para topbar, sidebar, toolbar y ajustes; los chats conservan su propio tema. Se guarda en esta Mac.</p>
           <div class="settings-row">
             <button id="settings-language" type="button">Idioma ES / EN</button>
           </div>
@@ -502,7 +502,7 @@
       <div class="boot-card">
         <img id="boot-logo-img" class="boot-logo-img" alt="Muse Hub" width="132" height="132" />
         <div class="boot-logo">Muse Hub</div>
-        <p id="boot-version" class="boot-version">v0.14.0</p>
+        <p id="boot-version" class="boot-version">v0.13.0</p>
         <p class="boot-title">Abriendo contenedores…</p>
         <div class="boot-bar" aria-hidden="true"><div id="boot-bar-fill" class="boot-bar-fill"></div></div>
         <p id="boot-progress-text" class="boot-progress-text">Preparando…</p>

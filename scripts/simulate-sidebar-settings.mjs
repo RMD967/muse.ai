@@ -26,7 +26,9 @@ for (const section of ['Cuentas', 'Apariencia', 'Broadcast', 'Mobile', 'Acerca']
 }
 assert.match(main, /invoke\('set_html_overlay', \{\s*windowLabel: WINDOW_LABEL,\s*rect: \[r\.left, r\.top, r\.width, r\.height\]/);
 assert.match(main, /el\.hidden = drawerOpen !== k/); // un panel a la vez
-assert.match(main, /rect: null/); // cerrar restaura webviews
+assert.match(main, /let sidebarMode: 'open' \| 'rail'/); // v0.15 sidebar visible por defecto
+assert.match(main, /musehub-sidebar-mode/);
+assert.match(main, /syncDrawer\(\); \/\/ v0\.15 sidebar visible/);
 assert.match(main, /if \(band\) syncDrawerOverlay\(\);/); // tooltip no borra el recorte
 assert.match(main, /sendOverlay\(null\); syncDrawerOverlay\(\);/);
 assert.match(css, /\.hub-sidebar\{left:0\}/);
@@ -61,14 +63,14 @@ function avoidOverlay(rect, overlay) {
 const intersects = (a, b) => a && b && a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
 // Ventana 1600x1000, barra 92, grid 3 columnas de ~525
 const cells = [0, 1, 2].map((i) => [6 + i * 531, 98, 525, 600]);
-const sidebar = [0, 92, 300, 908];
-const settings = [1180, 92, 420, 908];
+const sidebar = [0, 52, 268, 948];
+const settings = [1180, 52, 420, 948];
 for (const cell of cells) {
   const clipped = avoidOverlay(cell, sidebar);
   assert.ok(!intersects(clipped, sidebar), 'sidebar nunca tapada ni tapando chat');
   const clippedR = avoidOverlay(cell, settings);
   assert.ok(!intersects(clippedR, settings), 'settings nunca tapado ni tapando chat');
-  assert.deepEqual(avoidOverlay(cell, null), cell, 'cerrar restaura rect exacto');
+  assert.deepEqual(avoidOverlay(cell, null), cell, 'sin overlay rect exacto');
 }
 // Columna lejana intacta; la intersectada se recorta, no desaparece
 assert.deepEqual(avoidOverlay(cells[2], sidebar), cells[2]);

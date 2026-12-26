@@ -5,7 +5,7 @@
 // Rust recortaba el webview otra vez (clip/restaura en ráfaga).
 // Fix en main.ts initTooltips: delay 450ms, gracia 180ms, mismo
 // objetivo/hijos ignorados, tooltip dentro de la franja reservada
-// (header 94 / footer 44) sin clip y sin tapar mensaje ni input.
+// (v0.15 toolbar una fila 40 / topbar 46 / sidebar) sin clip y sin tapar mensaje ni input.
 //   node scripts/simulate-hover-toolbar.mjs
 import assert from 'node:assert';
 import fs from 'node:fs';
@@ -20,7 +20,7 @@ const css = fs.readFileSync(path.join(root, 'src/styles.css'), 'utf8');
 assert.match(main, /const TIP_SHOW_DELAY_MS = 450;/);
 assert.match(main, /const TIP_HIDE_GRACE_MS = 180;/);
 assert.match(main, /if \(to && el\.contains\(to\)\) return;/);
-assert.match(main, /closest<HTMLElement>\('\.tab-header,\.cell-footer,\.control-bar'\)/);
+assert.match(main, /closest<HTMLElement>\('\.tab-header,\.control-bar,\.hub-sidebar'\)/);
 assert.match(main, /sendOverlay\(band \? null : \[left, top, tr\.width, tr\.height\]\);/);
 assert.doesNotMatch(main, /setTimeout\(\(\) => show\(el\), 110\)/);
 assert.match(css, /#hub-tooltip\.in-band\{/);
@@ -109,10 +109,10 @@ const btn = (id) => ({ id, band: true });
 {
   const place = (bandTop, bandH, tipH) =>
     Math.max(bandTop + 2, Math.min(bandTop + bandH - tipH - 2, bandTop + (bandH - tipH) / 2));
-  for (const [name, top, h, tipH] of [['header', 100, 94, 40], ['header alto', 100, 94, 90], ['footer', 800, 44, 40], ['footer alto', 800, 44, 90]]) {
+  for (const [name, top, h, tipH] of [['toolbar 40', 100, 40, 36], ['toolbar tip alto', 100, 40, 90], ['topbar 46', 6, 46, 42], ['sidebar', 52, 900, 60]]) {
     const y = place(top, h, Math.min(tipH, h - 4)); // maxHeight = franja-4 en main.ts
     assert.ok(y >= top + 2 && y + Math.min(tipH, h - 4) <= top + h - 2, `${name} fuera de franja`);
   }
-  console.log('OK geometría: header/footer contienen el tooltip, chat e input libres');
+  console.log('OK geometría: toolbar/topbar/sidebar contienen el tooltip, chat libre');
 }
 console.log('simulate-hover-toolbar: TODO OK');

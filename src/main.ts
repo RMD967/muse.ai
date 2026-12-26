@@ -136,7 +136,7 @@ function initTooltips(): void {
     if (!text) { hideNow(); return; }
     if (el.hasAttribute('title')) { el.dataset.tip = text; el.removeAttribute('title'); }
     // Franja reservada del contenedor: el tooltip vive ahí dentro.
-    const band = el.closest<HTMLElement>('.tab-header,.cell-footer,.control-bar');
+    const band = el.closest<HTMLElement>('.tab-header,.control-bar,.hub-sidebar');
     tip.classList.toggle('in-band', !!band);
     tip.style.maxHeight = band ? `${Math.max(24, band.getBoundingClientRect().height - 4)}px` : '';
     tip.textContent = text; tip.hidden = false;
@@ -398,9 +398,9 @@ void maybeShowRecovery();
  * que se sondea tras cada acción, al redimensionar y periódicamente.
  */
 
-const HEADER_HEIGHT = 94; // v0.8.3 +28px, = lib.rs // v0.7.5: 2 filas COMPLETAS en todos (58 recortaba la fila 2: elemento 52px < filas 24+24+gap+padding+borde); coincide con lib.rs
+const HEADER_HEIGHT = 46; // v0.15 UNA fila: elemento toolbar 40px (46-GAP) en franja reservada; = lib.rs
 const GAP = 6; // debe coincidir con GAP en lib.rs
-const CELL_FOOTER_HEIGHT = 44; // = CELL_FOOTER_HEIGHT en lib.rs (target táctil tableta)
+const CELL_FOOTER_HEIGHT = 0; // v0.15 sin footer por contenedor: una sola fila; = lib.rs
 const CELL_FOOTER_MIN_CELL_H = 300; // = lib.rs: celdas bajas no llevan footer
 // v0.7.1: scrollbar PRINCIPAL de toda la app, pegada a la derecha.
 // Los webviews nativos viven ENCIMA del HTML: sin reservar esta
@@ -991,7 +991,15 @@ function cellRects(n: number, focused: number, width: number, height: number, pr
     : height / rows;
   // v0.7.9: con Columnas el alto lo da el preset (1080×1920 =
   // vertical) o llena el área en Libre; scroll por fila completa.
-  const cellH = rowsWanted >= 1 && rowsWanted <= 20 ? height / Math.min(rowsWanted, rows) : Math.max(160, presetH, height / rows);
+  // v0.15 grid legible sin fila cortada (igual lib.rs): Auto
+  // nunca celdas <220px; filas visibles ENTERAS llenan el área
+  // exacta y el resto hace scroll por fila completa. Explícito
+  // 4x2/3x2 manda como antes.
+  const MIN_CELL_H = 220;
+  const visibleRows = rowsWanted >= 1 && rowsWanted <= 20
+    ? Math.min(rowsWanted, rows)
+    : Math.max(1, Math.min(rows, Math.floor(height / Math.max(presetH, MIN_CELL_H))));
+  const cellH = height / visibleRows;
   const lastRow = n - (rows - 1) * cols;
   // v0.7.1 TODOS iguales sin excepción: la última fila incompleta
   // NO se estira (antes esos contenedores salían más anchos que los
@@ -1186,6 +1194,35 @@ function renderTabsPanel(): void {
     }
     menu.appendChild(row);
   });
+  // v0.15: lo que salió de la fila única del toolbar vive aquí:
+  // URL editable (Enter navega solo este contenedor) y acciones.
+  const urlHead = document.createElement('div');
+  urlHead.className = 'tabs-menu-head'; urlHead.textContent = 'URL de este contenedor';
+  menu.appendChild(urlHead);
+  const urlRow = document.createElement('div'); urlRow.className = 'tabs-menu-row';
+  const urlInput = document.createElement('input');
+  urlInput.type = 'text'; urlInput.className = 'tab-url tabs-menu-url';
+  urlInput.value = activeUrl(tab); urlInput.title = activeUrl(tab);
+  urlInput.spellcheck = false; urlInput.autocomplete = 'off';
+  urlInput.setAttribute('aria-label', `URL de la pestaña ${tab.slot}`);
+  urlInput.addEventListener('focus', () => urlInput.select());
+  urlInput.addEventListener('keydown', (event) => {
+    event.stopPropagation();
+    if (event.key === 'Enter') {
+      const next = urlInput.value.trim();
+      if (next) void tabAction('navigate_tab', { label: activeLabel(tab), url: next },
+        `Pestaña ${tab.slot} navegando a ${next}`).then(closePanel);
+    } else if (event.key === 'Escape') { urlInput.value = activeUrl(tab); urlInput.blur(); }
+  });
+  const goBtn = document.createElement('button');
+  goBtn.type = 'button'; goBtn.className = 'tabs-menu-add'; goBtn.textContent = 'Ir';
+  goBtn.addEventListener('click', () => {
+    const next = urlInput.value.trim();
+    if (next) void tabAction('navigate_tab', { label: activeLabel(tab), url: next },
+      `Pestaña ${tab.slot} navegando a ${next}`).then(closePanel);
+  });
+  urlRow.append(urlInput, goBtn);
+  menu.appendChild(urlRow);
   const actionsHead = document.createElement('div');
   actionsHead.className = 'tabs-menu-head'; actionsHead.textContent = 'Contenedor';
   menu.appendChild(actionsHead);
@@ -1196,6 +1233,32 @@ function renderTabsPanel(): void {
       () => { void toggleContainerWindow(tab).then(closePanel); }],
     ['👥 Grupo independiente', () => { void createGroupFromTab(tab).then(closePanel); }],
     [`📝 Notas${noteCount ? ` (${noteCount})` : ''}`, () => void openNotesDialog(tab)],
+    [`+ Acercar zoom (ahora ${Math.round(tab.zoom * 100)}%)`, () => void tabAction('set_tab_zoom',
+      { label: tab.label, zoom: Math.min(2, tab.zoom + 0.1) },
+      `Zoom pestaña ${tab.slot}: ${Math.round(Math.min(2, tab.zoom + 0.1) * 100)}%.`)],
+    ['− Alejar zoom', () => void tabAction('set_tab_zoom',
+      { label: tab.label, zoom: tab.zoom - 0.1 },
+      `Zoom pestaña ${tab.slot}: ${Math.round(Math.max(0.5, tab.zoom - 0.1) * 100)}%.`)],
+    ['← Atrás', () => void tabAction('tab_history', { label: activeLabel(tab), direction: 'back' }, `Pestaña ${tab.slot}: atrás.`)],
+    ['→ Adelante', () => void tabAction('tab_history', { label: activeLabel(tab), direction: 'forward' }, `Pestaña ${tab.slot}: adelante.`)],
+    [tab.suspended ? '▶ Reanudar pestaña' : '⏸ Suspender pestaña', () => void tabAction('suspend_tab',
+      { label: tab.label, suspend: !tab.suspended },
+      tab.suspended ? `Pestaña ${tab.slot} reanudada.` : `Pestaña ${tab.slot} suspendida.`)],
+    [tab.muted ? '🔊 Quitar silencio' : '🔇 Silenciar pestaña', () => void tabAction('set_tab_muted',
+      { label: tab.label, muted: !tab.muted },
+      tab.muted ? `Pestaña ${tab.slot} con sonido.` : `Pestaña ${tab.slot} silenciada.`)],
+    ['⧉ Copiar URL', () => {
+      void navigator.clipboard.writeText(activeUrl(tab))
+        .then(() => showMessage(`URL copiada: ${activeUrl(tab)}`, false))
+        .catch(() => showMessage(`URL pestaña ${tab.slot}: ${activeUrl(tab)}`, false));
+    }],
+    ['↗ Abrir en navegador externo', () => {
+      void invoke('open_external', { url: activeUrl(tab) })
+        .then(() => showMessage(`Pestaña ${tab.slot} abierta en el navegador externo.`, false))
+        .catch((error: unknown) => showMessage(String(error), true));
+    }],
+    ['⌫ Borrar cookies y datos', () => void tabAction('clear_tab_data', { label: tab.label },
+      `Datos de la pestaña ${tab.slot} borrados; empieza limpio.`)],
   ];
   actions.forEach(([text, run]) => {
     const btn = document.createElement('button');
@@ -1334,8 +1397,6 @@ function renderHeaders(): void {
 
     const row1 = document.createElement('div');
     row1.className = 'tab-row';
-    const row2 = document.createElement('div');
-    row2.className = 'tab-row tab-nav-row';
     const handle = document.createElement('span');
     handle.className = 'drag-handle';
     handle.textContent = '⠿';
@@ -1464,28 +1525,14 @@ function renderHeaders(): void {
     // v0.8.1: 🪟 ventana independiente, 👥 grupo y 📝 notas viven
     // en el menú Tabs ▾ (acciones del contenedor): el header queda
     // limpio y el nombre completo cabe en columnas angostas.
-    row1.appendChild(
-      headerButton('−', 'Alejar (zoom -)', () =>
-        void tabAction(
-          'set_tab_zoom',
-          { label: tab.label, zoom: tab.zoom - 0.1 },
-          `Zoom pestaña ${tab.slot}: ${Math.round(Math.max(0.5, tab.zoom - 0.1) * 100)}%.`,
-        ),
-      ),
-    );
-    const zoomEl = document.createElement('span');
-    zoomEl.className = 'tab-zoom';
-    zoomEl.textContent = `${Math.round(tab.zoom * 100)}%`;
-    row1.appendChild(zoomEl);
-    row1.appendChild(
-      headerButton('+', 'Acercar (zoom +)', () =>
-        void tabAction(
-          'set_tab_zoom',
-          { label: tab.label, zoom: tab.zoom + 0.1 },
-          `Zoom pestaña ${tab.slot}: ${Math.round(Math.min(2, tab.zoom + 0.1) * 100)}%.`,
-        ),
-      ),
-    );
+    // v0.15 UNA sola fila compacta (40px): número, estado,
+    // nombre legible, chip % uso UNA vez, Tabs UNA vez,
+    // recargar, enfocar, cerrar. Zoom, navegación, URL editable,
+    // suspender, silenciar, copiar/abrir URL y borrar datos
+    // viven en el panel Tabs (acciones del contenedor), sin
+    // duplicar chips ni saturar la franja.
+    row1.appendChild(headerButton('↻', `Recargar pestaña ${tab.slot}`, () =>
+      void tabAction('refresh_tab', { label: activeLabel(tab) }, `Pestaña ${tab.slot} recargada.`)));
     row1.appendChild(
       headerButton(
         isFocused ? '⊞' : '⛶',
@@ -1502,28 +1549,7 @@ function renderHeaders(): void {
           ),
       ),
     );
-    row2.appendChild(
-      headerButton('⌫', `Borrar cookies y datos de la pestaña ${tab.slot}`, () =>
-        void tabAction(
-          'clear_tab_data',
-          { label: tab.label },
-          `Datos de la pestaña ${tab.slot} borrados; empieza limpio.`,
-        ),
-      ),
-    );
-    row2.appendChild(
-      headerButton(tab.suspended ? '▶' : '⏸', tab.suspended ? 'Reanudar pestaña' : 'Suspender pestaña', () =>
-        void tabAction('suspend_tab', { label: tab.label, suspend: !tab.suspended },
-          tab.suspended ? `Pestaña ${tab.slot} reanudada.` : `Pestaña ${tab.slot} suspendida.`),
-      ),
-    );
-    row2.appendChild(
-      headerButton(tab.muted ? '🔊' : '🔇', tab.muted ? 'Quitar silencio' : 'Silenciar pestaña', () =>
-        void tabAction('set_tab_muted', { label: tab.label, muted: !tab.muted },
-          tab.muted ? `Pestaña ${tab.slot} con sonido.` : `Pestaña ${tab.slot} silenciada.`),
-      ),
-    );
-    row2.appendChild(
+    row1.appendChild(
       headerButton('✕', `Cerrar pestaña ${tab.slot} (la sesión se guarda)`, () =>
         void tabAction(
           'close_tab',
@@ -1532,76 +1558,11 @@ function renderHeaders(): void {
         ),
       ),
     );
-
-
-    // v0.6.9: control por contenedor — atrás/adelante/recargar,
-    // URL actual editable (Enter navega solo esta pestaña), copiar,
-    // abrir en navegador externo y estado de sesión/perfil.
-    row2.appendChild(headerButton('←', `Atrás en pestaña ${tab.slot}`, () =>
-      void tabAction('tab_history', { label: activeLabel(tab), direction: 'back' }, `Pestaña ${tab.slot}: atrás.`)));
-    row2.appendChild(headerButton('→', `Adelante en pestaña ${tab.slot}`, () =>
-      void tabAction('tab_history', { label: activeLabel(tab), direction: 'forward' }, `Pestaña ${tab.slot}: adelante.`)));
-    row2.appendChild(headerButton('↻', `Recargar pestaña ${tab.slot}`, () =>
-      void tabAction('refresh_tab', { label: activeLabel(tab) }, `Pestaña ${tab.slot} recargada.`)));
-    const tabUrl = document.createElement('input');
-    tabUrl.type = 'text';
-    tabUrl.className = 'tab-url';
-    tabUrl.value = activeUrl(tab);
-    tabUrl.title = activeUrl(tab);
-    tabUrl.spellcheck = false;
-    tabUrl.autocomplete = 'off';
-    tabUrl.setAttribute('aria-label', `URL de la pestaña ${tab.slot}`);
-    tabUrl.addEventListener('focus', () => tabUrl.select());
-    tabUrl.addEventListener('keydown', (event) => {
-      event.stopPropagation();
-      if (event.key === 'Enter') {
-        const next = tabUrl.value.trim();
-        tabUrl.blur();
-        if (next) {
-          void tabAction('navigate_tab', { label: activeLabel(tab), url: next },
-            `Pestaña ${tab.slot} navegando a ${next}`);
-        }
-      } else if (event.key === 'Escape') {
-        tabUrl.value = activeUrl(tab);
-        tabUrl.blur();
-      }
-    });
-    row2.appendChild(tabUrl);
-    const currentUrl = async (): Promise<string> => {
-      try { return await invoke<string>('get_tab_url', { label: activeLabel(tab) }); }
-      catch { return activeUrl(tab); }
-    };
-    row2.appendChild(headerButton('⧉', `Copiar URL de la pestaña ${tab.slot}`, () => {
-      void currentUrl().then(async (url) => {
-        try {
-          await navigator.clipboard.writeText(url);
-          showMessage(`URL copiada: ${url}`, false);
-        } catch {
-          showMessage(`URL pestaña ${tab.slot}: ${url}`, false);
-        }
-      });
-    }));
-    row2.appendChild(headerButton('↗', `Abrir pestaña ${tab.slot} en el navegador externo`, () => {
-      void currentUrl().then((url) =>
-        invoke('open_external', { url })
-          .then(() => showMessage(`Pestaña ${tab.slot} abierta en el navegador externo.`, false))
-          .catch((error: unknown) => showMessage(String(error), true)));
-    }));
-    // Fila 2 ordenada por categoría: navegación/URL primero, sesión
-    // al final. Orden fijo y explícito (v0.7.1: nada "fuera de su
-    // lugar" aunque cambie el número de botones).
-    {
-      const kids = [...row2.children];
-      const order = [4, 5, 6, 7, 8, 9, 0, 1, 2, 3].filter((i) => i < kids.length); // v0.8.1 sin ℹ (vive en Lista/Herramientas)
-      row2.replaceChildren(...order.map((i) => kids[i]));
-    }
-    row1.setAttribute('aria-label', 'Contenedor: número, nombre, tabs internas y vista');
-    row2.setAttribute('aria-label', 'Contenedor: navegación y URL');
-    header.append(row1, row2);
+    row1.setAttribute('aria-label', 'Contenedor: número, nombre, uso, tabs internas y vista');
+    header.append(row1);
 
     frag.appendChild(header);
-    const footer = buildCellFooter(tab);
-    frag.appendChild(footer);
+    const footer = buildCellFooter(tab); // v0.15 no se monta: sin footer, una fila
     cellCache.set(tab.label, { frame, header, footer });
   });
   headersEl.replaceChildren(frag);
@@ -1714,7 +1675,7 @@ function positionHeaders(): void {
     // encima del chat, sin encime ni flicker de hover.
     const focusedSide = focusedIdx >= 0 && i !== focusedIdx;
     const footerTop = rect.y + rect.h - GAP / 2 - CELL_FOOTER_HEIGHT;
-    const showFooter = visible && !focusedSide && rect.h >= CELL_FOOTER_MIN_CELL_H
+    const showFooter = CELL_FOOTER_HEIGHT > 0 && visible && !focusedSide && rect.h >= CELL_FOOTER_MIN_CELL_H
       && footerTop >= 0 && footerTop + CELL_FOOTER_HEIGHT <= height + 1;
     const footerReserve = !focusedSide && rect.h >= CELL_FOOTER_MIN_CELL_H ? CELL_FOOTER_HEIGHT : 0;
     const headerTop = focusedSide
@@ -1801,10 +1762,19 @@ async function refreshLayoutInner(force = false, forceUrlSync = false): Promise<
   if (layout) { syncPresetControls(layout.preset); syncColumns(layout.columns ?? 0, layout.rows ?? 0); syncRestoreLast(layout.restore_last_window_only ?? true); }
   if (layout) syncGlobalZoom(layout.tabs);
   // v0.6.21: estado colapsado/expandido persistido por ventana.
-  if (!IS_PANEL && !toolkitSyncing && layout
-    && typeof layout.toolkit_collapsed === 'boolean'
-    && layout.toolkit_collapsed !== toolkitCollapsed) {
-    applyToolkit(layout.toolkit_collapsed);
+  // v0.15 topbar mínima por defecto: migración una vez a la
+  // franja de una fila; ▼ Más expande el toolkit completo y esa
+  // elección ya se respeta (persistida por ventana en Rust).
+  if (!IS_PANEL && layout && typeof layout.toolkit_collapsed === 'boolean') {
+    let migrated = true;
+    try {
+      migrated = !!localStorage.getItem('musehub-topbar-v015');
+      if (!migrated) localStorage.setItem('musehub-topbar-v015', '1');
+    } catch { /* ok */ }
+    if (!migrated && !layout.toolkit_collapsed) void setToolkitCollapsed(true);
+    else if (!toolkitSyncing && layout.toolkit_collapsed !== toolkitCollapsed) {
+      applyToolkit(layout.toolkit_collapsed);
+    }
   }
   if (layout?.default_url && document.activeElement !== urlInput && !urlInput.dataset.touched) {
     urlInput.value = layout.default_url;
@@ -4448,11 +4418,11 @@ window.addEventListener('keydown', (event) => {
   // mensaje/búsqueda en esta misma ventana.
   if (key === 'b' || key === 'k') {
     event.preventDefault();
-    if (!IS_PANEL && toolkitCollapsed) void setToolkitCollapsed(false);
+    // v0.15 mensaje/buscar viven en la topbar mínima: sin expandir.
     (key === 'b' ? broadcastTextEl : searchTabEl).focus();
   }
   if (key === 'l') { event.preventDefault(); void toggleList(); }
-  if (key === 'f') { event.preventDefault(); if (!IS_PANEL && toolkitCollapsed) void setToolkitCollapsed(false); searchTabEl.focus(); searchTabEl.select(); }
+  if (key === 'f') { event.preventDefault(); searchTabEl.focus(); searchTabEl.select(); }
   // v0.10.0 atajos: Cmd/Ctrl+1..9 enfoca contenedor N visible.
   if (/^[1-9]$/.test(key)) {
     const tab = visibleTabs()[Number(key) - 1];
@@ -4775,7 +4745,7 @@ if (IS_PANEL) {
  * guarda por ventana en Rust (state.json) y Rust reposiciona los
  * webviews nativos debajo de la franja: nunca tapan el toolkit. */
 const TOOLKIT_EXPANDED_H = 92; // coincide con CONTROL_BAR_EXPANDED en lib.rs
-const TOOLKIT_COLLAPSED_H = 40; // coincide con CONTROL_BAR_COLLAPSED en lib.rs
+const TOOLKIT_COLLAPSED_H = 52; // v0.15 topbar mínima una fila; coincide con CONTROL_BAR_COLLAPSED en lib.rs
 let toolkitCollapsed = false;
 let toolkitSyncing = false;
 function applyToolkit(collapsed: boolean): void {
@@ -4792,14 +4762,15 @@ function applyToolkit(collapsed: boolean): void {
   );
   const btn = document.getElementById('toggle-toolkit');
   if (btn) {
-    btn.textContent = collapsed ? '▼ Expandir' : '▲ Colapsar';
+    btn.textContent = collapsed ? '▼ Más' : '▲ Menos';
     btn.setAttribute('aria-expanded', String(!collapsed));
     btn.title = collapsed
-      ? 'Expandir el toolkit pegado (Cmd/Ctrl+B o K también lo expande)'
-      : 'Colapsar el toolkit pegado a una franja mínima';
+      ? 'Más herramientas: URL, abrir, tamaño, zoom, grupos (Cmd/Ctrl+B o K también expande)'
+      : 'Volver a la topbar mínima de una fila';
   }
-  // La cuadrícula cambió de alto: redibujar headers ya.
-  requestAnimationFrame(() => positionHeaders());
+  // La cuadrícula cambió de alto: redibujar headers ya y el
+  // recorte de la sidebar sigue el nuevo alto de topbar.
+  requestAnimationFrame(() => { positionHeaders(); syncDrawerOverlay(); });
 }
 async function setToolkitCollapsed(collapsed: boolean): Promise<void> {
   applyToolkit(collapsed);
@@ -4814,8 +4785,8 @@ async function setToolkitCollapsed(collapsed: boolean): Promise<void> {
   }
   showMessage(
     collapsed
-      ? 'Toolkit colapsado: franja mínima arriba, ▼ Expandir para volver.'
-      : 'Toolkit expandido.',
+      ? 'Topbar mínima: mensaje, buscar, grupo y cuentas. ▼ Más para el toolkit.'
+      : 'Toolkit completo expandido.',
     false,
   );
 }
@@ -4917,19 +4888,51 @@ function syncDrawerOverlay(): void {
     rect: [r.left, r.top, r.width, r.height],
   }).catch(() => undefined);
 }
-function setDrawer(kind: DrawerKind): void {
+// v0.15 sidebar IZQUIERDA real: visible por defecto con cuentas
+// y estado, colapsable a rail de 60px (avatar + punto de estado),
+// persistida. Settings es temporal a la derecha: al cerrarlo la
+// sidebar vuelve como estaba. Un overlay a la vez para el recorte
+// de webviews (avoid_overlay), como antes.
+let sidebarMode: 'open' | 'rail' = (() => {
+  try { return localStorage.getItem('musehub-sidebar-mode') === 'rail' ? 'rail' : 'open'; }
+  catch { return 'open'; }
+})();
+let settingsOpen = false;
+function syncDrawer(): void {
   if (IS_PANEL) return;
-  drawerOpen = kind;
+  drawerOpen = settingsOpen ? 'settings' : 'sidebar';
   for (const k of ['sidebar', 'settings'] as const) {
     const el = drawerEl(k);
     if (el) el.hidden = drawerOpen !== k;
   }
-  document.getElementById('quick-sidebar')?.setAttribute('aria-expanded', String(drawerOpen === 'sidebar'));
-  document.getElementById('quick-settings')?.setAttribute('aria-expanded', String(drawerOpen === 'settings'));
+  document.body.classList.toggle('sidebar-rail', sidebarMode === 'rail' && !settingsOpen);
+  document.body.classList.toggle('sidebar-open', sidebarMode === 'open' && !settingsOpen);
+  document.getElementById('quick-sidebar')?.setAttribute('aria-expanded', String(sidebarMode === 'open'));
+  document.getElementById('quick-settings')?.setAttribute('aria-expanded', String(settingsOpen));
+  const closeBtn = document.getElementById('sidebar-close');
+  if (closeBtn) {
+    closeBtn.textContent = sidebarMode === 'rail' ? '›' : '‹';
+    closeBtn.title = sidebarMode === 'rail' ? 'Expandir cuentas' : 'Colapsar cuentas a rail';
+    closeBtn.setAttribute('aria-label', closeBtn.title);
+  }
   if (drawerOpen === 'sidebar') renderSidebar();
   if (drawerOpen === 'settings') renderSettings();
-  if (drawerOpen) requestAnimationFrame(syncDrawerOverlay);
-  else void invoke('set_html_overlay', { windowLabel: WINDOW_LABEL, rect: null }).catch(() => undefined);
+  requestAnimationFrame(syncDrawerOverlay);
+}
+function setSidebarMode(mode: 'open' | 'rail'): void {
+  sidebarMode = mode;
+  try { localStorage.setItem('musehub-sidebar-mode', mode); } catch { /* ok */ }
+  settingsOpen = false;
+  syncDrawer();
+}
+function setDrawer(kind: DrawerKind): void {
+  // Compatibilidad: 'settings' abre ajustes, 'sidebar' muestra
+  // cuentas expandidas, null solo cierra ajustes (la sidebar
+  // real no desaparece; se colapsa a rail).
+  if (IS_PANEL) return;
+  if (kind === 'settings') { settingsOpen = true; syncDrawer(); }
+  else if (kind === 'sidebar') setSidebarMode('open');
+  else { settingsOpen = false; syncDrawer(); }
 }
 function sidebarStatus(tab: TabInfo): { key: string; text: string } {
   const st = statusOf(tab);
@@ -5004,14 +5007,24 @@ function renderSidebar(): void {
       : t(`Enfocar ${displayName(tab)}`, `Focus ${displayName(tab)}`);
     b.setAttribute('aria-label', `${name.textContent} — ${status.text}`);
     b.addEventListener('click', () => {
-      setDrawer(null);
+      // v0.15: enfocar sin esconder la sidebar (estado visible).
       void tabAction('set_focus', { label: tab.label }, t(`Enfocado: ${displayName(tab)}`, `Focused: ${displayName(tab)}`));
     });
     return b;
   }));
 }
 function hubTheme(): 'light' | 'dark' {
-  try { return localStorage.getItem('musehub-theme') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
+  // v0.15 claro sand por defecto (morado de acento). Migración
+  // una vez: el oscuro guardado por el default anterior no era
+  // elección; después manda lo que elija en Ajustes.
+  try {
+    if (!localStorage.getItem('musehub-theme-v015')) {
+      localStorage.setItem('musehub-theme-v015', '1');
+      localStorage.setItem('musehub-theme', 'light');
+      return 'light';
+    }
+    return localStorage.getItem('musehub-theme') === 'dark' ? 'dark' : 'light';
+  } catch { return 'light'; }
 }
 function applyHubTheme(theme: 'light' | 'dark'): void {
   document.body.classList.toggle('hub-light', theme === 'light');
@@ -5042,10 +5055,11 @@ function renderSettings(): void {
   }).catch(() => undefined);
 }
 document.getElementById('quick-sidebar')?.addEventListener('click', () =>
-  setDrawer(drawerOpen === 'sidebar' ? null : 'sidebar'));
+  setSidebarMode(sidebarMode === 'open' && !settingsOpen ? 'rail' : 'open'));
 document.getElementById('quick-settings')?.addEventListener('click', () =>
-  setDrawer(drawerOpen === 'settings' ? null : 'settings'));
-document.getElementById('sidebar-close')?.addEventListener('click', () => setDrawer(null));
+  setDrawer(settingsOpen ? null : 'settings'));
+document.getElementById('sidebar-close')?.addEventListener('click', () =>
+  setSidebarMode(sidebarMode === 'rail' ? 'open' : 'rail'));
 document.getElementById('settings-close')?.addEventListener('click', () => setDrawer(null));
 document.getElementById('sidebar-refresh')?.addEventListener('click', () =>
   void refreshStatus(false).then(renderSidebar));
@@ -5059,8 +5073,7 @@ document.getElementById('theme-dark')?.addEventListener('click', () => applyHubT
 document.getElementById('settings-language')?.addEventListener('click', () => { toggleLanguage(); renderSettings(); });
 document.getElementById('settings-broadcast-focus')?.addEventListener('click', () => {
   setDrawer(null);
-  if (toolkitCollapsed) void setToolkitCollapsed(false);
-  broadcastTextEl.focus();
+  broadcastTextEl.focus(); // el mensaje vive en la topbar mínima
 });
 document.getElementById('settings-broadcast-pause')?.addEventListener('click', () => {
   document.getElementById('broadcast-pause')?.click();
@@ -5077,12 +5090,14 @@ document.querySelectorAll<HTMLElement>('[data-settings-go]').forEach((b) => {
 });
 window.addEventListener('resize', syncDrawerOverlay);
 window.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && drawerOpen) {
+  if (event.key === 'Escape' && settingsOpen) {
+    // Solo Settings: la sidebar real no roba Esc a restaurar grid.
     event.stopPropagation();
     setDrawer(null);
   }
 }, true);
 applyHubTheme(hubTheme());
+syncDrawer(); // v0.15 sidebar visible por defecto (o rail guardado)
 
 initTooltips();
 applyLanguage(false);

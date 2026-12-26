@@ -1442,3 +1442,177 @@ body.hub-light .pwa-qr-placeholder{background:repeating-conic-gradient(#f3ead9 0
 body.hub-light button{background:#fffaf0;color:#241d33;border-color:#d9c8a6}
 body.hub-light button.primary{background:#a259ff;color:#fff;border-color:#a259ff}
 body.hub-light input,body.hub-light select,body.hub-light textarea{background:#fffdf7;color:#241d33;border-color:#d9c8a6}
+
+/* ============================================================
+   v0.15 (2026-12-26, captura pésima / no BotArk):
+   - Sidebar izquierda REAL visible por defecto, colapsable a
+     rail 60px con avatar + estado. Settings temporal derecha.
+   - Topbar MÍNIMA una fila (46px + margen = 52 reservados):
+     ☰ Cuentas, marca, mensaje+enviar, buscar, grupo, contador,
+     ⚙, ▼ Más. El toolkit completo (2 filas) solo al expandir.
+   - Toolbar por contenedor UNA fila compacta de 40px en la
+     franja reservada (HEADER 46 - GAP 6), sin footer, sin
+     duplicar chip % uso ni Tabs.
+   - Claro sand por defecto, morado #A259FF de acento.
+   - Tooltip dentro de la franja de 40px, nunca sobre el chat.
+   ============================================================ */
+:root{--control-bar-height:52px}
+body{background:#f3ead9}
+body:not(.hub-light){background:#191830}
+body.hub-light .grid-area{background:#f3ead9}
+body.hub-light .tab-frame{background:#efe4cf}
+body.hub-light .tab-frame::after{color:#6b5f7a}
+body.hub-light .empty{color:#6b5f7a}
+body.hub-light button:focus-visible,body.hub-light input:focus-visible,
+body.hub-light select:focus-visible,body.hub-light textarea:focus-visible{
+  outline:3px solid #a259ff;outline-offset:1px}
+#scrollbar{background:#e9dcc3}
+body:not(.hub-light) #scrollbar{background:#232040}
+#scroll-thumb{background:#a259ff}
+
+/* --- Topbar mínima (toolkit-collapsed = una fila) --- */
+body.toolkit-collapsed .control-bar{
+  height:46px!important;max-height:46px!important;margin:6px 8px 0;
+  padding:4px 8px;gap:6px;flex-direction:row;flex-wrap:nowrap;
+  align-items:center;overflow:hidden!important;border-radius:12px}
+body.toolkit-collapsed .tool-row{display:contents}
+body.toolkit-collapsed .control-bar .cat-label,
+body.toolkit-collapsed .control-bar #url,
+body.toolkit-collapsed .control-bar .buttons,
+body.toolkit-collapsed .control-bar .preset-label,
+body.toolkit-collapsed .control-bar .custom-size,
+body.toolkit-collapsed .control-bar .global-zoom,
+body.toolkit-collapsed .control-bar .scroll-arrows,
+body.toolkit-collapsed .control-bar .group-controls,
+body.toolkit-collapsed .control-bar .quick-actions,
+body.toolkit-collapsed .control-bar .drip-delay,
+body.toolkit-collapsed .control-bar #back-all-tabs,
+body.toolkit-collapsed .control-bar #group-window-select,
+body.toolkit-collapsed .control-bar #open-groups,
+body.toolkit-collapsed .control-bar #toggle-cards,
+body.toolkit-collapsed .control-bar #back-normal,
+body.toolkit-collapsed .control-bar #toggle-list,
+body.toolkit-collapsed .control-bar #open-tools,
+body.toolkit-collapsed .control-bar #refresh-usage,
+body.toolkit-collapsed .control-bar #open-live,
+body.toolkit-collapsed .control-bar #open-more,
+body.toolkit-collapsed .control-bar #language-toggle,
+body.toolkit-collapsed .control-bar #close-all,
+body.toolkit-collapsed .control-bar .subtitle{display:none!important}
+body.toolkit-collapsed #quick-sidebar{order:1;flex:0 0 auto}
+body.toolkit-collapsed .brand{order:2;flex:0 0 auto;display:flex;align-items:center}
+body.toolkit-collapsed .brand h1{font-size:17px;white-space:nowrap}
+body.hub-light .brand h1{color:#241d33}
+body.toolkit-collapsed #broadcast-text{order:3;flex:2 1 220px;min-width:110px}
+body.toolkit-collapsed #broadcast-all{order:4;flex:0 0 auto}
+body.toolkit-collapsed #broadcast-pause,body.toolkit-collapsed #broadcast-cancel,
+body.toolkit-collapsed #broadcast-progress-indicator,
+body.toolkit-collapsed #broadcast-resume,body.toolkit-collapsed #broadcast-discard{order:5;flex:0 0 auto}
+body.toolkit-collapsed #restore-grid{order:6;flex:0 0 auto}
+body.toolkit-collapsed #search-tab{order:7;flex:1 1 150px;min-width:90px}
+body.toolkit-collapsed .search-count{order:8;flex:0 0 auto;font-size:12px}
+body.toolkit-collapsed #group-select{order:9;flex:0 1 160px;min-width:96px}
+body.toolkit-collapsed .message{order:10;flex:0 1 190px;min-width:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.toolkit-collapsed .message:empty{display:none!important}
+body.toolkit-collapsed .status{order:11;flex:0 0 auto;margin-left:0;font-weight:800}
+body.hub-light .status{color:#7c3aed}
+body.toolkit-collapsed #quick-settings{order:12;flex:0 0 auto}
+body.toolkit-collapsed #toggle-toolkit{order:13;flex:0 0 auto}
+body.toolkit-collapsed .control-bar button,
+body.toolkit-collapsed .control-bar input,
+body.toolkit-collapsed .control-bar select{
+  height:36px;min-height:36px!important;padding:0 10px;font-size:13.5px;border-radius:9px}
+body.toolkit-collapsed #quick-settings{width:38px;padding:0}
+@media (max-width:1180px){
+  body.toolkit-collapsed .brand,body.toolkit-collapsed .message{display:none!important}
+  body.toolkit-collapsed .control-bar button,
+  body.toolkit-collapsed .control-bar input,
+  body.toolkit-collapsed .control-bar select{min-height:36px!important;font-size:13.5px}
+}
+@media (max-width:900px){
+  body.toolkit-collapsed #group-select,body.toolkit-collapsed .search-count{display:none!important}
+  body.toolkit-collapsed #quick-sidebar{max-width:42px;overflow:hidden;white-space:nowrap;padding:0 8px}
+}
+
+/* --- Toolkit expandido: 2 filas, sin quick-actions duplicadas --- */
+body:not(.toolkit-collapsed) .quick-actions{display:none!important}
+body:not(.toolkit-collapsed) .control-bar button,
+body:not(.toolkit-collapsed) .control-bar input,
+body:not(.toolkit-collapsed) .control-bar select{
+  min-height:0!important;height:32px;padding:0 8px;font-size:13px}
+body:not(.toolkit-collapsed) #quick-sidebar,
+body:not(.toolkit-collapsed) #quick-settings{
+  flex:0 0 auto;max-width:40px;overflow:hidden;white-space:nowrap;padding:0 9px}
+
+/* --- Sidebar real + rail --- */
+.hub-sidebar{width:min(268px,86vw);top:var(--control-bar-height)}
+.hub-drawer-head button{flex:0 0 auto;min-width:36px;height:36px;padding:0 9px}
+.hub-sidebar .hub-drawer-head span{white-space:normal;line-height:1.35}
+.sidebar-account{min-height:50px;position:relative}
+.sidebar-account .account-name{font-size:14px}
+body.sidebar-rail .hub-sidebar{width:60px}
+body.sidebar-rail .hub-sidebar .hub-drawer-head{justify-content:center;padding:8px 4px}
+body.sidebar-rail .hub-sidebar .hub-drawer-head>div,
+body.sidebar-rail #sidebar-refresh,
+body.sidebar-rail .hub-sidebar .hub-drawer-body h3,
+body.sidebar-rail .sidebar-rooms,
+body.sidebar-rail .hub-sidebar .hub-drawer-foot,
+body.sidebar-rail .sidebar-account .account-main{display:none!important}
+body.sidebar-rail .hub-sidebar .hub-drawer-body{padding:8px 6px}
+body.sidebar-rail .sidebar-account{justify-content:center;padding:6px 2px;min-height:46px}
+body.sidebar-rail .sidebar-account .status-pill{
+  position:absolute;top:4px;right:4px;width:10px;height:10px;
+  padding:0;font-size:0;border-radius:50%;border:2px solid #fbf6ea}
+body.sidebar-rail .status-pill.idle{background:#1f9d66}
+body.sidebar-rail .status-pill.working{background:#e8a100}
+body.sidebar-rail .status-pill.approval{background:#a259ff}
+body.sidebar-rail .status-pill.suspended{background:#8a86a8}
+body.sidebar-rail .status-pill.expired{background:#d92d20}
+body.sidebar-rail .status-pill.unknown{background:#c9c2d9}
+
+/* --- Toolbar contenedor: UNA fila 40px, sin footer --- */
+.cell-footer{display:none!important}
+.tab-header{min-height:40px!important;height:40px;padding:4px 6px;
+  border-radius:8px;justify-content:center}
+body.hub-light .tab-header{background:#fbf6ea;border:1px solid #e3d5ba;
+  border-top:2px solid #a259ff;color:#241d33}
+.tab-header .tab-row{flex:0 0 32px!important;height:32px!important;
+  display:flex;align-items:center;gap:4px;min-width:0;width:100%}
+.tab-row button.tab-btn{width:28px;min-width:28px;height:32px;min-height:32px;
+  padding:0;font-size:13px;border-radius:7px}
+.tab-row button.tabs-menu-btn{width:auto;min-width:56px;height:32px;
+  padding:0 7px;font-size:11.5px}
+body.hub-light .tab-row button.tabs-menu-btn{background:#fffaf0;color:#5b21b6;border-color:#d9c8a6}
+.tab-row button.usage-chip{min-width:44px;height:24px;padding:0 7px;font-size:11.5px}
+body.hub-light .tab-row button.usage-chip{background:#fffaf0;color:#5b21b6;border-color:#d9c8a6}
+.tab-row input.tab-pos{width:28px;height:32px;min-height:32px;padding:0;text-align:center}
+.tab-row .tab-title{font-size:14px;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.tab-header.narrow .drag-handle{display:none}
+.tab-header.narrow2 input.tab-pos,.tab-header.narrow2 .drag-handle{display:none}
+.tabs-menu-url{flex:1 1 auto;min-width:0;height:38px}
+@media (max-width:1180px){
+  .tab-header .tab-row{flex:0 0 32px!important;height:32px!important}
+  .tab-row button.tab-btn{width:30px;min-width:30px;height:32px;min-height:32px}
+  .tab-row button.tabs-menu-btn{width:auto;min-width:56px;height:32px}
+  .tab-row button.usage-chip{height:26px;min-width:46px}
+  .tab-row input.tab-pos{width:30px;height:32px}
+  .tab-row .tab-title{font-size:14px}
+}
+
+/* Tooltip en la franja de 40px: 2 líneas caben, cero chat tapado */
+#hub-tooltip.in-band{font-size:12px;line-height:1.2;padding:3px 8px;
+  max-width:min(340px,90vw)}
+body.hub-light #hub-tooltip{background:#241d33;color:#fff;border-color:#a259ff}
+
+/* Sand en vistas que conviven con la cuadrícula */
+body.hub-light #cards-overlay{background:#f3ead9}
+body.hub-light .view-toolbar{background:#f3ead9}
+body.hub-light .bot-card{background:#fffaf0;color:#241d33}
+body.hub-light .bot-card small{color:#7c3aed}
+body.hub-light .list-panel{background:#fbf6ea!important;color:#241d33}
+body.hub-light .link-dialog-box{background:#fbf6ea;color:#241d33}
+body.hub-light .tabs-menu{background:#fbf6ea;color:#241d33}
+body.hub-light .tabs-menu-head{color:#7c3aed}
+body.hub-light .tabs-menu-pick{background:#fffaf0;color:#241d33;border-color:#e3d5ba}

@@ -1,6 +1,6 @@
 // Simulación layout toolbar (Damian 2026-12-26): por fila va
 // página del navegador ARRIBA, abajo espacio muerto con toolbar
-// FIJO ahí (header 94 + footer 44 = franja reservada 138), abajo
+// FIJO ahí (v0.15 header una fila 46, sin footer = franja 46), abajo
 // el siguiente contenedor. Sin tooltip overlay encima del chat,
 // sin encime ni flicker. Header chip % (radiosfbl 10%) y Tabs
 // una sola vez, sin duplicar en footer.
@@ -30,7 +30,7 @@ assert.doesNotMatch(main, /\['usage', '%', '% Uso'/);
 console.log('OK código: página arriba, franja abajo, tooltip en franja, sin duplicados');
 
 // Geometría espejo (constantes reales)
-const GAP = 6, HEADER = 94, FOOTER = 44, BAR = 92;
+const GAP = 6, HEADER = 46, FOOTER = 0, BAR = 52;
 function layout(cols, rows, W, H, scrollRows = 0) {
   const areaH = H - BAR, cellW = W / cols, cellH = areaH / Math.min(rows, 2);
   const cells = [];
@@ -66,11 +66,11 @@ for (const [name, cols, rows, W, H, scroll] of [
 }
 // Tooltip en franja: nunca toca página propia ni vecina
 {
-  const band = { left: 500, right: 900, top: 700, bottom: 788 }; // toolbar celda centro
-  const tipW = 340, tipH = 40;
+  const band = { left: 500, right: 900, top: 700, bottom: 740 }; // toolbar una fila 40
+  const tipW = 340, tipH = 36;
   for (const btnX of [510, 700, 890]) {
     const left = Math.max(band.left + 2, Math.min(Math.max(band.left + 2, band.right - tipW - 2), btnX - tipW / 2));
-    const top = Math.max(band.top + 2, Math.min(band.bottom - tipH - 2, band.top + (88 - tipH) / 2));
+    const top = Math.max(band.top + 2, Math.min(band.bottom - tipH - 2, band.top + (40 - tipH) / 2));
     assert.ok(left >= band.left && left + tipW <= band.right, 'tooltip sobre vecino');
     assert.ok(top >= band.top && top + tipH <= band.bottom, 'tooltip sobre chat');
   }
