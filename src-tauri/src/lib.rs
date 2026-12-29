@@ -6825,7 +6825,7 @@ async fn check_tabs_status(
             let sender = tx.clone();
             let key = tab.label.clone();
             let _ = wv.eval_with_callback(STATUS_JS, move |raw| {
-                let _ = sender.send((key, parse_eval_string(&raw)));
+                let _ = sender.send((key.clone(), parse_eval_string(&raw)));
             });
             out.push(st);
         }
