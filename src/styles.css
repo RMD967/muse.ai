@@ -1808,3 +1808,87 @@ body:not(.hub-light) .approval-row{background:#ffffff14}
 .approval-loop{display:flex;gap:7px;align-items:center;font-size:12px;margin-top:7px;cursor:pointer}
 body.sidebar-rail .approval-queue,body.sidebar-rail .approval-note{display:none}
 @media (max-width:899px){body:not(.panel-window) .approval-queue{display:none}}
+
+/* ============================================================
+   v0.20 DISEÑO: toolbar izquierda compacta y bonita, grid limpia
+   sin encimes, estados legibles de un vistazo (Damian video
+   v0.19: toolbar enorme empujaba aprobaciones, controles
+   recortados, franjas encimadas). Sidebar = columna flex con
+   alturas acotadas: head / toolbar (scroll propio, máx 34vh) /
+   cuerpo (aprobaciones sticky + rooms + cuentas, scroll) / pie.
+   Aprobaciones SIEMPRE visible sin scroll infinito.
+   ============================================================ */
+.hub-sidebar{display:flex;flex-direction:column;overflow:hidden;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+.hub-sidebar .hub-drawer-head{flex:0 0 auto;padding:8px 10px;min-height:0}
+.hub-sidebar .hub-drawer-head strong{font-size:14px;letter-spacing:.2px}
+.hub-sidebar .hub-drawer-head span{display:block;font-size:11px;line-height:1.35;opacity:.85}
+body:not(.panel-window) .left-toolbar{flex:0 1 auto;max-height:34vh;min-height:0;
+  overflow-y:auto;overflow-x:hidden;padding:7px 8px;gap:5px;
+  border-bottom:1px solid #a259ff44;scrollbar-width:thin}
+.left-toolbar .tool-row{gap:4px!important}
+.left-toolbar button,.left-toolbar select,.left-toolbar input{
+  min-height:26px;font-size:11.5px;line-height:1.15;padding:3px 7px;
+  border-radius:8px;box-sizing:border-box;max-width:100%}
+.left-toolbar input[type="text"],.left-toolbar #url,.left-toolbar #search-tab,
+.left-toolbar #broadcast-text{min-height:28px;font-size:12px}
+.left-toolbar .cat-label{font-size:9.5px;font-weight:800;letter-spacing:.12em;
+  text-transform:uppercase;color:#a259ff;flex:1 1 100%;margin-top:2px}
+.left-toolbar button.primary,#approval-accept-all{background:#a259ff;color:#fff;
+  border-color:#a259ff;font-weight:700}
+.left-toolbar button:hover{border-color:#a259ff}
+.hub-sidebar .hub-drawer-body{flex:1 1 auto;min-height:0;overflow-y:auto;
+  overflow-x:hidden;padding:8px;scrollbar-width:thin}
+.hub-sidebar .hub-drawer-body h3{font-size:11px;font-weight:800;
+  letter-spacing:.1em;text-transform:uppercase;margin:10px 2px 5px;opacity:.75}
+.hub-sidebar .hub-drawer-foot{flex:0 0 auto;padding:7px 8px;display:flex;gap:6px}
+.hub-sidebar .hub-drawer-foot button{flex:1;min-height:30px;font-size:12px;border-radius:8px}
+/* Aprobaciones sticky: visible siempre al abrir sidebar */
+.approval-queue{position:sticky;top:0;z-index:3;margin:0 0 4px;padding:8px;
+  border:1.5px solid #a259ff;border-radius:12px;background:#a259ff14}
+body.hub-light .approval-queue{background:#f3eaff}
+body:not(.hub-light) .approval-queue{background:#2a2148}
+.approval-queue h3{margin:0 0 6px;font-size:12.5px;letter-spacing:.06em;text-transform:uppercase}
+.approval-list{max-height:180px}
+.approval-actions button{min-height:28px;font-size:12px;border-radius:8px;padding:4px 10px}
+.approval-loop{font-size:11.5px;line-height:1.3}
+.approval-note{font-size:10.5px;line-height:1.35}
+/* Cuentas/rooms: filas densas, estado de un vistazo */
+.sidebar-accounts{max-height:none;overflow:visible}
+.sidebar-account{min-height:38px;padding:4px 7px;gap:7px;border-radius:10px}
+.sidebar-account .bot-avatar{width:28px;height:28px;flex:0 0 28px}
+.sidebar-account .account-name{font-size:12.5px;font-weight:650;line-height:1.2;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sidebar-account .account-meta{font-size:10.5px;line-height:1.2;opacity:.75;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sidebar-room{min-height:30px;padding:4px 8px;border-radius:9px;font-size:12px}
+.status-pill{font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;white-space:nowrap}
+.status-pill.idle{background:#d9f5e6;color:#0b6b43}
+.status-pill.working{background:#fff0c2;color:#8a5a00}
+.status-pill.approval{background:#a259ff;color:#fff}
+.status-pill.suspended{background:#e6e2f2;color:#5b5578}
+.status-pill.expired{background:#ffdfe5;color:#a1122a}
+.status-pill.unknown{background:#ece8fb;color:#4c4480}
+body:not(.hub-light) .status-pill.idle{background:#123b2e;color:#7ee2b8}
+body:not(.hub-light) .status-pill.working{background:#3d2c05;color:#ffd166}
+body:not(.hub-light) .status-pill.suspended{background:#33304d;color:#c9c2e8}
+body:not(.hub-light) .status-pill.unknown{background:#322d5e;color:#b9b4d9}
+/* Grid limpia: marco + franja toolbar de celda con fondo propio,
+   nunca texto flotando sobre el webview vecino */
+.grid-area{background:#efe6d4}
+body:not(.hub-light) .grid-area{background:#17142e}
+.tab-frame{border:1px solid #a259ff55;border-radius:10px;box-sizing:border-box}
+.tab-header{height:40px!important;min-height:40px!important;padding:4px 7px;
+  border-radius:0 0 9px 9px;box-sizing:border-box;overflow:hidden!important;
+  background:#fbf6ea;border-top:1px solid #a259ff66;color:#241d3f}
+body:not(.hub-light) .tab-header{background:#221d42;color:#efeaff}
+.tab-header .tab-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+/* Rail: solo iconos cortos, nada recortado a medias */
+body.sidebar-rail .left-toolbar{max-height:42vh;padding:6px 4px;align-items:center}
+body.sidebar-rail .left-toolbar button{width:42px;min-width:42px;min-height:30px;
+  padding:3px 1px;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.sidebar-rail .left-toolbar select,body.sidebar-rail .left-toolbar input{display:none!important}
+body.sidebar-rail .approval-queue{display:none}
+@media (max-width:899px){body:not(.panel-window) .left-toolbar{max-height:42vh}
+  body:not(.panel-window) .left-toolbar button{width:42px;min-width:42px;font-size:10px}
+  body:not(.panel-window) .left-toolbar select,body:not(.panel-window) .left-toolbar input{display:none!important}}

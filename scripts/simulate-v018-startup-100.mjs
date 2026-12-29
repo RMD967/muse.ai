@@ -13,12 +13,12 @@ const ok = (name, cond, extra = '') => {
 };
 // Constantes reales en código
 ok('startup-una-ventana', lib.includes('UNA sola ventana, el grupo correcto'));
-ok('cap-visibles-6', lib.includes('let startup_cap = if safe_mode { 4 } else { 6 }'));
-ok('pausa-spawn-900', /total > 15 \{\s*900/.test(lib));
+ok('cap-todas-29-v020', lib.includes('let startup_cap = if safe_mode { 4 } else { usize::MAX }'));
+ok('pausa-spawn-350-v020', /total > 15 \{\s*350/.test(lib));
 ok('pausa-dormido-200', lib.includes('BOOT_SPLASH_MIN_TABS { 200 }'));
 ok('shell-150ms', lib.includes('from_millis(150)'));
-ok('wake-700ms', lib.includes('from_millis(700)'));
-ok('splash-revela-visibles', lib.includes('reveal_total'));
+ok('wake-350ms-v020', lib.includes('from_millis(350)'));
+ok('splash-total-real-v020', lib.includes('boot_begin(app, window_label, total)'));
 ok('avatar-cache', main.includes('musehub-avatar-cache-v018'));
 ok('sin-XX', main.includes('return String(posOf(tab))'));
 ok('lista-chats-dedupe', main.includes('seenTabs'));

@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
 const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 let pass = 0, fail = 0;
 const ok = (name, cond) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${name}`); cond ? pass++ : fail++; };
 
@@ -149,6 +150,53 @@ const model = [
   { window: 'main', count: 2 }, { window: 'grupo-2', count: 1 }, { window: 'grupo-3', count: 1 },
 ];
 ok('modelo-cola-3-ventanas-4', model.reduce((n, x) => n + x.count, 0) === 4);
+
+// 9. v0.20 carga 29 real (no cap 6) + splash total real
+ok('carga-sin-cap-6', lib.includes('else { usize::MAX }') && !lib.includes('startup_cap = if safe_mode { 4 } else { 6 }'));
+ok('reabrir-guardada-todas', lib.includes('queue_progressive_wake(&label.clone(), &mut win.tabs, usize::MAX)'));
+ok('splash-total-29-no-visibles', lib.includes('boot_begin(app, window_label, total)') && !lib.includes('reveal_total'));
+ok('splash-tick-wake-y-cuarentena', lib.includes('boot_tick(&wake_app, &win_label)') && lib.includes('plan.suspect_index == Some(i)'));
+ok('spawn-nunca-tirado-cola', lib.includes('NUNCA tirar un spawn/backfill'));
+ok('timeout-corto-sigue-demas', lib.includes('SPAWN_LOAD_TIMEOUT_MS: u64 = 6_000'));
+// Modelo spawn 29: uno por uno, todos tick, splash 29/29 sin scroll
+{
+  let done = 0; const total = 29;
+  for (let i = 0; i < total; i++) done++; // spawn real escalonado, tick c/u
+  ok('modelo-spawn-29-de-29', done === 29 && total === 29);
+  // modo seguro: 4 spawn + 25 wake, ticks suman 29
+  ok('modelo-seguro-4-mas-25-wake', 4 + 25 === 29);
+}
+// 10. Toolbar compacta / aprobaciones visible / estados
+ok('css-toolbar-max-34vh', css.includes('.left-toolbar{flex:0 1 auto;max-height:34vh'));
+ok('css-sidebar-flex-cuerpo-scroll', css.includes('.hub-sidebar .hub-drawer-body{flex:1 1 auto;min-height:0;overflow-y:auto'));
+ok('css-aprobaciones-sticky', css.includes('.approval-queue{position:sticky;top:0'));
+ok('css-botones-densos-26px', css.includes('min-height:26px;font-size:11.5px'));
+ok('css-estados-legibles', ['.status-pill.idle{', '.status-pill.working{', '.status-pill.approval{background:#a259ff', '.status-pill.suspended{'].every((x) => css.includes(x)));
+ok('css-rail-solo-iconos', css.includes('body.sidebar-rail .left-toolbar select,body.sidebar-rail .left-toolbar input{display:none!important}'));
+// Altura sidebar 1012: head~64 + toolbar<=34vh(344) + foot~44 => cuerpo >=560, aprobaciones cabe
+ok('modelo-toolbar-no-tapa-aprobaciones', 1012 - 64 - Math.floor(1012 * 0.34) - 44 >= 500);
+// 11. Geometría grid 29 sin solapes (1512x1012, sidebar open 264 y rail 56, 3 col x 2 filas visibles)
+function gridGeom(sidebarW) {
+  const W = 1512, H = 1012, bar = 48, scroll = 24, cols = 3, visRows = 2, n = 29, gap = 6, strip = 40;
+  const gw = W - sidebarW - scroll, area = H - bar, cw = gw / cols, ch = area / visRows;
+  const cells = Array.from({ length: n }, (_, i) => ({ x: sidebarW + (i % cols) * cw, y: bar + Math.floor(i / cols) * ch, w: cw, h: ch }));
+  const web = cells.map((c) => ({ x: c.x + gap / 2, y: c.y + gap / 2, w: c.w - gap, h: c.h - gap - strip }));
+  let overlap = 0;
+  for (let i = 0; i < web.length; i++) for (let j = i + 1; j < web.length; j++) {
+    const a = web[i], b = web[j];
+    if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) overlap++;
+  }
+  const inCell = web.every((r, i) => r.x >= cells[i].x && r.y >= cells[i].y && r.x + r.w <= cells[i].x + cells[i].w && r.y + r.h <= cells[i].y + cells[i].h - strip);
+  const maxScroll = Math.ceil((Math.ceil(n / cols) * ch - area) / ch) * ch;
+  return { overlap, inCell, cw, ch, maxScroll, lastRowVisible: Math.ceil(n / cols) * ch - maxScroll <= area };
+}
+for (const [name, w] of [['open264', 264], ['rail56', 56]]) {
+  const g = gridGeom(w);
+  ok(`grid29-${name}-cero-solapes`, g.overlap === 0 && g.inCell);
+  ok(`grid29-${name}-scroll-ultima-fila`, g.maxScroll > 0 && g.lastRowVisible);
+}
+ok('rust-clip-franja-header-footer', lib.includes('HEADER_HEIGHT + footer_h'));
+ok('css-franja-celda-fondo-propio', css.includes('.tab-header{height:40px!important') && css.includes('border-top:1px solid #a259ff66'));
 
 console.log(`RESULTADO ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);

@@ -1512,7 +1512,16 @@ fn enqueue_heavy(key: &str, job: impl FnOnce() + Send + 'static) {
         if let Ok(mut q) = lock.lock() {
             q.retain(|(k, _)| k != key);
             // Tope cola: uso frenético no acumula trabajo infinito.
-            while q.len() >= 12 { q.pop_front(); }
+            // v0.20 NUNCA tirar un spawn/backfill encolado: su hilo
+            // espera done_rx y tirarlo = 20 s de stall por contenedor
+            // (carga 29 se veía detenida en 6). Solo se descartan
+            // trabajos reemplazables (relayout/status/etc).
+            while q.len() >= 12 {
+                match q.iter().position(|(k, _)| !k.starts_with("spawn:") && !k.starts_with("spawn-backfill:")) {
+                    Some(pos) => { q.remove(pos); }
+                    None => break,
+                }
+            }
             q.push_back((key.to_string(), Box::new(job)));
             cv.notify_one();
         }
@@ -2150,7 +2159,10 @@ fn clip_to_cell(
     window_height: f64,
 ) -> Option<(f64, f64, f64, f64)> {
     let cell_top = cell.y - geom.scroll_y;
-    let strip_h = if cell.focused_side { 0.0 } else { HEADER_HEIGHT };
+    // v0.20 misma franja que webview_rect (header+footer): el clip
+    // duro nunca deja el webview meterse en la franja del vecino.
+    let footer_h = if cell.focused_side || cell.h < CELL_FOOTER_MIN_CELL_H { 0.0 } else { CELL_FOOTER_HEIGHT };
+    let strip_h = if cell.focused_side { 0.0 } else { HEADER_HEIGHT + footer_h };
     let cx = geom.grid_x + cell.x + GAP / 2.0;
     let cy = geom.bar_h + cell_top.max(0.0) + GAP / 2.0;
     let cr = geom.grid_x + cell.x + cell.w - GAP / 2.0;
@@ -2980,7 +2992,7 @@ fn popup_response(
 /// contenido. Al completar la tanda el checkpoint se borra y el
 /// siguiente arranque limpio vuelve a intentar todos (incluido el
 /// sospechoso, que mientras tanto se puede despertar a mano ▶).
-const SPAWN_LOAD_TIMEOUT_MS: u64 = 10_000;
+const SPAWN_LOAD_TIMEOUT_MS: u64 = 6_000; // v0.20 timeout corto: si no reportó carga se sigue con el siguiente, no se traba la tanda
 const SPAWN_DORMANT_LOAD_TIMEOUT_MS: u64 = 0; // v0.19 dormidos no esperan carga
 
 /// Registro de carga terminada por webview (on_page_load Finished).
@@ -3389,11 +3401,11 @@ fn spawn_pause_ms(total: usize) -> u64 {
     // compuerta global + esperar carga del anterior, no dormir
     // 3 s extra por contenedor (29 x 3 s + wake = minutos).
     if total > 30 {
-        1_200
+        450
     } else if total > 15 {
-        900
+        350
     } else if total >= BOOT_SPLASH_MIN_TABS {
-        600
+        300
     } else {
         250
     }
@@ -3624,8 +3636,10 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
     // todo estabilizó.
     // v0.18: el splash revela al cargar los visibles (no
     // suspendidos); los placeholders dormidos no bloquean.
-    let reveal_total = tabs.iter().filter(|t| !t.suspended).count().max(1);
-    boot_begin(app, window_label, reveal_total);
+    // v0.20 splash X de TOTAL real (29), no solo visibles/cap:
+    // tick por contenedor que carga real, despierta en wake/backfill
+    // o queda en cuarentena; nunca "5 de 6" con 29 cuentas.
+    boot_begin(app, window_label, total);
     let handle = app.clone();
     let label = window_label.to_string();
     let tabs: Vec<TabInfo> = tabs.to_vec();
@@ -3729,7 +3743,7 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                     }
                 }
             }
-            if !dormant && !tab.suspended {
+            if (!dormant && !tab.suspended) || plan.suspect_index == Some(i) {
                 boot_tick(&handle, &label);
             }
         }
@@ -3757,6 +3771,7 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                     }
                 }
                 wake_one_queued(&handle, &label, tab, total);
+                boot_tick(&handle, &label);
                 if let Some(ck) = checkpoint.as_mut() {
                     ck.in_flight = None;
                     ck.backfill_next = pos + 1;
@@ -4061,7 +4076,7 @@ fn launch_wake_queue(app: &AppHandle, wake_queue: Vec<(String, String, String)>)
             if wake_app.get_webview(&tab.active_label()).is_none() {
                 // Placeholder aún naciendo: esperar y reintentar,
                 // sin marcar despierto (antes quedaba blank para siempre).
-                std::thread::sleep(std::time::Duration::from_millis(750));
+                std::thread::sleep(std::time::Duration::from_millis(400));
                 continue;
             }
             tab.suspended = false;
@@ -4115,7 +4130,8 @@ fn launch_wake_queue(app: &AppHandle, wake_queue: Vec<(String, String, String)>)
                 ),
             );
             drop(_gate);
-            std::thread::sleep(std::time::Duration::from_millis(700)); // v0.18 wake lazy rápido, uno por uno
+            boot_tick(&wake_app, &win_label); // v0.20 splash avanza también en wake, cargue o timeout
+            std::thread::sleep(std::time::Duration::from_millis(350)); // v0.20 wake uno por uno, pausa corta
             break;
           }
         }
@@ -8710,7 +8726,7 @@ fn open_saved_window_inner(
             .find(|w| w.label == label)
             .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
         if !already_spawned {
-            wake_queue = queue_progressive_wake(&label.clone(), &mut win.tabs, 6);
+            wake_queue = queue_progressive_wake(&label.clone(), &mut win.tabs, usize::MAX); // v0.20 reabrir guardada: todas real escalonadas
         }
         win.clone()
     };
@@ -10892,7 +10908,7 @@ pub fn run() {
             // pestañas (8 en modo seguro) cargan al abrir; el resto
             // nace suspendido y se despierta solo, 1 cada 5s desde
             // los 20s. Restaurar 50 muse.ai a la vez crasheaba.
-            let startup_cap = if safe_mode { 4 } else { 6 }; // v0.18 visibles primero, resto placeholder lazy
+            let startup_cap = if safe_mode { 4 } else { usize::MAX }; // v0.20 TODAS cargan real escalonadas (29/29), sin cap 6; solo modo seguro tras crash limita y el resto despierta en cola
             // Solo se suspende en ventanas que SE VAN A ABRIR: antes
             // el cap mutaba también ventanas dormidas y el persist
             // del wake les dejaba pestañas suspendidas guardadas.
