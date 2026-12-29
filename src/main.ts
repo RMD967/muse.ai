@@ -503,6 +503,11 @@ interface TabStatus {
   approval?: boolean;
   approval_safe?: boolean;
   approval_detail?: string;
+  window_label?: string;
+  window_title?: string;
+  approval_count?: number;
+  approval_safe_count?: number;
+  approval_kind?: string;
   expired: boolean;
   email: string;
   account: string;
@@ -4252,7 +4257,13 @@ const busyBefore = new Map<string, boolean>();
 async function refreshStatus(showPanel: boolean): Promise<void> {
   try {
     const statuses = await invoke<TabStatus[]>('check_tabs_status', { windowLabel: WINDOW_LABEL });
+    // v0.20: statuses trae TODAS las ventanas; la cola es global.
     for (const st of statuses) statusByLabel.set(st.label, st);
+    // attempted se limpia cuando la tarjeta desaparece.
+    for (const key of [...approvalAttempted]) {
+      const label = key.split('|')[0];
+      if (!statusByLabel.get(label)?.approval) approvalAttempted.delete(key);
+    }
     for (const st of statuses) {
       if (busyBefore.get(st.label) && !st.busy && !st.suspended) {
         showMessage(`✅ ${st.name || `Pestaña ${st.slot}`} terminó.`, false);
@@ -4268,7 +4279,7 @@ async function refreshStatus(showPanel: boolean): Promise<void> {
       const head = document.createElement('tr');
       head.innerHTML = '<th>#</th><th>Cuenta</th><th>Estado</th><th>Composer</th><th>Sesión</th>';
       table.appendChild(head);
-      for (const st of statuses) {
+      for (const st of statuses.filter((x) => !x.window_label || x.window_label === WINDOW_LABEL)) {
         const row = document.createElement('tr');
         const state = st.suspended ? '⏸ suspendida' : st.busy ? '⏳ trabajando' : st.expired ? '⚠️ caducada?' : 'libre';
         const cells = [String(st.slot), st.name || st.account || st.email || st.host || '-', state,
@@ -5047,17 +5058,42 @@ let approvalAutoLoop = false;
 let approvalLoopTimer: number | undefined;
 const approvalAttempted = new Set<string>();
 let approvalAccepting = false;
-function approvalQueue(): { tab: TabInfo; st: TabStatus }[] {
-  return (layout?.tabs ?? [])
-    .map((tab) => ({ tab, st: statusByLabel.get(tab.label) }))
-    .filter((x): x is { tab: TabInfo; st: TabStatus } => !!x.st?.approval && !x.tab.suspended)
-    .sort((a, b) => posOf(a.tab) - posOf(b.tab));
+interface ApprovalItem { st: TabStatus; tab?: TabInfo; name: string; count: number; safeCount: number }
+function approvalQueue(): ApprovalItem[] {
+  // v0.20: TODAS las ventanas/cuentas desde statusByLabel (Rust
+  // escanea was_open), no solo layout.tabs de esta ventana.
+  const seen = new Set<string>();
+  return [...statusByLabel.values()]
+    .filter((st) => st.approval && !st.suspended && !seen.has(st.label) && (seen.add(st.label), true))
+    .sort((a, b) => (a.window_label ?? '').localeCompare(b.window_label ?? '') || a.slot - b.slot)
+    .map((st) => {
+      const tab = (layout?.tabs ?? []).find((x) => x.label === st.label);
+      return {
+        st, tab,
+        name: tab ? displayName(tab) : (st.name || st.account || st.email || st.label),
+        count: Math.max(1, st.approval_count ?? 1),
+        safeCount: st.approval_safe_count ?? (st.approval_safe ? 1 : 0),
+      };
+    });
+}
+function approvalTotal(): number {
+  return approvalQueue().reduce((n, x) => n + x.count, 0);
+}
+function approvalKindLabel(st: TabStatus): string {
+  const kinds = (st.approval_kind ?? '').split(',').filter(Boolean);
+  const map: Record<string, string> = {
+    'use-browser': t('Needs review · Use browser', 'Needs review · Use browser'),
+    review: t('A task needs review · Review', 'A task needs review · Review'),
+    permission: t('Permiso', 'Permission'),
+    always: t('Always (manual)', 'Always (manual)'),
+  };
+  return kinds.map((k) => map[k] ?? k).join(' + ') || t('Aprobación', 'Approval');
 }
 async function acceptApprovals(onlySafe = true): Promise<void> {
   if (approvalAccepting) return;
-  const queue = approvalQueue().filter(({ tab, st }) =>
-    (!onlySafe || st.approval_safe)
-    && !approvalAttempted.has(`${tab.label}|${st.approval_detail ?? ''}`));
+  const queue = approvalQueue().filter(({ st }) =>
+    (!onlySafe || (st.approval_safe_count ?? 0) > 0 || st.approval_safe)
+    && !approvalAttempted.has(`${st.label}|${st.approval_detail ?? ''}|${st.approval_count ?? 1}`));
   if (!queue.length) {
     showMessage(t('Sin aprobaciones seguras en cola. Las inciertas se aprueban a mano en su contenedor.', 'No safe approvals queued. Uncertain ones are approved manually in their container.'), false);
     return;
@@ -5065,13 +5101,16 @@ async function acceptApprovals(onlySafe = true): Promise<void> {
   approvalAccepting = true;
   let clicked = 0; const skipped: string[] = [];
   try {
-    for (const { tab, st } of queue) {
-      approvalAttempted.add(`${tab.label}|${st.approval_detail ?? ''}`);
+    for (const { st, name } of queue) {
+      approvalAttempted.add(`${st.label}|${st.approval_detail ?? ''}|${st.approval_count ?? 1}`);
       try {
-        const r = await invoke<string>('approve_tab', { windowLabel: WINDOW_LABEL, label: tab.label });
-        if (r.startsWith('clicked')) clicked += 1; else skipped.push(`${displayName(tab)}: ${r}`);
-      } catch (e) { skipped.push(`${displayName(tab)}: ${String(e)}`); }
-      await new Promise((res) => window.setTimeout(res, 900)); // cooldown entre tarjetas
+        const r = await invoke<string>('approve_tab', { windowLabel: st.window_label || WINDOW_LABEL, label: st.label });
+        const m = /^clicked:(\d+)/.exec(r);
+        if (m) clicked += Number(m[1]);
+        else if (r.startsWith('clicked')) clicked += 1;
+        else skipped.push(`${name}: ${r}`);
+      } catch (e) { skipped.push(`${name}: ${String(e)}`); }
+      await new Promise((res) => window.setTimeout(res, 900)); // cooldown entre contenedores
     }
   } finally { approvalAccepting = false; }
   showMessage(t(
@@ -5087,7 +5126,7 @@ function setApprovalAutoLoop(on: boolean): void {
   const toggle = document.getElementById('approval-auto-loop') as HTMLInputElement | null;
   if (toggle) toggle.checked = on;
   if (!on) { showMessage(t('Auto-aprobación apagada.', 'Auto-approval off.'), false); return; }
-  showMessage(t('Auto-aprobación ON: busca tarjetas de permiso seguras y acepta una vez cada una. Pago/login/2FA/borrado nunca.', 'Auto-approval ON: finds safe permission cards, accepts each once. Payment/login/2FA/delete never.'), false);
+  showMessage(t('Auto-aprobación ON: busca en todas las ventanas tarjetas Needs review/permiso seguras y acepta una vez cada una. Pago/password/2FA/borrado nunca.', 'Auto-approval ON: finds safe permission cards, accepts each once. Payment/login/2FA/delete never.'), false);
   const tick = async (): Promise<void> => {
     if (!approvalAutoLoop || document.hidden || bootVisible) return;
     await refreshStatus(false).catch(() => undefined);
@@ -5104,9 +5143,9 @@ function renderApprovalQueue(): void {
   if (!host || !list) return;
   const queue = approvalQueue();
   host.hidden = false; // siempre visible: Damian pidió ver la cola
-  if (count) count.textContent = String(queue.length);
+  if (count) count.textContent = String(queue.reduce((n, x) => n + x.count, 0));
   const acceptAll = document.getElementById('approval-accept-all') as HTMLButtonElement | null;
-  if (acceptAll) acceptAll.disabled = !queue.some(({ st }) => st.approval_safe);
+  if (acceptAll) acceptAll.disabled = !queue.some(({ safeCount }) => safeCount > 0);
   if (!queue.length) {
     const empty = document.createElement('p');
     empty.className = 'approval-empty';
@@ -5114,29 +5153,37 @@ function renderApprovalQueue(): void {
     list.replaceChildren(empty);
     return;
   }
-  list.replaceChildren(...queue.map(({ tab, st }) => {
+  list.replaceChildren(...queue.map(({ st, tab, name, count: n, safeCount }) => {
     const row = document.createElement('div');
-    row.className = `approval-row${st.approval_safe ? ' safe' : ' manual'}`;
+    row.className = `approval-row${safeCount > 0 ? ' safe' : ' manual'}`;
     const main = document.createElement('span'); main.className = 'account-main';
-    const name = document.createElement('span'); name.className = 'account-name';
-    name.textContent = `${posOf(tab)}. ${displayName(tab)}`;
+    const nameEl = document.createElement('span'); nameEl.className = 'account-name';
+    nameEl.textContent = `${name}${n > 1 ? ` ×${n}` : ''}`;
+    nameEl.title = st.approval_detail || nameEl.textContent;
     const meta = document.createElement('span'); meta.className = 'account-meta';
-    meta.textContent = st.approval_safe
-      ? t('Permiso seguro: se puede aceptar aquí', 'Safe permission: can accept here')
-      : t(`Manual en su chat (${st.approval_detail || 'incierto'})`, `Manual in its chat (${st.approval_detail || 'uncertain'})`);
-    main.append(name, meta);
+    const win = st.window_label && st.window_label !== WINDOW_LABEL
+      ? ` · ${t('ventana', 'window')} ${st.window_title || st.window_label}` : '';
+    meta.textContent = `${approvalKindLabel(st)}${win} · ${safeCount > 0
+      ? t(`${safeCount} segura(s): se puede aceptar aquí`, `${safeCount} safe: can accept here`)
+      : t(`Manual en su chat (${st.approval_detail || 'incierto'})`, `Manual in its chat (${st.approval_detail || 'uncertain'})`)}`;
+    main.append(nameEl, meta);
     const open = document.createElement('button'); open.type = 'button';
     open.textContent = t('Abrir', 'Open');
-    open.addEventListener('click', () => void tabAction('set_focus', { label: tab.label }, t(`Enfocado: ${displayName(tab)}`, `Focused: ${displayName(tab)}`)));
-    row.append(avatarEl(tab), main, open);
-    if (st.approval_safe) {
+    open.addEventListener('click', () => {
+      void invoke<string>('focus_approval_container', { windowLabel: st.window_label || WINDOW_LABEL, label: st.label })
+        .then((r) => showMessage(r === 'focused' ? t(`Enfocado: ${name}`, `Focused: ${name}`) : `${name}: ${r}`, r !== 'focused'))
+        .catch((e) => showMessage(String(e), true));
+    });
+    if (tab) row.append(avatarEl(tab), main, open);
+    else row.append(main, open);
+    if (safeCount > 0) {
       const accept = document.createElement('button'); accept.type = 'button';
       accept.className = 'primary'; accept.textContent = t('Aceptar', 'Accept');
       accept.addEventListener('click', () => {
-        approvalAttempted.delete(`${tab.label}|${st.approval_detail ?? ''}`);
+        approvalAttempted.delete(`${st.label}|${st.approval_detail ?? ''}|${st.approval_count ?? 1}`);
         void (async () => {
-          const r = await invoke<string>('approve_tab', { windowLabel: WINDOW_LABEL, label: tab.label }).catch((e) => String(e));
-          showMessage(`${displayName(tab)}: ${r}`, !r.startsWith('clicked'));
+          const r = await invoke<string>('approve_tab', { windowLabel: st.window_label || WINDOW_LABEL, label: st.label }).catch((e) => String(e));
+          showMessage(`${name}: ${r}`, !r.startsWith('clicked'));
           await refreshStatus(false).catch(() => undefined); renderSidebar();
         })();
       });
@@ -5163,8 +5210,9 @@ function renderSidebar(): void {
   const counts = { idle: 0, working: 0, approval: 0, suspended: 0 };
   for (const tab of tabs) {
     const k = sidebarStatus(tab).key;
-    if (k in counts) counts[k as keyof typeof counts] += 1;
+    if (k in counts && k !== 'approval') counts[k as keyof typeof counts] += 1;
   }
+  counts.approval = approvalTotal(); // v0.20 coincide con la cola global
   if (summaryEl) {
     summaryEl.textContent = t(
       `${tabs.length} cuentas · ${tabs.length - counts.suspended}/${tabs.length} cargadas${counts.suspended ? ` · ${counts.suspended} en cola` : ''} · ${counts.working} trabajando · ${counts.approval} aprobación · ${counts.idle} idle`,

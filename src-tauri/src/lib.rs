@@ -1150,20 +1150,42 @@ fn sanitize_account(raw: &str) -> String {
 /// Espejo puro del filtro de aprobaciones para tests: botón y
 /// contexto deben pasar ambos; pago/login/etc siempre fuera.
 fn approval_click_safe(button_label: &str, context: &str) -> bool {
+    // v0.20: tarjetas reales Muse = "Needs review" + "Use browser"
+    // / "A task needs review" + "Review", además de Approve/Allow.
+    // "signed-in browser" NO bloquea (es la tarjeta a aceptar);
+    // pago/password/2FA/borrado/transfer/login sensible sí.
     let b = button_label.trim().to_lowercase();
-    let btn_ok = matches!(b.as_str(),
-        "approve" | "allow" | "aprobar" | "permitir"
-        | "approve once" | "allow once" | "aprobar una vez" | "permitir una vez");
-    if !btn_ok { return false; }
+    let kind = match b.as_str() {
+        "use browser" | "usar navegador" | "usar el navegador" => "use-browser",
+        "review" | "revisar" => "review",
+        "approve" | "allow" | "aprobar" | "permitir" | "approve once" | "allow once"
+        | "aprobar una vez" | "permitir una vez" => "permission",
+        _ => return false,
+    };
     let ctx = context.to_lowercase();
-    if ctx.trim().len() < 20 { return false; }
-    let forbidden = ["pay", "payment", "pago", "checkout", "purchase", "comprar",
-        "card", "tarjeta", "billing", "sign in", "log in", "login", "password",
-        "contrase", "2fa", "verification code", "delete", "borrar", "eliminar", "transfer"];
+    if ctx.trim().len() < 12 { return false; }
+    let forbidden = ["pay ", "payment", "pago", "pagar", "checkout", "purchase",
+        "comprar", "compra", "credit card", "debit card", "card number",
+        "tarjeta de crédito", "tarjeta de credito", "tarjeta de débito",
+        "billing", "facturación", "facturacion", "password", "contrase",
+        "2fa", "two-factor", "two factor", "verification code",
+        "código de verificación", "codigo de verificacion", "one-time code",
+        "delete", "borrar", "eliminar", "remove account", "transfer money",
+        "enviar dinero", "enter your credentials", "sign in with",
+        "log in with", "iniciar sesión con", "inicia sesión con"];
     if forbidden.iter().any(|w| ctx.contains(w)) { return false; }
-    ["permission", "permiso", "approval", "aprobaci", "allow", "permitir",
-     "tool", "herramienta", "access", "acceso", "wants to", "quiere", "request", "solicitud"]
-        .iter().any(|w| ctx.contains(w))
+    match kind {
+        "use-browser" => ["needs review", "signed-in browser", "wants to start",
+            "necesita revisión", "necesita revision", "usar tu navegador",
+            "navegador con sesión", "navegador con sesion"]
+            .iter().any(|w| ctx.contains(w)),
+        "review" => ["a task needs review", "task needs review", "needs review",
+            "una tarea necesita revisión", "necesita revisión"]
+            .iter().any(|w| ctx.contains(w)),
+        _ => ["permission", "permiso", "approval", "aprobaci", "allow", "permitir",
+            "tool", "herramienta", "access", "acceso", "wants to", "quiere",
+            "request", "solicitud"].iter().any(|w| ctx.contains(w)),
+    }
 }
 
 fn sanitize_avatar_url(raw: &str) -> String {
@@ -6590,6 +6612,13 @@ struct TabStatus {
     /// permiso de Muse y pasa el filtro duro (sin pago/login/etc).
     approval_safe: bool,
     approval_detail: String,
+    /// v0.20 cola todas las ventanas: ventana dueña + conteo real
+    /// de tarjetas por contenedor (esmy traía 2 en uno).
+    window_label: String,
+    window_title: String,
+    approval_count: u64,
+    approval_safe_count: u64,
+    approval_kind: String,
     expired: bool,
     email: String,
     account: String,
@@ -6608,41 +6637,65 @@ const STATUS_JS: &str = r#"
     const email = emailMatch ? emailMatch[0] : '';
     const composer = !!document.querySelector('textarea, [contenteditable="true"], [role="textbox"]');
     const busy = lower.includes('stop task') || lower.includes('detener tarea') || !!document.querySelector('[aria-label*="Stop" i]');
-    // Aprobación esperando: botón VISIBLE cuyo texto es aprobar/
-    // permitir (no texto del chat). Solo se marca el estado en la
-    // sidebar; Muse Hub nunca hace clic ni allow-all, y pagos o
-    // logins quedan fuera por el texto exacto buscado.
-    // v0.19 cola aprobaciones con filtro duro: botón exacto
-    // Approve/Allow/Aprobar/Permitir (+once/una vez; NUNCA always/
-    // siempre), contexto de tarjeta de permiso, y cero señales de
-    // pago/login/contraseña/2FA/compra/borrado. Si no se puede
-    // distinguir con certeza: approval=true, safe=false (manual).
-    const FORBIDDEN = /(pay|payment|pago|pagar|checkout|purchase|comprar|compra|card|tarjeta|billing|factur|sign in|log in|login|iniciar sesi|password|contrase|2fa|two.factor|verification code|código de verificación|delete|borrar|eliminar|remove account|transfer|enviar dinero)/i;
-    const PERMISSION_CTX = /(permission|permiso|approve|approval|aprobaci|allow|permitir|tool|herramienta|access|acceso|wants to|quiere|request|solicitud)/i;
-    const btns = [...document.querySelectorAll('button, [role="button"]')].filter((b) => {
+    // v0.20 cola real: Needs review/Use browser, A task needs
+    // review/Review y Approve/Allow; conteo por contenedor.
+
+    const FORBIDDEN = /(pay\s|payment|pago|pagar|checkout|purchase|comprar|compra|credit card|debit card|card number|tarjeta de cr[eé]dito|tarjeta de d[eé]bito|billing|facturaci|password|contrase|2fa|two.factor|verification code|c[oó]digo de verificaci|one-time code|delete|borrar|eliminar|remove account|transfer money|enviar dinero|enter your credentials|sign in with|log in with|iniciar sesi[oó]n con|inicia sesi[oó]n con)/i;
+    const labelOf = (b) => (b.innerText || b.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const ctxOf = (btn) => {
+      let node = btn; let best = '';
+      for (let d = 0; d < 10 && node; d++) {
+        node = node.parentElement;
+        if (!node) break;
+        const txt = (node.innerText || '').trim().replace(/\s+/g, ' ');
+        if (txt.length >= 12 && txt.length <= 2400) {
+          best = txt;
+          if (/needs review|signed-in browser|wants to start|permission|permiso|necesita revisi/i.test(txt)) break;
+        }
+        if (txt.length > 2400) break;
+      }
+      return best;
+    };
+    // v0.20: elemento real con tamaño >0 aunque esté bajo el fold
+    // del contenedor (beats/ghl): no exigir dentro del viewport.
+    const btns = [...document.querySelectorAll('button, [role="button"], a')].filter((b) => {
       const r = b.getBoundingClientRect();
       return r.width >= 8 && r.height >= 8 && !b.disabled;
     });
-    const labelOf = (b) => (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
-    const approvalBtn = btns.find((b) => /^(approve|allow|aprobar|permitir)(\s+(once|una vez))?$/.test(labelOf(b)));
-    const approval = !!approvalBtn || btns.some((b) => /^(approve|allow|aprobar|permitir)(\s+(always|siempre))?$/.test(labelOf(b)));
-    let approval_safe = false;
-    let approval_detail = '';
-    if (approvalBtn) {
-      let node = approvalBtn;
-      let ctx = '';
-      for (let d = 0; d < 7 && node; d++) {
-        node = node.parentElement;
-        if (!node) break;
-        const txt = (node.innerText || '').trim();
-        if (txt.length >= 20 && txt.length <= 1200) { ctx = txt; break; }
-        if (txt.length > 1200) break;
-      }
-      if (!ctx) approval_detail = 'sin-contexto-manual';
-      else if (FORBIDDEN.test(ctx)) approval_detail = 'contexto-prohibido-manual';
-      else if (!PERMISSION_CTX.test(ctx)) approval_detail = 'contexto-incierto-manual';
-      else { approval_safe = true; approval_detail = ctx.slice(0, 160); }
-    } else if (approval) approval_detail = 'solo-always-manual';
+    const cards = [];
+    for (const b of btns) {
+      const label = labelOf(b);
+      let kind = '';
+      if (/^(use browser|usar navegador|usar el navegador)$/.test(label)) kind = 'use-browser';
+      else if (/^(review|revisar)$/.test(label)) kind = 'review';
+      else if (/^(approve|allow|aprobar|permitir)(\s+(once|una vez))?$/.test(label)) kind = 'permission';
+      else if (/^(approve|allow|aprobar|permitir)(\s+(always|siempre))$/.test(label)) kind = 'always';
+      else continue;
+      const ctx = ctxOf(b);
+      let safe = false; let reason = 'contexto-incierto-manual';
+      if (kind === 'always') reason = 'solo-always-manual';
+      else if (!ctx) reason = 'sin-contexto-manual';
+      else if (FORBIDDEN.test(ctx)) reason = 'contexto-prohibido-manual';
+      else if (kind === 'use-browser' && /(needs review|signed-in browser|wants to start|necesita revisi|usar tu navegador|navegador con sesi)/i.test(ctx)) { safe = true; reason = 'needs-review-browser'; }
+      else if (kind === 'review' && /(a task needs review|task needs review|needs review|una tarea necesita revisi|necesita revisi)/i.test(ctx)) { safe = true; reason = 'task-needs-review'; }
+      else if (kind === 'permission' && /(permission|permiso|approve|approval|aprobaci|allow|permitir|tool|herramienta|access|acceso|wants to|quiere|request|solicitud)/i.test(ctx)) { safe = true; reason = 'permiso'; }
+      // Review suelto sin barra "needs review" no es tarjeta.
+      if (kind === 'review' && !/(needs review|necesita revisi)/i.test(ctx)) continue;
+      cards.push({ btn: b, label, kind, ctx, safe, reason });
+    }
+
+    const approval = cards.length > 0;
+    const safeCards = cards.filter((c) => c.safe);
+    const approval_safe = safeCards.length > 0;
+    const approval_count = cards.length;
+    const approval_safe_count = safeCards.length;
+    const approval_kind = [...new Set(cards.map((c) => c.kind))].join(',');
+    const manualReasons = [...new Set(cards.filter((c) => !c.safe).map((c) => c.reason))];
+    const approval_detail = approval
+      ? (approval_count + ' tarjeta(s) [' + approval_kind + '] seguras ' + approval_safe_count
+         + (manualReasons.length ? ' manual: ' + manualReasons.join(',') : '')
+         + ' · ' + (cards[0].ctx || '').slice(0, 140))
+      : '';
     const expired = !composer && (lower.includes('sign in') || lower.includes('log in') || lower.includes('iniciar sesión') || lower.includes('inicia sesión'));
     // PFP (v0.6.14): imagen de perfil visible. Se puntúan alt/clase/
     // aria y tamaño; se descartan logos/iconos y URLs no https.
@@ -6676,9 +6729,9 @@ const STATUS_JS: &str = r#"
       .sort((a, b) => b.score - a.score);
     // Exige señal de perfil (avatar/cuenta/correo), no solo tamaño.
     const avatar = imgs.length && (imgs[0].score >= 50 || (imgs[0].score >= 20 && /avatar|profile|pfp/i.test(imgs[0].src))) ? imgs[0].src : '';
-    return JSON.stringify({ composer, busy, approval, approval_safe, approval_detail, expired, email, avatar_url: avatar, title: document.title || '' });
+    return JSON.stringify({ composer, busy, approval, approval_safe, approval_detail, approval_count, approval_safe_count, approval_kind, expired, email, avatar_url: avatar, title: document.title || '' });
   } catch (e) {
-    return JSON.stringify({ composer: false, busy: false, approval: false, approval_safe: false, approval_detail: '', expired: false, email: '', avatar_url: '', title: '', error: String(e) });
+    return JSON.stringify({ composer: false, busy: false, approval: false, approval_safe: false, approval_detail: '', approval_count: 0, approval_safe_count: 0, approval_kind: '', expired: false, email: '', avatar_url: '', title: '', error: String(e) });
   }
 })()
 "#;
@@ -6691,12 +6744,28 @@ async fn check_tabs_status(
     state: State<'_, Mutex<AppState>>,
     window_label: String,
 ) -> Result<Vec<TabStatus>, String> {
-    let tabs: Vec<TabInfo> = with_window(&state, &window_label, |win| win.tabs.clone())?;
+    // v0.20: escanea TODAS las ventanas abiertas (was_open), no
+    // solo la actual: la cola de aprobaciones es global. La
+    // ventana que pide va primero para el panel de estado.
+    let mut all_tabs: Vec<(String, String, TabInfo)> = {
+        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let mut wins: Vec<&WindowState> = guard.windows.iter()
+            .filter(|w| w.was_open && !w.tabs.is_empty()).collect();
+        wins.sort_by_key(|w| if w.label == window_label { 0 } else { 1 });
+        wins.iter().flat_map(|w| w.tabs.iter()
+            .map(|t| (w.label.clone(), w.title.clone(), t.clone()))
+            .collect::<Vec<_>>()).collect()
+    };
+    if all_tabs.is_empty() {
+        all_tabs = with_window(&state, &window_label, |win| {
+            win.tabs.iter().map(|t| (win.label.clone(), win.title.clone(), t.clone())).collect()
+        })?;
+    }
     let _gate = acquire_heavy(&app, "check-status", &window_label);
-    let (tx, rx) = std::sync::mpsc::channel::<(u64, String)>();
+    let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
     let mut statuses: Vec<TabStatus> = on_main(&app, move |app| {
         let mut out: Vec<TabStatus> = Vec::new();
-        for tab in &tabs {
+        for (win_label, win_title, tab) in &all_tabs {
             let mut st = TabStatus {
                 slot: tab.slot,
                 label: tab.label.clone(),
@@ -6709,6 +6778,11 @@ async fn check_tabs_status(
                 approval: false,
                 approval_safe: false,
                 approval_detail: String::new(),
+                window_label: win_label.clone(),
+                window_title: win_title.clone(),
+                approval_count: 0,
+                approval_safe_count: 0,
+                approval_kind: String::new(),
                 expired: false,
                 email: tab.account.clone(),
                 account: tab.account.clone(),
@@ -6733,9 +6807,9 @@ async fn check_tabs_status(
                 st.is_muse = is_muse_url(&url);
             }
             let sender = tx.clone();
-            let slot = tab.slot;
+            let key = tab.label.clone();
             let _ = wv.eval_with_callback(STATUS_JS, move |raw| {
-                let _ = sender.send((slot, parse_eval_string(&raw)));
+                let _ = sender.send((key, parse_eval_string(&raw)));
             });
             out.push(st);
         }
@@ -6745,22 +6819,25 @@ async fn check_tabs_status(
         .iter()
         .filter(|s| !s.suspended && s.detail.is_empty())
         .count();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     let mut received = 0usize;
     while received < expected {
         let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
             break;
         };
         match rx.recv_timeout(remaining) {
-            Ok((slot, raw)) => {
+            Ok((key, raw)) => {
                 received += 1;
-                if let Some(st) = statuses.iter_mut().find(|s| s.slot == slot) {
+                if let Some(st) = statuses.iter_mut().find(|s| s.label == key) {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                         st.composer = v.get("composer").and_then(|x| x.as_bool()).unwrap_or(false);
                         st.busy = v.get("busy").and_then(|x| x.as_bool()).unwrap_or(false);
                         st.approval = v.get("approval").and_then(|x| x.as_bool()).unwrap_or(false);
                         st.approval_safe = v.get("approval_safe").and_then(|x| x.as_bool()).unwrap_or(false);
-                        st.approval_detail = v.get("approval_detail").and_then(|x| x.as_str()).unwrap_or("").chars().take(200).collect();
+                        st.approval_detail = v.get("approval_detail").and_then(|x| x.as_str()).unwrap_or("").chars().take(260).collect();
+                        st.approval_count = v.get("approval_count").and_then(|x| x.as_u64()).unwrap_or(if st.approval { 1 } else { 0 });
+                        st.approval_safe_count = v.get("approval_safe_count").and_then(|x| x.as_u64()).unwrap_or(if st.approval_safe { 1 } else { 0 });
+                        st.approval_kind = v.get("approval_kind").and_then(|x| x.as_str()).unwrap_or("").chars().take(80).collect();
                         st.expired = v.get("expired").and_then(|x| x.as_bool()).unwrap_or(false);
                         st.email =
                             sanitize_account(v.get("email").and_then(|x| x.as_str()).unwrap_or(""));
@@ -6782,8 +6859,10 @@ async fn check_tabs_status(
     // Identidad automática (v0.6.14): cuenta y pfp siempre se
     // actualizan; el nombre manual NO se pisa con el correo.
     let mut changed = false;
-    let _ = with_window(&state, &window_label, |win| {
-        for st in &statuses {
+    let _ = (|| -> Result<(), String> {
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        for win in guard.windows.iter_mut() {
+        for st in statuses.iter().filter(|st| st.window_label == win.label) {
             if let Some(tab) = win.tabs.iter_mut().find(|t| t.label == st.label) {
                 if !st.account.is_empty() && tab.account != st.account {
                     tab.account = st.account.clone();
@@ -6805,7 +6884,9 @@ async fn check_tabs_status(
                 }
             }
         }
-    });
+        }
+        Ok(())
+    })();
     if changed {
         persist(&app);
     }
@@ -6827,28 +6908,59 @@ async fn check_tabs_status(
 const APPROVE_JS: &str = r#"
 (() => {
   try {
-    const FORBIDDEN = /(pay|payment|pago|pagar|checkout|purchase|comprar|compra|card|tarjeta|billing|factur|sign in|log in|login|iniciar sesi|password|contrase|2fa|two.factor|verification code|código de verificación|delete|borrar|eliminar|remove account|transfer|enviar dinero)/i;
-    const PERMISSION_CTX = /(permission|permiso|approve|approval|aprobaci|allow|permitir|tool|herramienta|access|acceso|wants to|quiere|request|solicitud)/i;
-    const btns = [...document.querySelectorAll('button, [role="button"]')].filter((b) => {
+    const FORBIDDEN = /(pay\s|payment|pago|pagar|checkout|purchase|comprar|compra|credit card|debit card|card number|tarjeta de cr[eé]dito|tarjeta de d[eé]bito|billing|facturaci|password|contrase|2fa|two.factor|verification code|c[oó]digo de verificaci|one-time code|delete|borrar|eliminar|remove account|transfer money|enviar dinero|enter your credentials|sign in with|log in with|iniciar sesi[oó]n con|inicia sesi[oó]n con)/i;
+    const labelOf = (b) => (b.innerText || b.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const ctxOf = (btn) => {
+      let node = btn; let best = '';
+      for (let d = 0; d < 10 && node; d++) {
+        node = node.parentElement;
+        if (!node) break;
+        const txt = (node.innerText || '').trim().replace(/\s+/g, ' ');
+        if (txt.length >= 12 && txt.length <= 2400) {
+          best = txt;
+          if (/needs review|signed-in browser|wants to start|permission|permiso|necesita revisi/i.test(txt)) break;
+        }
+        if (txt.length > 2400) break;
+      }
+      return best;
+    };
+    // v0.20: elemento real con tamaño >0 aunque esté bajo el fold
+    // del contenedor (beats/ghl): no exigir dentro del viewport.
+    const btns = [...document.querySelectorAll('button, [role="button"], a')].filter((b) => {
       const r = b.getBoundingClientRect();
       return r.width >= 8 && r.height >= 8 && !b.disabled;
     });
-    const labelOf = (b) => (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
-    const btn = btns.find((b) => /^(approve|allow|aprobar|permitir)(\s+(once|una vez))?$/.test(labelOf(b)));
-    if (!btn) return 'skipped:sin-boton-aprobar-once';
-    let node = btn; let ctx = '';
-    for (let d = 0; d < 7 && node; d++) {
-      node = node.parentElement;
-      if (!node) break;
-      const txt = (node.innerText || '').trim();
-      if (txt.length >= 20 && txt.length <= 1200) { ctx = txt; break; }
-      if (txt.length > 1200) break;
+    const cards = [];
+    for (const b of btns) {
+      const label = labelOf(b);
+      let kind = '';
+      if (/^(use browser|usar navegador|usar el navegador)$/.test(label)) kind = 'use-browser';
+      else if (/^(review|revisar)$/.test(label)) kind = 'review';
+      else if (/^(approve|allow|aprobar|permitir)(\s+(once|una vez))?$/.test(label)) kind = 'permission';
+      else if (/^(approve|allow|aprobar|permitir)(\s+(always|siempre))$/.test(label)) kind = 'always';
+      else continue;
+      const ctx = ctxOf(b);
+      let safe = false; let reason = 'contexto-incierto-manual';
+      if (kind === 'always') reason = 'solo-always-manual';
+      else if (!ctx) reason = 'sin-contexto-manual';
+      else if (FORBIDDEN.test(ctx)) reason = 'contexto-prohibido-manual';
+      else if (kind === 'use-browser' && /(needs review|signed-in browser|wants to start|necesita revisi|usar tu navegador|navegador con sesi)/i.test(ctx)) { safe = true; reason = 'needs-review-browser'; }
+      else if (kind === 'review' && /(a task needs review|task needs review|needs review|una tarea necesita revisi|necesita revisi)/i.test(ctx)) { safe = true; reason = 'task-needs-review'; }
+      else if (kind === 'permission' && /(permission|permiso|approve|approval|aprobaci|allow|permitir|tool|herramienta|access|acceso|wants to|quiere|request|solicitud)/i.test(ctx)) { safe = true; reason = 'permiso'; }
+      // Review suelto sin barra "needs review" no es tarjeta.
+      if (kind === 'review' && !/(needs review|necesita revisi)/i.test(ctx)) continue;
+      cards.push({ btn: b, label, kind, ctx, safe, reason });
     }
-    if (!ctx) return 'skipped:sin-contexto-manual';
-    if (FORBIDDEN.test(ctx)) return 'skipped:contexto-prohibido-manual';
-    if (!PERMISSION_CTX.test(ctx)) return 'skipped:contexto-incierto-manual';
-    btn.click();
-    return 'clicked:' + labelOf(btn);
+
+    const direct = cards.find((c) => c.safe && c.kind !== 'review');
+    const review = cards.find((c) => c.safe && c.kind === 'review');
+    const target = direct || review;
+    if (!target) {
+      if (!cards.length) return 'skipped:sin-tarjetas';
+      return 'skipped:' + ([...new Set(cards.map((c) => c.reason))].join(',') || 'manual');
+    }
+    target.btn.click();
+    return 'clicked:' + target.kind + ':' + target.label;
   } catch (e) { return 'error:' + String(e); }
 })()
 "#;
@@ -6868,29 +6980,89 @@ async fn approve_tab(
         return Ok("skipped:suspendido".into());
     }
     let _gate = acquire_heavy(&app, "approve", &label);
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    let active = tab.active_label();
-    let injected = on_main(&app, move |app| {
-        let Some(wv) = app.get_webview(&active) else {
-            return "skipped:no-existe".to_string();
-        };
-        match wv.url() {
-            Ok(url) if is_muse_url(&url) => {}
-            _ => return "skipped:no-muse".to_string(),
+    // v0.20: un contenedor puede traer varias tarjetas (esmy x2).
+    // Clic seguro, espera, re-escanea; "Review" abre la tarjeta y
+    // el siguiente ciclo clica "Use browser" si pasa el filtro.
+    // Máx 12 ciclos, cooldown entre clics, nunca doble Review.
+    let mut clicked = 0u64;
+    let mut review_clicks = 0u64;
+    let mut last = "skipped:sin-tarjetas".to_string();
+    for _ in 0..12 {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let active = tab.active_label();
+        let injected = on_main(&app, move |app| {
+            let Some(wv) = app.get_webview(&active) else {
+                return "skipped:no-existe".to_string();
+            };
+            match wv.url() {
+                Ok(url) if is_muse_url(&url) => {}
+                _ => return "skipped:no-muse".to_string(),
+            }
+            match wv.eval_with_callback(APPROVE_JS, move |raw| {
+                let _ = tx.send(parse_eval_string(&raw));
+            }) {
+                Ok(()) => "injected".to_string(),
+                Err(_) => "error:no-se-pudo-inyectar".to_string(),
+            }
+        })?;
+        if injected != "injected" {
+            last = injected;
+            break;
         }
-        match wv.eval_with_callback(APPROVE_JS, move |raw| {
-            let _ = tx.send(parse_eval_string(&raw));
-        }) {
-            Ok(()) => "injected".to_string(),
-            Err(_) => "error:no-se-pudo-inyectar".to_string(),
+        last = rx
+            .recv_timeout(std::time::Duration::from_secs(4))
+            .unwrap_or_else(|_| "error:timeout".to_string());
+        if last.starts_with("clicked:review") {
+            review_clicks += 1;
+            if review_clicks > 2 {
+                last = "skipped:review-sin-use-browser".into();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            continue;
         }
-    })?;
-    if injected != "injected" {
-        return Ok(injected);
+        if last.starts_with("clicked:") {
+            clicked += 1;
+            review_clicks = 0;
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            continue;
+        }
+        break;
     }
-    Ok(rx
-        .recv_timeout(std::time::Duration::from_secs(4))
-        .unwrap_or_else(|_| "error:timeout".to_string()))
+    if clicked > 0 {
+        Ok(format!("clicked:{clicked}"))
+    } else {
+        Ok(last)
+    }
+}
+
+/// v0.20 cola global: Abrir enfoca el contenedor correcto aunque
+/// viva en otra ventana Hub (foco de esa ventana + set_focus ahí).
+#[tauri::command]
+async fn focus_approval_container(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+) -> Result<String, String> {
+    let found = with_window(&state, &window_label, |win| {
+        let ok = win.tabs.iter().any(|t| t.label == label);
+        if ok {
+            win.focused_label = Some(label.clone());
+            win.cards_mode = false;
+        }
+        ok
+    })?;
+    if !found {
+        return Ok("skipped:no-existe".into());
+    }
+    schedule_relayout(&app, &window_label);
+    if let Some(window) = app.get_window(&window_label) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    Ok("focused".into())
 }
 
 /// % de uso semanal por contenedor (pedido Damian 2026-12-22).
@@ -10867,6 +11039,7 @@ pub fn run() {
             broadcast_set_delay,
             check_tabs_status,
             approve_tab,
+            focus_approval_container,
             check_tabs_usage,
             reload_all,
             restart_all_tabs,
@@ -11594,6 +11767,12 @@ mod tests {
         assert!(!approval_click_safe("Approve", "Delete this account permanently right now"));
         assert!(!approval_click_safe("Approve", "ok"));
         assert!(!approval_click_safe("Pay now", "Permission request wants to use a tool"));
+        // v0.20 tarjetas reales del screenshot de Damian.
+        assert!(approval_click_safe("Use browser", "Needs review Use your signed-in browser for @ict.21m? esmy.site@gmail.com wants to start a task"));
+        assert!(approval_click_safe("Review", "A task needs review Review"));
+        assert!(!approval_click_safe("Use browser", "Needs review wants to start a task: pay checkout with credit card"));
+        assert!(!approval_click_safe("Use browser", "Needs review signed-in browser: enter your password and 2fa verification code"));
+        assert!(!approval_click_safe("Don't use", "Needs review Use your signed-in browser wants to start a task"));
     }
 
     #[test]
