@@ -501,6 +501,8 @@ interface TabStatus {
   composer: boolean;
   busy: boolean;
   approval?: boolean;
+  approval_safe?: boolean;
+  approval_detail?: string;
   expired: boolean;
   email: string;
   account: string;
@@ -780,6 +782,10 @@ window.addEventListener('error', (e) => showMessage(`Error recuperado: ${e.messa
 window.addEventListener('unhandledrejection', () => showMessage('Error recuperado en una operación; la app sigue viva.', true));
 
 let layout: LayoutInfo | null = null;
+// v0.19 anti 29->0: último layout bueno y cierre explícito.
+let lastGoodLayout: LayoutInfo | null = null;
+let explicitCloseAt = 0;
+let emptyLayoutStrikes = 0;
 let searchQuery = '';
 const restoreGridEl = document.getElementById('restore-grid') as HTMLButtonElement;
 
@@ -906,6 +912,7 @@ function initials(tab: TabInfo): string {
 // por cuenta/label y se reusa al reabrir, sin esperar detección
 // ni caer a iniciales (nunca "XX" genérico).
 const AVATAR_CACHE_KEY = 'musehub-avatar-cache-v018';
+const statusByLabelEarly = new Map<string, TabStatus>();
 function avatarCache(): Record<string, string> {
   try { return JSON.parse(localStorage.getItem(AVATAR_CACHE_KEY) ?? '{}') as Record<string, string>; }
   catch { return {}; }
@@ -919,6 +926,12 @@ function cachedAvatar(tab: TabInfo): string {
       try { localStorage.setItem(AVATAR_CACHE_KEY, JSON.stringify(cache)); } catch { /* ok */ }
     }
     return tab.avatar_url;
+  }
+  const fromStatus = statusByLabelEarly.get(tab.label)?.avatar_url ?? '';
+  if (fromStatus) {
+    cache[key] = fromStatus;
+    try { localStorage.setItem(AVATAR_CACHE_KEY, JSON.stringify(cache)); } catch { /* ok */ }
+    return fromStatus;
   }
   return cache[key] ?? '';
 }
@@ -1789,7 +1802,22 @@ async function refreshLayout(force = false, forceUrlSync = false): Promise<void>
 }
 async function refreshLayoutInner(force = false, forceUrlSync = false): Promise<void> {
   try {
-    layout = await invoke<LayoutInfo>('get_layout', { windowLabel: WINDOW_LABEL, forceUrlSync });
+    const next = await invoke<LayoutInfo>('get_layout', { windowLabel: WINDOW_LABEL, forceUrlSync });
+    // v0.19: si veníamos con cuentas y llega vacío sin cierre
+    // explícito confirmado, es transitorio/accidental: conservar
+    // último bueno, reintentar, nunca pintar 0 ni rooms en 0.
+    const prevCount = lastGoodLayout?.tabs.length ?? layout?.tabs.length ?? 0;
+    const explicit = Date.now() - explicitCloseAt < 15000;
+    if (next.tabs.length === 0 && prevCount >= 5 && !explicit && emptyLayoutStrikes < 3) {
+      emptyLayoutStrikes += 1;
+      layout = lastGoodLayout ?? layout;
+      showMessage(t(`Ojo: llegó un estado vacío transitorio; conservo tus ${prevCount} cuentas y reintento.`, `Transient empty state ignored; keeping your ${prevCount} accounts and retrying.`), true);
+      window.setTimeout(() => { void refreshLayout(true); }, 1200);
+    } else {
+      layout = next;
+      if (next.tabs.length > 0) { lastGoodLayout = next; emptyLayoutStrikes = 0; }
+      if (explicit && next.tabs.length === 0) { lastGoodLayout = null; emptyLayoutStrikes = 0; }
+    }
   } catch {
     // La barra sigue usable aunque falle la consulta.
   }
@@ -1883,7 +1911,22 @@ openNBtn?.addEventListener('click', () => { if (openCountEl) openCountEl.value =
 syncOpenN();
 document.getElementById('open-more')?.addEventListener('click', () => document.getElementById('open-tools')?.click());
 
-document.getElementById('close-all')?.addEventListener('click', () => {
+let closeAllArmedUntil = 0;
+document.getElementById('close-all')?.addEventListener('click', (event) => {
+  const btn = event.currentTarget as HTMLButtonElement;
+  // v0.19: Cerrar todas NUNCA de un clic (toolbar encimada junto a
+  // Ajustes cerraba las 29). Primer clic arma, segundo confirma.
+  if (Date.now() > closeAllArmedUntil) {
+    closeAllArmedUntil = Date.now() + 6000;
+    const old = btn.textContent;
+    btn.textContent = t('¿Seguro? Clic otra vez', 'Sure? Click again');
+    btn.classList.add('armed');
+    showMessage(t(`¿Cerrar las ${layout?.tabs.length ?? 0} pestañas? Clic otra vez en Cerrar todas para confirmar. Quedan restaurables en Historial.`, `Close all ${layout?.tabs.length ?? 0} tabs? Click again to confirm. They stay restorable in History.`), true);
+    window.setTimeout(() => { btn.textContent = old; btn.classList.remove('armed'); }, 6000);
+    return;
+  }
+  closeAllArmedUntil = 0;
+  explicitCloseAt = Date.now();
   void invoke<number>('close_all', { windowLabel: WINDOW_LABEL })
     .then(() =>
       showMessage(
@@ -2748,7 +2791,7 @@ searchTabEl.addEventListener('keydown', (event) => {
  * con pfp/iniciales, nombre, cuenta, estado y URL; búsqueda global,
  * filtro por estado, orden, scroll nativo y navegación con flechas.
  * Pensada para que Computer Use/accesibilidad lea 25/50 sin adivinar. */
-const statusByLabel = new Map<string, TabStatus>();
+const statusByLabel = statusByLabelEarly; // v0.19 declarado temprano para avatares
 let listSort = 'slot';
 let listStatusFilter = '';
 let listGroupFilter: string | null = null; // null = sigue grupo activo
@@ -4240,7 +4283,7 @@ async function refreshStatus(showPanel: boolean): Promise<void> {
       panel.replaceChildren(table);
     }
     await refreshLayout(true);
-    if (drawerOpen) renderSidebar();
+    if (drawerOpen) { renderSidebar(); renderApprovalQueue(); }
     if (!toolsDialog.hidden) renderToolsTabs();
   } catch (error) {
     if (showPanel) showMessage(String(error), true);
@@ -4966,6 +5009,7 @@ function syncDrawer(): void {
     closeBtn.setAttribute('aria-label', closeBtn.title);
   }
   renderSidebar();
+  renderApprovalQueue();
   if (drawerOpen === 'settings') renderSettings();
   requestAnimationFrame(syncDrawerOverlay);
 }
@@ -4993,6 +5037,114 @@ function sidebarStatus(tab: TabInfo): { key: string; text: string } {
   if (st.key === 'expired') return { key: 'expired', text: t('Revisar sesión', 'Check session') };
   return { key: 'unknown', text: t('Sin revisar', 'Unchecked') };
 }
+/* v0.19 COLA DE APROBACIONES (Damian): bots esperando aprobación
+ * en sidebar, Abrir, Aceptar todas y auto-loop. Seguridad dura:
+ * solo approval_safe de Rust (tarjeta permiso Muse, botón once,
+ * sin pago/login/password/2FA/compra/borrado, nunca always).
+ * Incierto queda manual. Loop apagado por defecto, cooldown,
+ * un intento por tarjeta (label+detail), se detiene al apagar. */
+let approvalAutoLoop = false;
+let approvalLoopTimer: number | undefined;
+const approvalAttempted = new Set<string>();
+let approvalAccepting = false;
+function approvalQueue(): { tab: TabInfo; st: TabStatus }[] {
+  return (layout?.tabs ?? [])
+    .map((tab) => ({ tab, st: statusByLabel.get(tab.label) }))
+    .filter((x): x is { tab: TabInfo; st: TabStatus } => !!x.st?.approval && !x.tab.suspended)
+    .sort((a, b) => posOf(a.tab) - posOf(b.tab));
+}
+async function acceptApprovals(onlySafe = true): Promise<void> {
+  if (approvalAccepting) return;
+  const queue = approvalQueue().filter(({ tab, st }) =>
+    (!onlySafe || st.approval_safe)
+    && !approvalAttempted.has(`${tab.label}|${st.approval_detail ?? ''}`));
+  if (!queue.length) {
+    showMessage(t('Sin aprobaciones seguras en cola. Las inciertas se aprueban a mano en su contenedor.', 'No safe approvals queued. Uncertain ones are approved manually in their container.'), false);
+    return;
+  }
+  approvalAccepting = true;
+  let clicked = 0; const skipped: string[] = [];
+  try {
+    for (const { tab, st } of queue) {
+      approvalAttempted.add(`${tab.label}|${st.approval_detail ?? ''}`);
+      try {
+        const r = await invoke<string>('approve_tab', { windowLabel: WINDOW_LABEL, label: tab.label });
+        if (r.startsWith('clicked')) clicked += 1; else skipped.push(`${displayName(tab)}: ${r}`);
+      } catch (e) { skipped.push(`${displayName(tab)}: ${String(e)}`); }
+      await new Promise((res) => window.setTimeout(res, 900)); // cooldown entre tarjetas
+    }
+  } finally { approvalAccepting = false; }
+  showMessage(t(
+    `Aprobaciones: ${clicked} aceptada(s) segura(s)${skipped.length ? ` · ${skipped.length} manual(es): ${skipped.join(' | ')}` : ''}.`,
+    `Approvals: ${clicked} safe accepted${skipped.length ? ` · ${skipped.length} manual: ${skipped.join(' | ')}` : ''}.`), skipped.length > 0);
+  await refreshStatus(false).catch(() => undefined);
+  renderSidebar();
+}
+function setApprovalAutoLoop(on: boolean): void {
+  approvalAutoLoop = on;
+  window.clearInterval(approvalLoopTimer);
+  approvalLoopTimer = undefined;
+  const toggle = document.getElementById('approval-auto-loop') as HTMLInputElement | null;
+  if (toggle) toggle.checked = on;
+  if (!on) { showMessage(t('Auto-aprobación apagada.', 'Auto-approval off.'), false); return; }
+  showMessage(t('Auto-aprobación ON: busca tarjetas de permiso seguras y acepta una vez cada una. Pago/login/2FA/borrado nunca.', 'Auto-approval ON: finds safe permission cards, accepts each once. Payment/login/2FA/delete never.'), false);
+  const tick = async (): Promise<void> => {
+    if (!approvalAutoLoop || document.hidden || bootVisible) return;
+    await refreshStatus(false).catch(() => undefined);
+    if (approvalAutoLoop) await acceptApprovals(true);
+    renderSidebar();
+  };
+  void tick();
+  approvalLoopTimer = window.setInterval(() => { void tick(); }, 20000);
+}
+function renderApprovalQueue(): void {
+  const host = document.getElementById('approval-queue');
+  const list = document.getElementById('approval-list');
+  const count = document.getElementById('approval-count');
+  if (!host || !list) return;
+  const queue = approvalQueue();
+  host.hidden = false; // siempre visible: Damian pidió ver la cola
+  if (count) count.textContent = String(queue.length);
+  const acceptAll = document.getElementById('approval-accept-all') as HTMLButtonElement | null;
+  if (acceptAll) acceptAll.disabled = !queue.some(({ st }) => st.approval_safe);
+  if (!queue.length) {
+    const empty = document.createElement('p');
+    empty.className = 'approval-empty';
+    empty.textContent = t('Sin bots esperando aprobación.', 'No bots waiting for approval.');
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(...queue.map(({ tab, st }) => {
+    const row = document.createElement('div');
+    row.className = `approval-row${st.approval_safe ? ' safe' : ' manual'}`;
+    const main = document.createElement('span'); main.className = 'account-main';
+    const name = document.createElement('span'); name.className = 'account-name';
+    name.textContent = `${posOf(tab)}. ${displayName(tab)}`;
+    const meta = document.createElement('span'); meta.className = 'account-meta';
+    meta.textContent = st.approval_safe
+      ? t('Permiso seguro: se puede aceptar aquí', 'Safe permission: can accept here')
+      : t(`Manual en su chat (${st.approval_detail || 'incierto'})`, `Manual in its chat (${st.approval_detail || 'uncertain'})`);
+    main.append(name, meta);
+    const open = document.createElement('button'); open.type = 'button';
+    open.textContent = t('Abrir', 'Open');
+    open.addEventListener('click', () => void tabAction('set_focus', { label: tab.label }, t(`Enfocado: ${displayName(tab)}`, `Focused: ${displayName(tab)}`)));
+    row.append(avatarEl(tab), main, open);
+    if (st.approval_safe) {
+      const accept = document.createElement('button'); accept.type = 'button';
+      accept.className = 'primary'; accept.textContent = t('Aceptar', 'Accept');
+      accept.addEventListener('click', () => {
+        approvalAttempted.delete(`${tab.label}|${st.approval_detail ?? ''}`);
+        void (async () => {
+          const r = await invoke<string>('approve_tab', { windowLabel: WINDOW_LABEL, label: tab.label }).catch((e) => String(e));
+          showMessage(`${displayName(tab)}: ${r}`, !r.startsWith('clicked'));
+          await refreshStatus(false).catch(() => undefined); renderSidebar();
+        })();
+      });
+      row.appendChild(accept);
+    }
+    return row;
+  }));
+}
 function renderSidebar(): void {
   const roomsEl = document.getElementById('sidebar-rooms');
   const accountsEl = document.getElementById('sidebar-accounts');
@@ -5015,8 +5167,8 @@ function renderSidebar(): void {
   }
   if (summaryEl) {
     summaryEl.textContent = t(
-      `${tabs.length} cuentas · ${counts.working} trabajando · ${counts.approval} aprobación · ${counts.idle} idle · ${counts.suspended} suspendidas`,
-      `${tabs.length} accounts · ${counts.working} working · ${counts.approval} approval · ${counts.idle} idle · ${counts.suspended} suspended`);
+      `${tabs.length} cuentas · ${tabs.length - counts.suspended}/${tabs.length} cargadas${counts.suspended ? ` · ${counts.suspended} en cola` : ''} · ${counts.working} trabajando · ${counts.approval} aprobación · ${counts.idle} idle`,
+      `${tabs.length} accounts · ${tabs.length - counts.suspended}/${tabs.length} loaded${counts.suspended ? ` · ${counts.suspended} queued` : ''} · ${counts.working} working · ${counts.approval} approval · ${counts.idle} idle`);
   }
   const activeId = layout?.active_group_id ?? '';
   const roomBtn = (id: string, name: string, count: number, color: string): HTMLButtonElement => {
@@ -5040,6 +5192,7 @@ function renderSidebar(): void {
     empty.className = 'sidebar-empty';
     empty.textContent = t('Sin cuentas todavía: abre pestañas desde la barra.', 'No accounts yet: open tabs from the toolbar.');
     accountsEl.replaceChildren(empty);
+    renderApprovalQueue();
     return;
   }
   accountsEl.replaceChildren(...tabs.map((tab) => {
@@ -5076,6 +5229,7 @@ function renderSidebar(): void {
     return b;
   }));
 }
+// (renderApprovalQueue se llama desde syncDrawer/refresh)
 function hubTheme(): 'light' | 'dark' {
   // v0.15 claro sand por defecto (morado de acento). Migración
   // una vez: el oscuro guardado por el default anterior no era
@@ -5125,7 +5279,22 @@ document.getElementById('sidebar-close')?.addEventListener('click', () =>
   setSidebarMode(sidebarMode === 'rail' ? 'open' : 'rail'));
 document.getElementById('settings-close')?.addEventListener('click', () => setDrawer(null));
 document.getElementById('sidebar-refresh')?.addEventListener('click', () =>
-  void refreshStatus(false).then(renderSidebar));
+  void refreshStatus(false).then(() => { renderSidebar(); renderApprovalQueue(); }));
+document.getElementById('approval-accept-all')?.addEventListener('click', () => void acceptApprovals(true));
+document.getElementById('approval-auto-loop')?.addEventListener('change', (event) =>
+  setApprovalAutoLoop((event.target as HTMLInputElement).checked));
+document.getElementById('approval-refresh')?.addEventListener('click', () =>
+  void refreshStatus(false).then(() => { renderSidebar(); renderApprovalQueue(); }));
+// Cola viva sin saturar: estado cada 45 s con ventana visible y
+// sin splash; el loop ON usa su propio ciclo de 20 s.
+if (!IS_PANEL) {
+  window.setTimeout(() => { if (!document.hidden && !bootVisible) void refreshStatus(false).then(() => { renderSidebar(); renderApprovalQueue(); }); }, 25000);
+  window.setInterval(() => {
+    if (!document.hidden && !bootVisible && !approvalAutoLoop) {
+      void refreshStatus(false).then(() => { renderSidebar(); renderApprovalQueue(); });
+    }
+  }, 45000);
+}
 document.getElementById('sidebar-open-settings')?.addEventListener('click', () => setDrawer('settings'));
 document.getElementById('sidebar-open-tools')?.addEventListener('click', () => { setDrawer(null); void openPanel('tools'); });
 document.getElementById('settings-open-sidebar')?.addEventListener('click', () => setDrawer('sidebar'));

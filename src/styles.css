@@ -1762,3 +1762,49 @@ body:not(.panel-window) .left-toolbar #broadcast-text,body:not(.panel-window) .l
 body:not(.panel-window) .left-toolbar .message,body:not(.panel-window) .left-toolbar .drip-delay,
 body:not(.panel-window) .left-toolbar .group-select{display:none!important}
 body:not(.panel-window) .left-toolbar button{width:44px;min-width:44px;padding:4px 2px;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+
+/* ============================================================
+   v0.19 toolbar izquierda SIN encimar (causa v0.18: reglas viejas
+   de topbar con flex:0 0 38px/nowrap/overflow:hidden y
+   toolkit-collapsed display:contents ganaban por especificidad
+   dentro de la sidebar angosta). Aquí manda la sidebar: filas
+   que envuelven, alto automático, nada solapado ni recortado.
+   ============================================================ */
+body:not(.panel-window) .left-toolbar{max-height:52vh;overflow-y:auto;overflow-x:hidden}
+body:not(.panel-window) .left-toolbar .tool-row,
+body.toolkit-collapsed:not(.panel-window) .left-toolbar .tool-row,
+body:not(.toolkit-collapsed):not(.panel-window) .left-toolbar .tool-row{
+  display:flex!important;flex-wrap:wrap!important;flex:0 0 auto!important;
+  height:auto!important;min-height:0!important;max-height:none!important;
+  overflow:visible!important;align-items:center;gap:5px;width:100%;box-sizing:border-box}
+body:not(.panel-window) .left-toolbar .tool-row>*{flex:0 1 auto!important;min-width:0;max-width:100%}
+body.toolkit-collapsed:not(.panel-window) .left-toolbar .tool-row-2>*{display:revert!important}
+body.toolkit-collapsed:not(.panel-window) .left-toolbar .tool-row-2>.message{display:block!important;flex:1 1 100%}
+body:not(.panel-window) .left-toolbar button{white-space:normal;line-height:1.15;padding:5px 7px}
+body:not(.panel-window) .left-toolbar .quick-actions,
+body:not(.panel-window) .left-toolbar .global-zoom,
+body:not(.panel-window) .left-toolbar .scroll-arrows,
+body:not(.panel-window) .left-toolbar .open-n,
+body:not(.panel-window) .left-toolbar .preset-label,
+body:not(.panel-window) .left-toolbar .status{
+  display:flex!important;flex-wrap:wrap;gap:4px;align-items:center;max-width:100%}
+body:not(.panel-window) .left-toolbar #group-select,
+body:not(.panel-window) .left-toolbar #group-window-select{flex:1 1 110px!important;width:auto!important;max-width:100%!important}
+body:not(.panel-window) .left-toolbar #close-all.armed{background:#c62828!important;color:#fff!important;border-color:#c62828!important}
+body.sidebar-rail .left-toolbar .tool-row{flex-direction:column!important;flex-wrap:nowrap!important;align-items:center}
+body.sidebar-rail .left-toolbar button{width:44px;white-space:nowrap}
+@media (max-width:899px){body:not(.panel-window) .left-toolbar .tool-row{flex-direction:column!important;flex-wrap:nowrap!important;align-items:center}
+body:not(.panel-window) .left-toolbar button{width:44px;white-space:nowrap}}
+/* v0.19 cola de aprobaciones */
+.approval-queue{border:1px solid #a259ff88;border-radius:10px;padding:8px;margin:0 0 10px;background:#a259ff14}
+.approval-queue h3{margin:0 0 6px;font-size:13px;display:flex;gap:6px;align-items:center}
+.approval-list{display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto}
+.approval-row{display:flex;gap:7px;align-items:center;padding:6px;border-radius:8px;background:#fff8}
+body:not(.hub-light) .approval-row{background:#ffffff14}
+.approval-row.manual{opacity:.85}
+.approval-row .account-main{flex:1 1 auto;min-width:0}
+.approval-empty,.approval-note{font-size:11.5px;opacity:.8;margin:4px 0}
+.approval-actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}
+.approval-loop{display:flex;gap:7px;align-items:center;font-size:12px;margin-top:7px;cursor:pointer}
+body.sidebar-rail .approval-queue,body.sidebar-rail .approval-note{display:none}
+@media (max-width:899px){body:not(.panel-window) .approval-queue{display:none}}

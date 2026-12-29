@@ -880,6 +880,27 @@ fn rotate_dated_backup(path: &std::path::Path) {
     }
 }
 
+/// v0.19 anti 29->0: un estado vacío NO pisa en disco uno con
+/// cuentas salvo cierre explícito confirmado (close_all pone el
+/// flag). Clic accidental en toolbar encimada / layout transitorio
+/// vacío ya no destruye el estado guardado de 29.
+fn empty_overwrite_blocked(new_total: usize, disk_total: usize, explicit_close: bool) -> bool {
+    new_total == 0 && disk_total >= 5 && !explicit_close
+}
+fn explicit_empty_close() -> &'static std::sync::atomic::AtomicBool {
+    use std::sync::OnceLock;
+    static FLAG: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
+    FLAG.get_or_init(|| std::sync::atomic::AtomicBool::new(false))
+}
+fn state_total_tabs(state: &AppState) -> usize {
+    state.windows.iter().map(|w| w.tabs.len()).sum()
+}
+fn disk_total_tabs(path: &std::path::Path) -> usize {
+    std::fs::read_to_string(path).ok()
+        .and_then(|raw| serde_json::from_str::<AppState>(&raw).ok())
+        .map(|st| state_total_tabs(&st)).unwrap_or(0)
+}
+
 fn save_state(app: &AppHandle, state: &AppState) {
     // Escritura atómica (v0.6.5): si la app crashea a mitad de guardar,
     // state.json no queda corrupto y no entra en loop de crash al abrir.
@@ -898,6 +919,15 @@ fn save_state(app: &AppHandle, state: &AppState) {
     static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _save_guard = SAVE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(path) = state_path(app) {
+        // v0.19: vacío transitorio/accidental no pisa 29 guardadas.
+        if empty_overwrite_blocked(
+            state_total_tabs(state),
+            if state_total_tabs(state) == 0 { disk_total_tabs(&path) } else { 0 },
+            explicit_empty_close().load(std::sync::atomic::Ordering::SeqCst),
+        ) {
+            hub_log(app, "save_state BLOQUEADO: estado vacio no pisa cuentas guardadas en disco");
+            return;
+        }
         if let Ok(json) = serde_json::to_string_pretty(state) {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             json.hash(&mut hasher);
@@ -1115,6 +1145,25 @@ fn sanitize_account(raw: &str) -> String {
     } else {
         String::new()
     }
+}
+
+/// Espejo puro del filtro de aprobaciones para tests: botón y
+/// contexto deben pasar ambos; pago/login/etc siempre fuera.
+fn approval_click_safe(button_label: &str, context: &str) -> bool {
+    let b = button_label.trim().to_lowercase();
+    let btn_ok = matches!(b.as_str(),
+        "approve" | "allow" | "aprobar" | "permitir"
+        | "approve once" | "allow once" | "aprobar una vez" | "permitir una vez");
+    if !btn_ok { return false; }
+    let ctx = context.to_lowercase();
+    if ctx.trim().len() < 20 { return false; }
+    let forbidden = ["pay", "payment", "pago", "checkout", "purchase", "comprar",
+        "card", "tarjeta", "billing", "sign in", "log in", "login", "password",
+        "contrase", "2fa", "verification code", "delete", "borrar", "eliminar", "transfer"];
+    if forbidden.iter().any(|w| ctx.contains(w)) { return false; }
+    ["permission", "permiso", "approval", "aprobaci", "allow", "permitir",
+     "tool", "herramienta", "access", "acceso", "wants to", "quiere", "request", "solicitud"]
+        .iter().any(|w| ctx.contains(w))
 }
 
 fn sanitize_avatar_url(raw: &str) -> String {
@@ -2910,7 +2959,7 @@ fn popup_response(
 /// siguiente arranque limpio vuelve a intentar todos (incluido el
 /// sospechoso, que mientras tanto se puede despertar a mano ▶).
 const SPAWN_LOAD_TIMEOUT_MS: u64 = 10_000;
-const SPAWN_DORMANT_LOAD_TIMEOUT_MS: u64 = 3_000;
+const SPAWN_DORMANT_LOAD_TIMEOUT_MS: u64 = 0; // v0.19 dormidos no esperan carga
 
 /// Registro de carga terminada por webview (on_page_load Finished).
 /// La cola de spawn espera aquí antes de abrir el siguiente.
@@ -3423,12 +3472,14 @@ fn spawn_one_queued(
     // No mostrar ni activar el siguiente hasta que este cargó o
     // venció el timeout; mientras tanto sigue oculto tras el
     // splash (relayout diferido por la compuerta tomada).
-    let timeout = if dormant {
-        SPAWN_DORMANT_LOAD_TIMEOUT_MS
+    // v0.19: dormido = about:blank, NO esperar carga (antes 3 s de
+    // timeout x 23 placeholders = ~70 s antes de que wake pudiera
+    // empezar; por eso la carga progresiva se veía en 0%).
+    let loaded = if dormant {
+        true
     } else {
-        SPAWN_LOAD_TIMEOUT_MS
+        wait_webview_loaded(&active_label, SPAWN_LOAD_TIMEOUT_MS)
     };
-    let loaded = wait_webview_loaded(&active_label, timeout);
     if !loaded {
         hub_log(
             app,
@@ -3954,15 +4005,23 @@ fn launch_wake_queue(app: &AppHandle, wake_queue: Vec<(String, String, String)>)
     hub_log(app, &format!("lazy startup: {} pestañas se despiertan gradual", wake_queue.len()));
     let wake_app = app.clone();
     std::thread::spawn(move || {
+        // v0.19: wake arranca en cuanto los visibles cargaron
+        // (boot gate inactivo), sin esperar a que nazcan los 23
+        // placeholders dormidos. La compuerta global serializa
+        // contra spawn; si un placeholder aún no existe, se
+        // reintenta ese contenedor (abajo), nunca se marca
+        // despierto sin navegar.
         let wait_start = std::time::Instant::now();
         while spawn_active().load(std::sync::atomic::Ordering::SeqCst) > 0
+            && boot_gate_state(&wake_queue[0].0).0
             && wait_start.elapsed() < std::time::Duration::from_secs(15 * 60)
         {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::thread::sleep(std::time::Duration::from_millis(800));
         let total_wake = wake_queue.len();
         for (wake_i, (win_label, tab_label, url)) in wake_queue.into_iter().enumerate() {
+          for _attempt in 0..40 {
             let tab_snapshot = {
                 let state = wake_app.state::<Mutex<AppState>>();
                 state.lock().ok().and_then(|guard| {
@@ -3973,8 +4032,14 @@ fn launch_wake_queue(app: &AppHandle, wake_queue: Vec<(String, String, String)>)
                         .and_then(|w| w.tabs.iter().find(|t| t.label == tab_label).cloned())
                 })
             };
-            let Some(mut tab) = tab_snapshot else { continue };
+            let Some(mut tab) = tab_snapshot else { break };
             if !tab.suspended {
+                break;
+            }
+            if wake_app.get_webview(&tab.active_label()).is_none() {
+                // Placeholder aún naciendo: esperar y reintentar,
+                // sin marcar despierto (antes quedaba blank para siempre).
+                std::thread::sleep(std::time::Duration::from_millis(750));
                 continue;
             }
             tab.suspended = false;
@@ -4029,6 +4094,8 @@ fn launch_wake_queue(app: &AppHandle, wake_queue: Vec<(String, String, String)>)
             );
             drop(_gate);
             std::thread::sleep(std::time::Duration::from_millis(700)); // v0.18 wake lazy rápido, uno por uno
+            break;
+          }
         }
     });
 }
@@ -4896,6 +4963,8 @@ async fn close_all(
     state: State<'_, Mutex<AppState>>,
     window_label: String,
 ) -> Result<u32, String> {
+    // Cierre explícito confirmado en UI (2 clics): este vacío sí persiste.
+    explicit_empty_close().store(true, std::sync::atomic::Ordering::SeqCst);
     let (tabs, win_index, win_title) = with_window(&state, &window_label, |win| {
         win.focused_label = None;
         win.search_preview_labels.clear();
@@ -6517,6 +6586,10 @@ struct TabStatus {
     /// Botón visible de aprobación en el chat (solo detección para
     /// la sidebar; nunca se hace clic solo, sin allow-all).
     approval: bool,
+    /// v0.19 cola aprobaciones: true solo si la tarjeta es de
+    /// permiso de Muse y pasa el filtro duro (sin pago/login/etc).
+    approval_safe: bool,
+    approval_detail: String,
     expired: bool,
     email: String,
     account: String,
@@ -6539,17 +6612,51 @@ const STATUS_JS: &str = r#"
     // permitir (no texto del chat). Solo se marca el estado en la
     // sidebar; Muse Hub nunca hace clic ni allow-all, y pagos o
     // logins quedan fuera por el texto exacto buscado.
-    const approval = [...document.querySelectorAll('button, [role="button"]')].some((b) => {
+    // v0.19 cola aprobaciones con filtro duro: botón exacto
+    // Approve/Allow/Aprobar/Permitir (+once/una vez; NUNCA always/
+    // siempre), contexto de tarjeta de permiso, y cero señales de
+    // pago/login/contraseña/2FA/compra/borrado. Si no se puede
+    // distinguir con certeza: approval=true, safe=false (manual).
+    const FORBIDDEN = /(pay|payment|pago|pagar|checkout|purchase|comprar|compra|card|tarjeta|billing|factur|sign in|log in|login|iniciar sesi|password|contrase|2fa|two.factor|verification code|código de verificación|delete|borrar|eliminar|remove account|transfer|enviar dinero)/i;
+    const PERMISSION_CTX = /(permission|permiso|approve|approval|aprobaci|allow|permitir|tool|herramienta|access|acceso|wants to|quiere|request|solicitud)/i;
+    const btns = [...document.querySelectorAll('button, [role="button"]')].filter((b) => {
       const r = b.getBoundingClientRect();
-      if (r.width < 8 || r.height < 8) return false;
-      const label = (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
-      return /^(approve|allow|aprobar|permitir)(\s+(once|always|una vez|siempre))?$/.test(label);
+      return r.width >= 8 && r.height >= 8 && !b.disabled;
     });
+    const labelOf = (b) => (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
+    const approvalBtn = btns.find((b) => /^(approve|allow|aprobar|permitir)(\s+(once|una vez))?$/.test(labelOf(b)));
+    const approval = !!approvalBtn || btns.some((b) => /^(approve|allow|aprobar|permitir)(\s+(always|siempre))?$/.test(labelOf(b)));
+    let approval_safe = false;
+    let approval_detail = '';
+    if (approvalBtn) {
+      let node = approvalBtn;
+      let ctx = '';
+      for (let d = 0; d < 7 && node; d++) {
+        node = node.parentElement;
+        if (!node) break;
+        const txt = (node.innerText || '').trim();
+        if (txt.length >= 20 && txt.length <= 1200) { ctx = txt; break; }
+        if (txt.length > 1200) break;
+      }
+      if (!ctx) approval_detail = 'sin-contexto-manual';
+      else if (FORBIDDEN.test(ctx)) approval_detail = 'contexto-prohibido-manual';
+      else if (!PERMISSION_CTX.test(ctx)) approval_detail = 'contexto-incierto-manual';
+      else { approval_safe = true; approval_detail = ctx.slice(0, 160); }
+    } else if (approval) approval_detail = 'solo-always-manual';
     const expired = !composer && (lower.includes('sign in') || lower.includes('log in') || lower.includes('iniciar sesión') || lower.includes('inicia sesión'));
     // PFP (v0.6.14): imagen de perfil visible. Se puntúan alt/clase/
     // aria y tamaño; se descartan logos/iconos y URLs no https.
     const imgs = [...document.images].map((img) => {
-      const src = img.currentSrc || img.src || '';
+      let src = img.currentSrc || img.src || '';
+      if (!src.startsWith('https://') && img.srcset) {
+        const cand = img.srcset.split(',').map((x) => x.trim().split(/\s+/)[0]).filter((x) => x.startsWith('https://'));
+        if (cand.length) src = cand[cand.length - 1];
+      }
+      if (!src.startsWith('https://')) {
+        const bg = img.parentElement ? getComputedStyle(img.parentElement).backgroundImage : '';
+        const m = /url\(["']?(https:[^"')]+)["']?\)/.exec(bg || '');
+        if (m) src = m[1];
+      }
       const hint = [img.alt, img.className, img.getAttribute('aria-label'),
         img.parentElement && img.parentElement.getAttribute('aria-label')]
         .filter(Boolean).join(' ').toLowerCase();
@@ -6568,10 +6675,10 @@ const STATUS_JS: &str = r#"
     }).filter((x) => x.src.startsWith('https://') && x.w >= 16 && x.h >= 16)
       .sort((a, b) => b.score - a.score);
     // Exige señal de perfil (avatar/cuenta/correo), no solo tamaño.
-    const avatar = imgs.length && imgs[0].score >= 50 ? imgs[0].src : '';
-    return JSON.stringify({ composer, busy, approval, expired, email, avatar_url: avatar, title: document.title || '' });
+    const avatar = imgs.length && (imgs[0].score >= 50 || (imgs[0].score >= 20 && /avatar|profile|pfp/i.test(imgs[0].src))) ? imgs[0].src : '';
+    return JSON.stringify({ composer, busy, approval, approval_safe, approval_detail, expired, email, avatar_url: avatar, title: document.title || '' });
   } catch (e) {
-    return JSON.stringify({ composer: false, busy: false, approval: false, expired: false, email: '', avatar_url: '', title: '', error: String(e) });
+    return JSON.stringify({ composer: false, busy: false, approval: false, approval_safe: false, approval_detail: '', expired: false, email: '', avatar_url: '', title: '', error: String(e) });
   }
 })()
 "#;
@@ -6600,6 +6707,8 @@ async fn check_tabs_status(
                 composer: false,
                 busy: false,
                 approval: false,
+                approval_safe: false,
+                approval_detail: String::new(),
                 expired: false,
                 email: tab.account.clone(),
                 account: tab.account.clone(),
@@ -6650,6 +6759,8 @@ async fn check_tabs_status(
                         st.composer = v.get("composer").and_then(|x| x.as_bool()).unwrap_or(false);
                         st.busy = v.get("busy").and_then(|x| x.as_bool()).unwrap_or(false);
                         st.approval = v.get("approval").and_then(|x| x.as_bool()).unwrap_or(false);
+                        st.approval_safe = v.get("approval_safe").and_then(|x| x.as_bool()).unwrap_or(false);
+                        st.approval_detail = v.get("approval_detail").and_then(|x| x.as_str()).unwrap_or("").chars().take(200).collect();
                         st.expired = v.get("expired").and_then(|x| x.as_bool()).unwrap_or(false);
                         st.email =
                             sanitize_account(v.get("email").and_then(|x| x.as_str()).unwrap_or(""));
@@ -6678,9 +6789,10 @@ async fn check_tabs_status(
                     tab.account = st.account.clone();
                     changed = true;
                 }
-                if !tab.avatar_manual && tab.avatar_url != st.avatar_url {
-                    // Actualiza (o limpia el icono MD viejo si ya
-                    // no hay foto de perfil detectable).
+                // v0.19: foto real NUNCA se borra porque una ronda
+                // no la detectó (causa RD/iniciales). Solo se
+                // reemplaza con otra foto real detectada.
+                if !tab.avatar_manual && !st.avatar_url.is_empty() && tab.avatar_url != st.avatar_url {
                     tab.avatar_url = st.avatar_url.clone();
                     changed = true;
                 }
@@ -6705,6 +6817,80 @@ async fn check_tabs_status(
         }
     }
     Ok(statuses)
+}
+
+/// v0.19 cola de aprobaciones: clic seguro SOLO en tarjeta de
+/// permiso de Muse. Revalida en el momento del clic con el mismo
+/// filtro duro de STATUS_JS (botón exacto once/approve, contexto
+/// permiso, cero pago/login/password/2FA/compra/borrado, nunca
+/// always). Incierto = no clic, queda manual. Un intento por llamada.
+const APPROVE_JS: &str = r#"
+(() => {
+  try {
+    const FORBIDDEN = /(pay|payment|pago|pagar|checkout|purchase|comprar|compra|card|tarjeta|billing|factur|sign in|log in|login|iniciar sesi|password|contrase|2fa|two.factor|verification code|código de verificación|delete|borrar|eliminar|remove account|transfer|enviar dinero)/i;
+    const PERMISSION_CTX = /(permission|permiso|approve|approval|aprobaci|allow|permitir|tool|herramienta|access|acceso|wants to|quiere|request|solicitud)/i;
+    const btns = [...document.querySelectorAll('button, [role="button"]')].filter((b) => {
+      const r = b.getBoundingClientRect();
+      return r.width >= 8 && r.height >= 8 && !b.disabled;
+    });
+    const labelOf = (b) => (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
+    const btn = btns.find((b) => /^(approve|allow|aprobar|permitir)(\s+(once|una vez))?$/.test(labelOf(b)));
+    if (!btn) return 'skipped:sin-boton-aprobar-once';
+    let node = btn; let ctx = '';
+    for (let d = 0; d < 7 && node; d++) {
+      node = node.parentElement;
+      if (!node) break;
+      const txt = (node.innerText || '').trim();
+      if (txt.length >= 20 && txt.length <= 1200) { ctx = txt; break; }
+      if (txt.length > 1200) break;
+    }
+    if (!ctx) return 'skipped:sin-contexto-manual';
+    if (FORBIDDEN.test(ctx)) return 'skipped:contexto-prohibido-manual';
+    if (!PERMISSION_CTX.test(ctx)) return 'skipped:contexto-incierto-manual';
+    btn.click();
+    return 'clicked:' + labelOf(btn);
+  } catch (e) { return 'error:' + String(e); }
+})()
+"#;
+
+#[tauri::command]
+async fn approve_tab(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    window_label: String,
+    label: String,
+) -> Result<String, String> {
+    let tab = with_window(&state, &window_label, |win| {
+        win.tabs.iter().find(|t| t.label == label).cloned()
+    })?
+    .ok_or_else(|| "Ese contenedor ya no existe.".to_string())?;
+    if tab.suspended {
+        return Ok("skipped:suspendido".into());
+    }
+    let _gate = acquire_heavy(&app, "approve", &label);
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let active = tab.active_label();
+    let injected = on_main(&app, move |app| {
+        let Some(wv) = app.get_webview(&active) else {
+            return "skipped:no-existe".to_string();
+        };
+        match wv.url() {
+            Ok(url) if is_muse_url(&url) => {}
+            _ => return "skipped:no-muse".to_string(),
+        }
+        match wv.eval_with_callback(APPROVE_JS, move |raw| {
+            let _ = tx.send(parse_eval_string(&raw));
+        }) {
+            Ok(()) => "injected".to_string(),
+            Err(_) => "error:no-se-pudo-inyectar".to_string(),
+        }
+    })?;
+    if injected != "injected" {
+        return Ok(injected);
+    }
+    Ok(rx
+        .recv_timeout(std::time::Duration::from_secs(4))
+        .unwrap_or_else(|_| "error:timeout".to_string()))
 }
 
 /// % de uso semanal por contenedor (pedido Damian 2026-12-22).
@@ -10680,6 +10866,7 @@ pub fn run() {
             broadcast_pause,
             broadcast_set_delay,
             check_tabs_status,
+            approve_tab,
             check_tabs_usage,
             reload_all,
             restart_all_tabs,
@@ -11390,6 +11577,23 @@ mod tests {
             serde_json::from_str(r#"{"label":"main","index":1,"preset":"libre","tabs":[]}"#)
                 .unwrap();
         assert!(!win.toolkit_collapsed);
+    }
+
+    #[test]
+    #[test]
+    fn v019_empty_overwrite_and_approval_safety() {
+        assert!(empty_overwrite_blocked(0, 29, false));
+        assert!(!empty_overwrite_blocked(0, 29, true));
+        assert!(!empty_overwrite_blocked(29, 29, false));
+        assert!(!empty_overwrite_blocked(0, 3, false));
+        assert!(approval_click_safe("Approve once", "Permission request: this Muse wants to use a tool"));
+        assert!(approval_click_safe("Permitir una vez", "Solicitud de permiso: quiere acceso a una herramienta"));
+        assert!(!approval_click_safe("Approve always", "Permission request wants to use a tool"));
+        assert!(!approval_click_safe("Approve", "Payment approval: pay with your card now please"));
+        assert!(!approval_click_safe("Allow", "Sign in to continue, enter your password here"));
+        assert!(!approval_click_safe("Approve", "Delete this account permanently right now"));
+        assert!(!approval_click_safe("Approve", "ok"));
+        assert!(!approval_click_safe("Pay now", "Permission request wants to use a tool"));
     }
 
     #[test]

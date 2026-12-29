@@ -278,7 +278,7 @@ const buttonEffects = [
   ['list-top', /scrollTo\(\{ top: 0/, 'inicio lista'],
   ['list-bottom', /scrollHeight/, 'fin lista'],
   ['list-close', /toggleList\(false\)/, 'cierra lista'],
-  ['sidebar-refresh', /refreshStatus\(false\)\.then\(renderSidebar\)/, 'estado sidebar'],
+  ['sidebar-refresh', /refreshStatus\(false\)\.then\(\(\) => \{ renderSidebar\(\); renderApprovalQueue\(\); \}\)/, 'estado sidebar'],
   ['sidebar-close', /setSidebarMode\(sidebarMode === 'rail'/, 'rail/abierta'],
 ];
 for (const [id, effect, label] of buttonEffects) {
