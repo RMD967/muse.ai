@@ -3484,7 +3484,7 @@ fn spawn_one_queued(
         hub_log(
             app,
             &format!(
-                "{op} timeout de carga contenedor={} timeout_ms={timeout}",
+                "{op} timeout de carga contenedor={} timeout_ms={SPAWN_LOAD_TIMEOUT_MS}",
                 tab.label
             ),
         );
