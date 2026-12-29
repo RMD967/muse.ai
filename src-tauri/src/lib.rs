@@ -55,8 +55,8 @@ use tauri::{
 /// relayout posiciona los webviews nativos debajo de la franja que
 /// toque, para que nunca tapen el toolkit. Coincide con
 /// --control-bar-height / TOOLKIT_*_H en el frontend.
-const CONTROL_BAR_EXPANDED: f64 = 84.0; // v0.17 dos filas exactas, sin margen
-const CONTROL_BAR_COLLAPSED: f64 = 48.0; // v0.17 topbar minima una fila, sin margen
+const CONTROL_BAR_EXPANDED: f64 = 48.0; // v0.18 arriba SOLO título; toolbar completa a la izquierda
+const CONTROL_BAR_COLLAPSED: f64 = 48.0; // v0.18 topbar título una fila, sin margen
 /// Footer POR CONTENEDOR (Damian 2026-12-23 15:53): ya no hay
 /// dock global abajo; cada celda reserva esta franja al fondo
 /// para su footer HTML (Uso/Tarjetas/Lista/Grupos/Herramientas/
@@ -70,7 +70,9 @@ const CELL_FOOTER_MIN_CELL_H: f64 = 300.0;
 
 fn control_bar_height_win(win: &WindowState) -> f64 {
     if win.bar_h_measured.is_finite() && win.bar_h_measured >= 36.0 {
-        win.bar_h_measured.min(420.0)
+        // v0.18 clip: toolbar arriba NUNCA enorme; tope exacto
+        // 48 colapsada / 84 expandida aunque el frontend mida mal.
+        win.bar_h_measured.min(control_bar_height(win.toolkit_collapsed))
     } else {
         control_bar_height(win.toolkit_collapsed)
     }
@@ -2047,17 +2049,50 @@ fn avoid_overlay(
     if orr <= x || ox >= r || ob <= y || oy >= b {
         return Some(rect);
     }
-    // Segmentos libres: arriba, abajo, izquierda, derecha.
-    let candidates = [
-        (x, y, w, oy - y),
-        (x, ob, w, b - ob),
-        (x, y, ox - x, h),
-        (orr, y, r - orr, h),
-    ];
-    candidates
-        .into_iter()
-        .filter(|c| c.2 >= 8.0 && c.3 >= 8.0)
-        .max_by(|a, b| (a.2 * a.3).partial_cmp(&(b.2 * b.3)).unwrap_or(std::cmp::Ordering::Equal))
+    // v0.18 clip contenedor: recortar SIN mover el origen.
+    // Antes se elegia el segmento libre mas grande y el webview
+    // saltaba abajo/derecha (flotando/desalineado) al abrir un
+    // modal/drawer/tooltip. Ahora manda el segmento anclado en
+    // (x,y): arriba o izquierda, el mayor de esos; solo si
+    // ninguno sirve se usa abajo/derecha. El rect resultante
+    // siempre queda dentro del rect de su celda.
+    let anchored = [(x, y, w, oy - y), (x, y, ox - x, h)];
+    let shifted = [(x, ob, w, b - ob), (orr, y, r - orr, h)];
+    let pick = |cands: [(f64, f64, f64, f64); 2]| {
+        cands.into_iter().filter(|c| c.2 >= 8.0 && c.3 >= 8.0)
+            .max_by(|a, b| (a.2 * a.3).partial_cmp(&(b.2 * b.3)).unwrap_or(std::cmp::Ordering::Equal))
+    };
+    pick(anchored).or_else(|| pick(shifted))
+}
+
+/// v0.18 clip duro a celda: interseccion final del rect del
+/// webview con el interior exacto de SU celda (inset GAP/2,
+/// franja toolbar abajo reservada) y con la ventana. Ningun
+/// overlay/menu/resize puede sacar un webview de su contenedor
+/// ni encimarlo sobre el vecino, la sidebar o la toolbar.
+/// Funcion pura testeada (simulate-v018-clip.mjs espejo).
+fn clip_to_cell(
+    rect: (f64, f64, f64, f64),
+    cell: &CellGeometry,
+    geom: &GridGeometry,
+    window_width: f64,
+    window_height: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    let cell_top = cell.y - geom.scroll_y;
+    let strip_h = if cell.focused_side { 0.0 } else { HEADER_HEIGHT };
+    let cx = geom.grid_x + cell.x + GAP / 2.0;
+    let cy = geom.bar_h + cell_top.max(0.0) + GAP / 2.0;
+    let cr = geom.grid_x + cell.x + cell.w - GAP / 2.0;
+    let cb = geom.bar_h + cell_top + cell.h - GAP / 2.0 - strip_h;
+    let x = rect.0.max(cx).max(geom.grid_x);
+    let y = rect.1.max(cy).max(geom.bar_h);
+    let r = (rect.0 + rect.2).min(cr).min(window_width - SCROLLBAR_WIDTH);
+    let b = (rect.1 + rect.3).min(cb).min(window_height);
+    let (w, h) = (r - x, b - y);
+    if ![x, y, w, h].iter().all(|v| v.is_finite()) || w < 8.0 || h < 8.0 {
+        return None;
+    }
+    Some((x, y, w, h))
 }
 
 fn normalize_window_level(window: &tauri::Window) {
@@ -2280,6 +2315,7 @@ fn relayout(app: &AppHandle, window_label: &str) {
         }
         match webview_rect_overlay(cell, &geom, height, extra_top)
             .and_then(|rect| avoid_overlay(rect, win.html_overlay))
+            .and_then(|rect| clip_to_cell(rect, cell, &geom, width, height))
         {
             None => {
                 let already = cache_guard.get(&active) == Some(&(0,0,0,0,false));
@@ -2330,7 +2366,10 @@ fn relayout(app: &AppHandle, window_label: &str) {
                 // se baja lo que falte. El header manda.
                 if let Ok(pos) = webview.position() {
                     let real_y = pos.y as f64 / scale;
-                    if real_y < y - 1.5 {
+                    let real_x = pos.x as f64 / scale;
+                    // v0.18: verificar x tambien; un webview corrido
+                    // a la izquierda tapa sidebar/vecino (flotando).
+                    if real_y < y - 1.5 || (real_x - x).abs() > 1.5 {
                         let _ = webview.set_position(LogicalPosition::new(x, y));
                         let _ = webview.set_size(LogicalSize::new(w, h));
                         if let Ok(pos2) = webview.position() {
@@ -3275,20 +3314,23 @@ fn spawn_tabs(
 /// 28 contenedores = 3 s de pausa entre cada uno, a propósito.
 /// Tandas chicas (abrir 1-5 a mano) siguen ágiles.
 fn spawn_pause_ms(total: usize) -> u64 {
+    // v0.18 arranque rápido: la seguridad anti-crash es la
+    // compuerta global + esperar carga del anterior, no dormir
+    // 3 s extra por contenedor (29 x 3 s + wake = minutos).
     if total > 30 {
-        4_000
+        1_200
     } else if total > 15 {
-        3_000
+        900
     } else if total >= BOOT_SPLASH_MIN_TABS {
-        2_000
+        600
     } else {
-        400
+        250
     }
 }
 /// Pausa tras crear un webview dormido (about:blank, sin carga de
 /// página): menor que la de uno cargando, pero nunca cero.
 fn spawn_dormant_pause_ms(total: usize) -> u64 {
-    if total >= BOOT_SPLASH_MIN_TABS { 1_000 } else { 250 }
+    if total >= BOOT_SPLASH_MIN_TABS { 200 } else { 100 }
 }
 
 fn spawn_busy() -> &'static std::sync::atomic::AtomicBool {
@@ -3507,7 +3549,10 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
     }
     // Splash cubre apertura + backfill: nada se revela hasta que
     // todo estabilizó.
-    boot_begin(app, window_label, total + plan.backfill.len());
+    // v0.18: el splash revela al cargar los visibles (no
+    // suspendidos); los placeholders dormidos no bloquean.
+    let reveal_total = tabs.iter().filter(|t| !t.suspended).count().max(1);
+    boot_begin(app, window_label, reveal_total);
     let handle = app.clone();
     let label = window_label.to_string();
     let tabs: Vec<TabInfo> = tabs.to_vec();
@@ -3515,7 +3560,7 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
     std::thread::spawn(move || {
         // Dejar pintar la ventana principal (y el splash) antes del
         // primer webview hijo.
-        std::thread::sleep(std::time::Duration::from_millis(1_200));
+        std::thread::sleep(std::time::Duration::from_millis(150)); // v0.18 shell inmediato
         let mut checkpoint: Option<SpawnCheckpoint> = if conservative {
             let mut ck = existing.unwrap_or_else(|| SpawnCheckpoint {
                 version: 1,
@@ -3611,7 +3656,9 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                     }
                 }
             }
-            boot_tick(&handle, &label);
+            if !dormant && !tab.suspended {
+                boot_tick(&handle, &label);
+            }
         }
         // Fase backfill: despertar confirmados previos uno por uno
         // en orden original (sin sospechosos ni suspendidos por
@@ -3626,7 +3673,6 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
             for (pos, i) in plan.backfill.iter().enumerate() {
                 let Some(tab) = tabs.get(*i) else { continue };
                 if tab.suspended {
-                    boot_tick(&handle, &label);
                     continue;
                 }
                 if let Some(ck) = checkpoint.as_mut() {
@@ -3647,7 +3693,6 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                         hub_log(&handle, &format!("spawn checkpoint no guardado: {e}"));
                     }
                 }
-                boot_tick(&handle, &label);
             }
         }
         // Tanda completa: checkpoint fuera. El siguiente arranque
@@ -3686,30 +3731,19 @@ fn suggested_window_label(state: &AppState) -> Option<String> {
         .map(|w| w.label.clone())
 }
 
-/// Ventanas a abrir al arrancar (bug v0.16): MERGE de todas las
-/// ventanas que estaban abiertas (was_open) con contenedores, cada
-/// grupo con su estado independiente. Cerrar fuera de orden ya no
-/// deja solo la última separada: si A(28), B(7) y C estaban
-/// abiertas, reabren las tres y la enfocada (última de la lista,
-/// como espera el setup) es el grupo correcto A, no B. Sin
-/// ninguna was_open con contenedores (estado viejo/crash), merge
-/// de todas las guardadas con contenedores; sin nada, main.
+/// Ventana a abrir al arrancar (v0.18, reporte Damian v0.17:
+/// abrió como 40 ventanas): UNA sola ventana, el grupo correcto
+/// sugerido (29) por puntaje. El merge v0.16 de todas las was_open
+/// acumuladas abría decenas de ventanas y la lista enorme tardaba
+/// minutos. Las demás ventanas/grupos quedan guardados intactos
+/// (tabs, sesiones, was_open) y se abren a demanda desde
+/// Grupos/recovery; cerrar fuera de orden sigue sin pisarlas.
+/// Sin contenedores en ninguna: main.
 fn startup_window_labels(state: &AppState) -> Vec<String> {
-    let mut open: Vec<&WindowState> = state
-        .windows
-        .iter()
-        .filter(|w| w.was_open && !w.tabs.is_empty())
-        .collect();
-    if open.is_empty() {
-        open = state.windows.iter().filter(|w| !w.tabs.is_empty()).collect();
+    match suggested_window_label(state) {
+        Some(label) => vec![label],
+        None => vec!["main".to_string()],
     }
-    if open.is_empty() {
-        return vec!["main".to_string()];
-    }
-    // Ascendente por puntaje: la sugerida queda al final (el setup
-    // enfoca/restaura la última de la lista).
-    open.sort_by_key(|w| (window_score(w), w.tabs.len(), w.last_focused_at, w.index));
-    open.iter().map(|w| w.label.clone()).collect()
 }
 
 /// Cerrar UNA ventana (bug v0.16): solo apaga el was_open de ESA
@@ -3884,6 +3918,32 @@ fn pending_startup() -> &'static Mutex<Option<PendingStartup>> {
     PENDING.get_or_init(|| Mutex::new(None))
 }
 
+/// v0.18 carga progresiva COMPLETA (captura Damian 29 suspendidos
+/// con spinner): los primeros `cap` cargan real al abrir aunque
+/// vinieran guardados suspendidos, y TODOS los demás entran a la
+/// cola de wake en orden, también los que ya venían suspendidos.
+/// Antes la cola solo incluía los recién suspendidos por el cap;
+/// como el wake persistía suspended=true, al siguiente arranque
+/// esos 23 nunca se encolaban y quedaban en spinner hasta
+/// reanudarlos a mano uno por uno. La suspensión manual dentro de
+/// la sesión sigue existiendo; al reabrir la ventana, carga sola.
+fn queue_progressive_wake(
+    win_label: &str,
+    tabs: &mut [TabInfo],
+    cap: usize,
+) -> Vec<(String, String, String)> {
+    let mut queue = Vec::new();
+    for (i, tab) in tabs.iter_mut().enumerate() {
+        if i < cap {
+            tab.suspended = false;
+        } else {
+            tab.suspended = true;
+            queue.push((win_label.to_string(), tab.label.clone(), tab.url.clone()));
+        }
+    }
+    queue
+}
+
 /// Despertar lazy post-arranque (extraído del setup para poder
 /// retenerlo tras la compuerta de recuperación): espera a que el
 /// spawn estabilice y despierta uno por uno por la cola global.
@@ -3900,7 +3960,7 @@ fn launch_wake_queue(app: &AppHandle, wake_queue: Vec<(String, String, String)>)
         {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_secs(2));
         let total_wake = wake_queue.len();
         for (wake_i, (win_label, tab_label, url)) in wake_queue.into_iter().enumerate() {
             let tab_snapshot = {
@@ -3954,10 +4014,21 @@ fn launch_wake_queue(app: &AppHandle, wake_queue: Vec<(String, String, String)>)
             if !loaded {
                 hub_log(&wake_app, &format!("wake timeout de carga contenedor={tab_label}"));
             }
+            // Visible dentro de su celda en cuanto cargó: relayout
+            // clip-eado y estado claro en la lista/sidebar.
+            schedule_relayout(&wake_app, &win_label);
+            hub_log(
+                &wake_app,
+                &format!(
+                    "carga progresiva {}/{} contenedor={} cargado={}",
+                    wake_i + 1,
+                    total_wake,
+                    tab_label,
+                    loaded
+                ),
+            );
             drop(_gate);
-            std::thread::sleep(std::time::Duration::from_millis(
-                spawn_pause_ms(total_wake.max(BOOT_SPLASH_MIN_TABS)),
-            ));
+            std::thread::sleep(std::time::Duration::from_millis(700)); // v0.18 wake lazy rápido, uno por uno
         }
     });
 }
@@ -8262,14 +8333,28 @@ fn open_saved_window_inner(
     label: &str,
 ) -> Result<String, String> {
     let label = label.to_string();
+    // Carga progresiva completa también al reabrir guardada: si
+    // ningún webview existe aún, primeros 6 real + resto a wake
+    // (incluidos los guardados suspendidos). Si ya está abierta,
+    // no se toca la suspensión manual de la sesión.
+    let mut wake_queue: Vec<(String, String, String)> = Vec::new();
     let win = {
-        let guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
-        guard
+        let mut guard = state.lock().map_err(|_| "Estado bloqueado.".to_string())?;
+        let already_spawned = guard
             .windows
             .iter()
             .find(|w| w.label == label)
-            .cloned()
-            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?
+            .map(|w| w.tabs.iter().any(|t| app.get_webview(&t.active_label()).is_some()))
+            .unwrap_or(false);
+        let win = guard
+            .windows
+            .iter_mut()
+            .find(|w| w.label == label)
+            .ok_or_else(|| "Esa ventana ya no existe.".to_string())?;
+        if !already_spawned {
+            wake_queue = queue_progressive_wake(&label.clone(), &mut win.tabs, 6);
+        }
+        win.clone()
     };
     if app.get_window(&label).is_none() {
         let label2 = label.clone();
@@ -8299,6 +8384,7 @@ fn open_saved_window_inner(
     }
     watch_resize(app, &label);
     spawn_tabs_staggered(app, &label, &win.tabs, win.index);
+    launch_wake_queue(app, wake_queue);
     // Reabrirla la vuelve parte de la sesión (merge al restaurar);
     // las demás ventanas no se tocan.
     {
@@ -10448,7 +10534,7 @@ pub fn run() {
             // pestañas (8 en modo seguro) cargan al abrir; el resto
             // nace suspendido y se despierta solo, 1 cada 5s desde
             // los 20s. Restaurar 50 muse.ai a la vez crasheaba.
-            let startup_cap = if safe_mode { 8 } else { 12 };
+            let startup_cap = if safe_mode { 4 } else { 6 }; // v0.18 visibles primero, resto placeholder lazy
             // Solo se suspende en ventanas que SE VAN A ABRIR: antes
             // el cap mutaba también ventanas dormidas y el persist
             // del wake les dejaba pestañas suspendidas guardadas.
@@ -10458,12 +10544,9 @@ pub fn run() {
                 if !to_open_early.contains(&win.label) {
                     continue;
                 }
-                for (i, tab) in win.tabs.iter_mut().enumerate() {
-                    if i >= startup_cap && !tab.suspended {
-                        tab.suspended = true;
-                        wake_queue.push((win.label.clone(), tab.label.clone(), tab.url.clone()));
-                    }
-                }
+                // Incluye los ya guardados suspendidos: carga
+                // progresiva completa sin reanudar a mano.
+                wake_queue.extend(queue_progressive_wake(&win.label.clone(), &mut win.tabs, startup_cap));
             }
             // Compuerta recovery ANTES de spawn/wake (2026-12-26):
             // si el selector va a salir, ningún webview carga atrás
@@ -11239,13 +11322,30 @@ mod tests {
     }
 
     #[test]
+    fn carga_progresiva_29_suspendidos_guardados() {
+        // Captura Damian: 29 guardados suspendidos quedaban en
+        // spinner. Ahora 6 cargan real y 23 entran a wake en orden.
+        let mut tabs: Vec<TabInfo> = (1..=29)
+            .map(|i| {
+                let mut t = TabInfo::new(i, format!("tab-{i}"), "https://muse.ai".into());
+                t.suspended = true;
+                t
+            })
+            .collect();
+        let queue = queue_progressive_wake("main", &mut tabs, 6);
+        assert_eq!(tabs.iter().filter(|t| !t.suspended).count(), 6);
+        assert_eq!(queue.len(), 23);
+        assert_eq!(queue.first().unwrap().1, "tab-7");
+        assert_eq!(queue.last().unwrap().1, "tab-29");
+    }
+
     #[test]
     fn perf_stress_v093() {
         // Pausa adaptativa: rápido con pocas, estable con 25-50.
-        assert_eq!(spawn_pause_ms(5), 400);
-        assert_eq!(spawn_pause_ms(25), 3_000);
-        assert_eq!(spawn_pause_ms(28), 3_000);
-        assert_eq!(spawn_pause_ms(50), 4_000);
+        assert_eq!(spawn_pause_ms(5), 250);
+        assert_eq!(spawn_pause_ms(25), 900);
+        assert_eq!(spawn_pause_ms(28), 900);
+        assert_eq!(spawn_pause_ms(50), 1_200);
         assert_eq!(bulk_pause_ms(5), 250);
         assert_eq!(bulk_pause_ms(25), 450);
         assert_eq!(bulk_pause_ms(50), 650);
@@ -11383,12 +11483,12 @@ mod tests {
         state.windows.push(win_with("grupo-3", 3, 3, false));
         state.last_window_label = "grupo-7".into(); // última separada
         let labels = startup_window_labels(&state);
-        assert_eq!(labels.len(), 3, "merge de las 3 ventanas abiertas");
+        assert_eq!(labels.len(), 1, "v0.18 una sola ventana al arrancar");
         assert_eq!(labels.last().map(String::as_str), Some("grupo-28"));
         assert_eq!(suggested_window_label(&state).as_deref(), Some("grupo-28"));
         // El ajuste legado ya no filtra el restore.
         state.restore_last_window_only = false;
-        assert_eq!(startup_window_labels(&state).len(), 3);
+        assert_eq!(startup_window_labels(&state).len(), 1);
         // 29 también le gana a la separada de 7.
         state.windows[0].tabs.push(TabInfo::new(29, tab_label("grupo-28", 29), "https://muse.ai/".into()));
         assert_eq!(suggested_window_label(&state).as_deref(), Some("grupo-28"));
@@ -11448,9 +11548,11 @@ mod tests {
             // Reabrir: merge de la sesión preservada (la última que
             // quedaba) con sus tabs intactos.
             let labels = startup_window_labels(&state);
-            assert_eq!(labels, vec![order[2].to_string()], "orden {order:?}");
+            // v0.18: reabre UNA ventana, el grupo correcto 28,
+            // sin importar el orden de cierre.
+            assert_eq!(labels, vec!["grupo-28".to_string()], "orden {order:?}");
             let reopened = state.windows.iter().find(|w| w.label == labels[0]).unwrap();
-            assert_eq!(reopened.tabs.len(), if order[2] == "grupo-28" { 28 } else if order[2] == "grupo-7" { 7 } else { 3 });
+            assert_eq!(reopened.tabs.len(), 28);
             // Recovery: grupo correcto 28 (no la última separada),
             // conteo real total y las 3 ventanas listadas intactas.
             let recovery = build_startup_recovery(&state, &labels[0], true, false);
@@ -11826,6 +11928,19 @@ mod tests {
         }
     }
 
+    #[test]
+    #[test]
+    fn clip_to_cell_encierra_webview_en_su_celda() {
+        let geom = GridGeometry { grid_x: 264.0, sidebar_w: 264.0, grid_width: 1200.0, area_height: 900.0, bar_h: 48.0, scroll_y: 0.0, max_scroll: 0.0, cells: vec![] };
+        let cell = CellGeometry { label: "t".into(), x: 400.0, y: 0.0, w: 400.0, h: 450.0, header_h: HEADER_HEIGHT, focused_side: false };
+        // Rect que se sale por todos lados queda dentro de la celda.
+        let c = clip_to_cell((0.0, 0.0, 5000.0, 5000.0), &cell, &geom, 1512.0, 982.0).unwrap();
+        assert!(c.0 >= 264.0 + 400.0 + 3.0 && c.1 >= 48.0 + 3.0);
+        assert!(c.0 + c.2 <= 264.0 + 800.0 - 3.0 + 0.001);
+        assert!(c.1 + c.3 <= 48.0 + 450.0 - 3.0 - HEADER_HEIGHT + 0.001);
+        // Rect totalmente fuera (sobre la sidebar) se oculta.
+        assert_eq!(clip_to_cell((0.0, 100.0, 200.0, 200.0), &cell, &geom, 1512.0, 982.0), None);
+    }
     #[test]
     fn html_overlay_no_queda_tapado_por_webview() {
         // Help card/tooltip sobre un contenedor: el webview se

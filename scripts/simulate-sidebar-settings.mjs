@@ -37,15 +37,24 @@ assert.match(css, /body\.hub-light\{background:#f3ead9/); // claro sand
 assert.match(css, /#a259ff/i);
 console.log('OK código: sidebar/settings overlay, recorte, sand + #A259FF');
 
-// --- PWA QR honesto: placeholder diseñado, sin pairing falso
+// --- PWA QR honesto v0.18: SIN placeholder decorativo ni QR falso.
+// Pairing no existe: no se muestra código y el botón queda
+// deshabilitado con la explicación exacta enlazada.
 assert.match(html, /pairing todavía no existe en esta base/);
-assert.match(html, /no es un QR escaneable y no empareja ningún teléfono/);
-assert.match(html, /<button type="button" disabled[^>]*>Generar QR de pairing<\/button>/);
+assert.match(html, /no se muestra ningún QR: no hay código escaneable ni se empareja ningún teléfono/);
+assert.doesNotMatch(html, /pwa-qr-placeholder/);
+assert.doesNotMatch(css, /pwa-qr-placeholder/);
+assert.doesNotMatch(html, /<span>QR<\/span>/);
+assert.match(html, /<button type="button" disabled aria-describedby="settings-mobile-qr-state"[^>]*>Generar QR de pairing \(no disponible\)<\/button>/);
+assert.match(html, /id="settings-mobile-ping"/, 'QR status-only: botón ping');
+assert.match(html, /Status-only: sin servidor de pairing/, 'QR status-only: estado sin cuentas');
+assert.match(main, /settings-mobile-ping/, 'QR status-only: handler ping');
+assert.doesNotMatch(main, /settings-mobile-ping[\s\S]{0,400}tabs\.length/, 'ping sin cuentas');
 assert.match(html, /Agregar a pantalla de inicio/);
 assert.match(html, /sin caducidad hasta revocarlo/);
 assert.match(html, /BotArk \(licencia MIT\)/); // crédito
 assert.match(html, /sin copiar su código/);
-console.log('OK PWA: estado exacto sin pairing falso + crédito MIT BotArk');
+console.log('OK PWA v0.18: sin placeholder/QR falso, botón deshabilitado honesto + crédito MIT BotArk');
 
 // --- Espejo avoid_overlay (lib.rs): el drawer recorta, no tapa
 function avoidOverlay(rect, overlay) {

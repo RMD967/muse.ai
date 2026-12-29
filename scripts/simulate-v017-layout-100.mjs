@@ -14,7 +14,7 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const rs = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
 
 // Constantes espejo TS = Rust = CSS (fuente única de geometría).
-const C = { sidebar: 264, rail: 56, bar: 48, barOpen: 84, header: 40, gap: 6, scroll: 24, minCellW: 320, minCellH: 220 };
+const C = { sidebar: 264, rail: 56, bar: 48, barOpen: 48, header: 40, gap: 6, scroll: 24, minCellW: 320, minCellH: 220 };
 assert.match(main, /const HEADER_HEIGHT = 40;/);
 assert.match(rs, /const HEADER_HEIGHT: f64 = 40\.0;/);
 assert.match(main, /const SIDEBAR_OPEN_W = 264;/);
@@ -23,15 +23,15 @@ assert.match(main, /const SIDEBAR_RAIL_W = 56;/);
 assert.match(rs, /const SIDEBAR_RAIL_W: f64 = 56\.0;/);
 assert.match(main, /const TOOLKIT_COLLAPSED_H = 48;/);
 assert.match(rs, /const CONTROL_BAR_COLLAPSED: f64 = 48\.0;/);
-assert.match(main, /const TOOLKIT_EXPANDED_H = 84;/);
-assert.match(rs, /const CONTROL_BAR_EXPANDED: f64 = 84\.0;/);
+assert.match(main, /const TOOLKIT_EXPANDED_H = 48;/);
+assert.match(rs, /const CONTROL_BAR_EXPANDED: f64 = 48\.0;/);
 assert.match(css, /:root\{--sidebar-width:264px;--control-bar-height:48px\}/);
 assert.match(css, /\.grid-area\{left:var\(--sidebar-width\)/);
 assert.match(css, /\.hub-sidebar\{left:0;top:0;bottom:0;width:var\(--sidebar-width\)/);
 assert.match(main, /const offsetX = 0; \/\/ v0\.17/);
 assert.match(rs, /let offset_x = 0\.0; \/\/ v0\.17/);
 assert.doesNotMatch(main, /getBoundingClientRect\(\)\.height\) \+ 6/);
-console.log('OK constantes espejo: sidebar 264/56, topbar 48/84, toolbar 40, gap 6');
+console.log('OK constantes espejo: sidebar 264/56, topbar 48 titulo, toolbar 40, gap 6');
 
 // Espejo de cellRects (main.ts) / cell_rects_grid (lib.rs).
 function grid(n, W, H, { colsWanted = 0, rowsWanted = 0, sidebar = null, bar = C.bar, preset = 'libre' } = {}) {

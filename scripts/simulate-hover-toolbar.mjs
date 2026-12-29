@@ -20,7 +20,7 @@ const css = fs.readFileSync(path.join(root, 'src/styles.css'), 'utf8');
 assert.match(main, /const TIP_SHOW_DELAY_MS = 450;/);
 assert.match(main, /const TIP_HIDE_GRACE_MS = 180;/);
 assert.match(main, /if \(to && el\.contains\(to\)\) return;/);
-assert.match(main, /closest<HTMLElement>\('\.tab-header,\.control-bar,\.hub-sidebar'\)/);
+assert.match(main, /closest<HTMLElement>\('\.tab-header,\.control-bar,\.hub-sidebar,\.hub-drawer/);
 assert.match(main, /sendOverlay\(band \? null : \[left, top, tr\.width, tr\.height\]\);/);
 assert.doesNotMatch(main, /setTimeout\(\(\) => show\(el\), 110\)/);
 assert.match(css, /#hub-tooltip\.in-band\{/);

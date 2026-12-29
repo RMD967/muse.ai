@@ -1,0 +1,15 @@
+[package]
+name = "muse-hub-pairing"
+version = "0.1.0"
+edition = "2021"
+description = "Muse Hub QR pairing server: LAN/Tailscale only, one-time token, Hub approval, revocable device sessions. Minimal scope: status/ping only."
+
+[dependencies]
+qrcode = "0.14"
+sha2 = "0.10"
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2

@@ -208,6 +208,11 @@
         <button id="sidebar-refresh" type="button" title="Revisar estado de todas las cuentas">↻ Estado</button>
         <button id="sidebar-close" type="button" aria-label="Colapsar cuentas a rail" title="Colapsar cuentas a rail">‹</button>
       </div>
+      <!-- v0.18 toolbar completa a la IZQUIERDA (Damian): Más, 1,
+           Abrir 1, Libre, 3, 2, Zoom, Grupo, Pestañas y resto de
+           controles viven aquí; arriba solo queda el título.
+           main.ts mueve las tool-rows a este contenedor. -->
+      <div id="left-toolbar" class="left-toolbar" role="toolbar" aria-label="Herramientas de Muse Hub"></div>
       <div class="hub-drawer-body">
         <h3 id="sidebar-rooms-title">Rooms</h3>
         <div id="sidebar-rooms" class="sidebar-rooms"></div>
@@ -266,16 +271,17 @@
         </section>
         <section id="settings-mobile" class="settings-section">
           <h3>Mobile · PWA por QR</h3>
-          <div class="pwa-qr-placeholder" aria-hidden="true"><span>QR</span></div>
-          <p class="settings-note"><strong>Estado exacto: pairing todavía no existe en esta base.</strong> No hay servidor LAN ni token de emparejamiento, así que este cuadro no es un QR escaneable y no empareja ningún teléfono. Nada caduca porque todavía no se genera ningún código.</p>
+          <p class="settings-note" id="settings-mobile-qr-state"><strong>Estado exacto: pairing todavía no existe en esta base.</strong> No hay servidor LAN ni token de emparejamiento, por eso no se muestra ningún QR: no hay código escaneable ni se empareja ningún teléfono. Nada caduca porque todavía no se genera ningún código.</p>
           <ol class="settings-steps">
             <li>Cuando exista, aquí se generará el QR de pairing en esta Mac.</li>
             <li>El teléfono lo escanea y abre la PWA (sin app iOS nativa).</li>
             <li>En el teléfono: Compartir → Agregar a pantalla de inicio.</li>
             <li>El pairing quedará guardado sin caducidad hasta revocarlo aquí.</li>
           </ol>
+          <p class="settings-note" id="settings-mobile-status" role="status">Status-only: sin servidor de pairing en esta base. El ping solo comprueba estado local, no expone cuentas ni sesiones.</p>
           <div class="settings-row">
-            <button type="button" disabled title="Falta el servidor de pairing en la base">Generar QR de pairing</button>
+            <button id="settings-mobile-ping" type="button" aria-describedby="settings-mobile-status">Comprobar estado / ping</button>
+            <button type="button" disabled aria-describedby="settings-mobile-qr-state" title="No disponible: falta el servidor de pairing en la base">Generar QR de pairing (no disponible)</button>
           </div>
         </section>
         <section id="settings-about" class="settings-section">

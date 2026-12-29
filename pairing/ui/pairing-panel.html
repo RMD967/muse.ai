@@ -1,0 +1,85 @@
+<!-- Panel Mobile PWA listo para reemplazar el placeholder en
+     index.html #settings-mobile (integración v0.18, ver README).
+     Requiere comandos Tauri de pairing_cmds.rs registrados. -->
+<section id="settings-mobile" class="settings-section">
+  <h3>Mobile · PWA por QR</h3>
+  <p class="settings-note" id="pairing-state">Servidor de pairing: revisando…</p>
+  <div id="pairing-qr" style="width:220px;height:220px;margin:10px auto;background:#fff;border-radius:14px;display:flex;align-items:center;justify-content:center;color:#191830;font-weight:800">
+    Sin QR activo
+  </div>
+  <p class="settings-note" id="pairing-expiry"></p>
+  <div class="settings-row">
+    <button type="button" id="pairing-generate">Generar QR de pairing</button>
+  </div>
+  <ol class="settings-steps">
+    <li>El teléfono debe estar en la misma WiFi o en Tailscale.</li>
+    <li>Escanea el QR (dura 3 minutos, un solo uso) y pide conexión.</li>
+    <li>Aprueba el dispositivo aquí abajo. Sin aprobación no hay sesión.</li>
+    <li>En el teléfono: Compartir → Agregar a pantalla de inicio.</li>
+  </ol>
+  <h4>Solicitudes pendientes</h4>
+  <div id="pairing-pending"><p class="settings-note">Ninguna.</p></div>
+  <h4>Dispositivos pareados</h4>
+  <div id="pairing-devices"><p class="settings-note">Ninguno.</p></div>
+  <p class="settings-note">Alcance actual: solo estado/ping del Hub. Sin cuentas ni contenido hasta auditar.</p>
+</section>
+<script>
+(() => {
+  const invoke = window.__TAURI__?.core?.invoke;
+  const $ = (id) => document.getElementById(id);
+  if (!invoke) { $('pairing-state').textContent = 'Pairing no integrado en esta base.'; return; }
+  let expiryTimer = 0;
+  async function refresh() {
+    try {
+      const st = await invoke('pairing_status');
+      $('pairing-state').textContent = st.running
+        ? `Servidor activo en ${st.base_url} (solo LAN/Tailscale)`
+        : 'Servidor detenido.';
+      const pending = await invoke('pairing_pending');
+      $('pairing-pending').innerHTML = pending.length ? '' : '<p class="settings-note">Ninguna.</p>';
+      for (const r of pending) {
+        const row = document.createElement('div'); row.className = 'settings-row';
+        const label = document.createElement('span');
+        label.textContent = `${r.device_name} · ${r.ip}`;
+        const ok = document.createElement('button'); ok.textContent = 'Aprobar';
+        ok.onclick = async () => { await invoke('pairing_approve', { requestId: r.request_id }); refresh(); };
+        const no = document.createElement('button'); no.textContent = 'Rechazar';
+        no.onclick = async () => { await invoke('pairing_reject', { requestId: r.request_id }); refresh(); };
+        row.append(label, ok, no); $('pairing-pending').append(row);
+      }
+      const devices = await invoke('pairing_devices');
+      $('pairing-devices').innerHTML = devices.length ? '' : '<p class="settings-note">Ninguno.</p>';
+      for (const d of devices) {
+        const row = document.createElement('div'); row.className = 'settings-row';
+        const label = document.createElement('span');
+        label.textContent = `${d.device_name} · ${d.ip}${d.revoked ? ' · revocado' : ''}`;
+        row.append(label);
+        if (!d.revoked) {
+          const rv = document.createElement('button'); rv.textContent = 'Revocar';
+          rv.onclick = async () => { await invoke('pairing_revoke', { deviceId: d.device_id }); refresh(); };
+          row.append(rv);
+        }
+        $('pairing-devices').append(row);
+      }
+    } catch (e) {
+      $('pairing-state').textContent = 'Pairing no disponible: ' + e;
+    }
+  }
+  $('pairing-generate').onclick = async () => {
+    const qr = await invoke('pairing_generate_qr');
+    $('pairing-qr').innerHTML = qr.qr_svg;
+    $('pairing-qr').firstElementChild.style.width = '100%';
+    $('pairing-qr').firstElementChild.style.height = '100%';
+    clearInterval(expiryTimer);
+    const tick = () => {
+      const left = qr.expires_at - Math.floor(Date.now() / 1000);
+      $('pairing-expiry').textContent = left > 0
+        ? `QR válido por ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} · un solo uso`
+        : 'QR expirado. Genera uno nuevo.';
+      if (left <= 0) { clearInterval(expiryTimer); $('pairing-qr').textContent = 'QR expirado'; }
+    };
+    tick(); expiryTimer = setInterval(tick, 1000);
+  };
+  refresh(); setInterval(refresh, 3000);
+})();
+</script>

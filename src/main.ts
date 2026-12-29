@@ -136,7 +136,7 @@ function initTooltips(): void {
     if (!text) { hideNow(); return; }
     if (el.hasAttribute('title')) { el.dataset.tip = text; el.removeAttribute('title'); }
     // Franja reservada del contenedor: el tooltip vive ahí dentro.
-    const band = el.closest<HTMLElement>('.tab-header,.control-bar,.hub-sidebar');
+    const band = el.closest<HTMLElement>('.tab-header,.control-bar,.hub-sidebar,.hub-drawer,.link-dialog,.list-panel,.tabs-menu,.cards-overlay'); // v0.18 tooltip dentro de su panel/celda, nunca flotando sobre el chat
     tip.classList.toggle('in-band', !!band);
     tip.style.maxHeight = band ? `${Math.max(24, band.getBoundingClientRect().height - 4)}px` : '';
     tip.style.maxWidth = band ? `${Math.max(80, band.getBoundingClientRect().width - 4)}px` : '';
@@ -897,9 +897,30 @@ function makeDropTarget(el: HTMLElement, tab: TabInfo): void {
   });
 }
 function initials(tab: TabInfo): string {
+  if (!tab.name?.trim() && !tab.account?.trim()) return String(posOf(tab));
   const base = displayName(tab).replace(/@.*$/, '').replace(/[^a-zA-Z0-9 ]/g, ' ').trim();
   const parts = base.split(/\s+/).filter(Boolean);
   return ((parts[0]?.[0] ?? 'M') + (parts[1]?.[0] ?? '')).toUpperCase();
+}
+// v0.18 caché de avatares: la foto real de cada Muse se guarda
+// por cuenta/label y se reusa al reabrir, sin esperar detección
+// ni caer a iniciales (nunca "XX" genérico).
+const AVATAR_CACHE_KEY = 'musehub-avatar-cache-v018';
+function avatarCache(): Record<string, string> {
+  try { return JSON.parse(localStorage.getItem(AVATAR_CACHE_KEY) ?? '{}') as Record<string, string>; }
+  catch { return {}; }
+}
+function cachedAvatar(tab: TabInfo): string {
+  const cache = avatarCache();
+  const key = accountOf(tab) || tab.label;
+  if (tab.avatar_url) {
+    if (cache[key] !== tab.avatar_url) {
+      cache[key] = tab.avatar_url;
+      try { localStorage.setItem(AVATAR_CACHE_KEY, JSON.stringify(cache)); } catch { /* ok */ }
+    }
+    return tab.avatar_url;
+  }
+  return cache[key] ?? '';
 }
 function avatarEl(tab: TabInfo, className = 'bot-avatar'): HTMLElement {
   const wrap = document.createElement('span');
@@ -909,9 +930,10 @@ function avatarEl(tab: TabInfo, className = 'bot-avatar'): HTMLElement {
   const fallback = document.createElement('span');
   fallback.textContent = initials(tab);
   wrap.appendChild(fallback);
-  if (tab.avatar_url?.startsWith('https://') || tab.avatar_url?.startsWith('data:image/')) {
+  const avatarSrc = cachedAvatar(tab);
+  if (avatarSrc.startsWith('https://') || avatarSrc.startsWith('data:image/')) {
     const img = document.createElement('img');
-    img.src = tab.avatar_url;
+    img.src = avatarSrc;
     img.alt = '';
     img.loading = 'lazy';
     img.referrerPolicy = 'no-referrer';
@@ -1402,8 +1424,8 @@ function renderHeaders(): void {
     const matches = tabMatches(tab);
     frame.className = `tab-frame${isFocused ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
     frame.dataset.loading = tab.suspended
-      ? `${displayName(tab)} · suspendido — ▶ en su toolbar de abajo para reanudar`
-      : `${displayName(tab)} · cargando… si tarda, ↻ en su toolbar de abajo`;
+      ? `${displayName(tab)} · ⏸ en cola de carga progresiva — carga solo en orden, ▶ para adelantar`
+      : `${displayName(tab)} · ⏳ cargando… si tarda, ↻ en su toolbar de abajo`;
     frame.style.borderColor = tab.color || groupById(tab.group_id)?.color || '';
     frag.appendChild(frame);
 
@@ -4748,7 +4770,7 @@ if (IS_PANEL) {
  * con marca, contador, aviso y botón ▼ Expandir. El estado se
  * guarda por ventana en Rust (state.json) y Rust reposiciona los
  * webviews nativos debajo de la franja: nunca tapan el toolkit. */
-const TOOLKIT_EXPANDED_H = 84; // v0.17 2 filas exactas; = CONTROL_BAR_EXPANDED lib.rs
+const TOOLKIT_EXPANDED_H = 48; // v0.18 arriba solo título; toolbar izquierda; = lib.rs
 const TOOLKIT_COLLAPSED_H = 48; // v0.17 topbar mínima una fila sin margen; = lib.rs
 let toolkitCollapsed = false;
 let toolkitSyncing = false;
@@ -4805,7 +4827,7 @@ if (!IS_PANEL) {
   let lastBarH = 0; let barTimer: number | undefined;
   const reportBar = () => {
     if (!bar) return;
-    const h = Math.ceil(bar.getBoundingClientRect().height); // v0.17 sin margen: alto exacto
+    const h = Math.min(48, Math.ceil(bar.getBoundingClientRect().height)); // v0.18 tope exacto: toolbar arriba nunca enorme
     if (Math.abs(h - lastBarH) < 2) return;
     lastBarH = h;
     document.documentElement.style.setProperty('--control-bar-height', `${h}px`);
@@ -4911,7 +4933,23 @@ let sidebarMode: 'open' | 'rail' = (() => {
   catch { return 'open'; }
 })();
 let settingsOpen = false;
+let leftToolbarMoved = false;
+/** v0.18 toolbar completa barra izquierda, no arriba (Damian):
+ * Más, 1, Abrir 1, Libre, 3, 2, Zoom, Grupo, Pestañas… se mueven
+ * a la sidebar; arriba solo queda el título Muse Hub. Mismos ids
+ * y handlers, solo cambia el padre en el DOM. */
+function moveToolbarLeft(): void {
+  if (leftToolbarMoved || IS_PANEL) return;
+  const host = document.getElementById('left-toolbar');
+  const header = document.querySelector('.control-bar');
+  if (!host || !header) return;
+  const brand = header.querySelector('.brand');
+  if (brand) header.appendChild(brand); // título solo arriba
+  header.querySelectorAll('.tool-row').forEach((row) => host.appendChild(row));
+  leftToolbarMoved = true;
+}
 function syncDrawer(): void {
+  moveToolbarLeft();
   if (IS_PANEL) return;
   drawerOpen = settingsOpen ? 'settings' : 'sidebar';
   const sb = drawerEl('sidebar'); if (sb) sb.hidden = false; // v0.17 siempre pegada
@@ -4960,7 +4998,16 @@ function renderSidebar(): void {
   const accountsEl = document.getElementById('sidebar-accounts');
   const summaryEl = document.getElementById('sidebar-summary');
   if (!roomsEl || !accountsEl) return;
-  const tabs = [...(layout?.tabs ?? [])].sort((a, b) => posOf(a) - posOf(b) || a.slot - b.slot);
+  // v0.18 lista de chats: sin duplicados por contenedor/cuenta,
+  // orden estable; click enfoca el chat correcto (set_focus label).
+  const seenTabs = new Set<string>();
+  const tabs = [...(layout?.tabs ?? [])]
+    .sort((a, b) => posOf(a) - posOf(b) || a.slot - b.slot)
+    .filter((tab) => {
+      const key = tab.label || accountOf(tab);
+      if (!key || seenTabs.has(key)) return false;
+      seenTabs.add(key); return true;
+    });
   const counts = { idle: 0, working: 0, approval: 0, suspended: 0 };
   for (const tab of tabs) {
     const k = sidebarStatus(tab).key;
@@ -5020,6 +5067,8 @@ function renderSidebar(): void {
       ? t(`Esperando aprobación: un toque abre ${displayName(tab)} para aprobar ahí`, `Waiting for approval: one tap opens ${displayName(tab)} to approve there`)
       : t(`Enfocar ${displayName(tab)}`, `Focus ${displayName(tab)}`);
     b.setAttribute('aria-label', `${name.textContent} — ${status.text}`);
+    b.setAttribute('aria-selected', String(layout?.focused_label === tab.label));
+    b.dataset.chatLabel = tab.label;
     b.addEventListener('click', () => {
       // v0.15: enfocar sin esconder la sidebar (estado visible).
       void tabAction('set_focus', { label: tab.label }, t(`Enfocado: ${displayName(tab)}`, `Focused: ${displayName(tab)}`));
@@ -5084,6 +5133,19 @@ document.getElementById('settings-open-list')?.addEventListener('click', () => {
 document.getElementById('settings-open-groups')?.addEventListener('click', () => { setDrawer(null); void openPanel('groups'); });
 document.getElementById('theme-light')?.addEventListener('click', () => applyHubTheme('light'));
 document.getElementById('theme-dark')?.addEventListener('click', () => applyHubTheme('dark'));
+// v0.18 QR status-only primero: ping local de estado, sin cuentas,
+// sin sesiones, sin QR falso. No hay servidor LAN/token en esta base,
+// así que el resultado honesto es "pairing no disponible".
+document.getElementById('settings-mobile-ping')?.addEventListener('click', () => {
+  const el = document.getElementById('settings-mobile-status');
+  const t0 = performance.now();
+  requestAnimationFrame(() => {
+    const ms = Math.max(1, Math.round(performance.now() - t0));
+    if (el) el.textContent = t(
+      `Ping local OK (${ms} ms). Pairing: no disponible en esta base (sin servidor LAN ni token). Status-only: no se exponen cuentas ni sesiones, no hay QR escaneable.`,
+      `Local ping OK (${ms} ms). Pairing: not available in this build (no LAN server or token). Status-only: no accounts or sessions exposed, no scannable QR.`);
+  });
+});
 document.getElementById('settings-language')?.addEventListener('click', () => { toggleLanguage(); renderSettings(); });
 document.getElementById('settings-broadcast-focus')?.addEventListener('click', () => {
   setDrawer(null);
