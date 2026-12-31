@@ -1758,9 +1758,7 @@ function positionHeaders(): void {
     const showFooter = CELL_FOOTER_HEIGHT > 0 && visible && !focusedSide && rect.h >= CELL_FOOTER_MIN_CELL_H
       && footerTop >= 0 && footerTop + CELL_FOOTER_HEIGHT <= height + 1;
     const footerReserve = !focusedSide && rect.h >= CELL_FOOTER_MIN_CELL_H ? CELL_FOOTER_HEIGHT : 0;
-    const headerTop = focusedSide
-      ? (rect.y < 0 ? 0 : rect.y + GAP / 2)
-      : rect.y + rect.h - GAP / 2 - footerReserve - hh;
+    const headerTop = rect.y + GAP / 2; // v0.27 toolbar arriba
     const showHeader = visible && !focusedSide && headerTop < height && headerTop + hh > 0; // v0.23 sin tira de en medio
     cell.header.style.display = showHeader ? '' : 'none';
     if (showHeader) {
@@ -2617,14 +2615,19 @@ async function sendBroadcast(labels: string[] | null, textOverride?: string, sta
   if (sending) return;
   sending = true; // síncrono antes de await: doble clic/Enter no duplica
   await refreshLayout(true, true).catch(() => undefined);
+  await refreshStatus(false).catch(() => undefined);
   const tabs = layout?.tabs ?? [];
   const active = activeGroup();
   const effectiveLabels = labels ?? (active
     ? tabs.filter((t) => t.group_id === active.id).map((t) => t.label)
     : null);
-  const targets = effectiveLabels
+  const filter = (document.getElementById('broadcast-filter') as HTMLSelectElement | null)?.value ?? 'all';
+  const byFilter = (t: TabInfo): boolean =>
+    filter === 'idle' ? statusOf(t).key === 'free'
+    : filter === 'working' ? statusOf(t).key === 'busy' : true;
+  const targets = (effectiveLabels
     ? tabs.filter((t) => effectiveLabels.includes(t.label))
-    : tabs;
+    : tabs).filter(byFilter);
   if (targets.length === 0) {
     showMessage(active && !labels ? `El grupo ${active.name} no tiene bots en esta ventana.` : 'No hay pestañas para enviar.', true);
     sending = false;
@@ -2640,7 +2643,7 @@ async function sendBroadcast(labels: string[] | null, textOverride?: string, sta
     const result = await invoke<BroadcastResult>('broadcast_message', {
       windowLabel: WINDOW_LABEL,
       message: text,
-      labels: effectiveLabels,
+      labels: filter === 'all' ? effectiveLabels : targets.map((t) => t.label),
       delaySecs: dripDelaySecs(),
       startAt: startAtOverride ?? broadcastStartAt(),
     });
@@ -2832,6 +2835,7 @@ let listSort = 'slot';
 let listStatusFilter = '';
 let listGroupFilter: string | null = null; // null = sigue grupo activo
 let listSearch = ''; // v0.8.5 buscador propio de Lista
+let checkSessionOnly = false; // v0.27 filtro Revisar sesión
 
 function statusOf(tab: TabInfo): { key: string; text: string } {
   const st = statusByLabel.get(tab.label);
@@ -5173,7 +5177,8 @@ function renderApprovalQueue(): void {
   const count = document.getElementById('approval-count');
   if (!host || !list) return;
   const queue = approvalQueue();
-  host.hidden = false; // siempre visible: Damian pidió ver la cola
+  host.hidden = queue.length === 0; // v0.27 solo banner si hay algo
+  host.classList.toggle('banner-only', !host.classList.contains('expanded'));
   if (count) count.textContent = String(queue.reduce((n, x) => n + x.count, 0));
   const acceptAll = document.getElementById('approval-accept-all') as HTMLButtonElement | null;
   if (acceptAll) acceptAll.disabled = !queue.some(({ safeCount }) => safeCount > 0);
@@ -5274,7 +5279,8 @@ function renderSidebar(): void {
     renderApprovalQueue();
     return;
   }
-  accountsEl.replaceChildren(...tabs.map((tab) => {
+  const shownTabs = checkSessionOnly ? tabs.filter((tab) => sidebarStatus(tab).key === 'expired') : tabs;
+  accountsEl.replaceChildren(...shownTabs.map((tab) => {
     const status = sidebarStatus(tab);
     const b = document.createElement('button');
     b.type = 'button';
@@ -5301,6 +5307,14 @@ function renderSidebar(): void {
     b.setAttribute('aria-label', `${name.textContent} — ${status.text}`);
     b.setAttribute('aria-selected', String(layout?.focused_label === tab.label));
     b.dataset.chatLabel = tab.label;
+    b.draggable = true; // v0.27 arrastrar bot arriba/abajo en panel
+    b.addEventListener('dragstart', (event) => {
+      dragTabLabel = tab.label;
+      event.dataTransfer?.setData('text/plain', tab.label);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+    });
+    b.addEventListener('dragend', () => { dragTabLabel = ''; });
+    makeDropTarget(b, tab);
     b.addEventListener('click', () => {
       // v0.15: enfocar sin esconder la sidebar (estado visible).
       void tabAction('set_focus', { label: tab.label }, t(`Enfocado: ${displayName(tab)}`, `Focused: ${displayName(tab)}`));
@@ -5374,6 +5388,16 @@ if (!IS_PANEL) {
     }
   }, 45000);
 }
+document.getElementById('approval-title')?.addEventListener('click', () => {
+  const host = document.getElementById('approval-queue');
+  host?.classList.toggle('expanded'); renderApprovalQueue();
+});
+document.getElementById('check-session-filter')?.addEventListener('click', (event) => {
+  checkSessionOnly = !checkSessionOnly;
+  (event.currentTarget as HTMLButtonElement).classList.toggle('active', checkSessionOnly);
+  if (checkSessionOnly) void refreshStatus(false).then(renderSidebar).catch(() => renderSidebar());
+  else renderSidebar();
+});
 document.getElementById('sidebar-open-settings')?.addEventListener('click', () => setDrawer('settings'));
 document.getElementById('sidebar-open-tools')?.addEventListener('click', () => { setDrawer(null); void openPanel('tools'); });
 document.getElementById('settings-open-sidebar')?.addEventListener('click', () => setDrawer('sidebar'));

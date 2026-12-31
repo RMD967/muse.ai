@@ -2100,9 +2100,13 @@ fn webview_rect_overlay(
         // de la siguiente fila. extra_top (menu Tabs, hoy panel
         // nativo) reserva desde abajo: nunca empuja la pagina
         // dentro de la franja.
-        let y = geom.bar_h + cell_top.max(0.0) + GAP / 2.0;
+        // v0.27 toolbar del contenedor ARRIBA en franja propia:
+        // la página empieza debajo, herramientas visibles y la
+        // ventana cabe exacta en su celda (antes franja abajo
+        // tapaba/recortaba el top del contenedor).
         let strip_h = HEADER_HEIGHT + footer_h;
-        let bottom = (geom.bar_h + cell_bottom - GAP / 2.0 - strip_h
+        let y = geom.bar_h + cell_top.max(0.0) + GAP / 2.0 + strip_h;
+        let bottom = (geom.bar_h + cell_bottom - GAP / 2.0
             - extra_top.max(0.0))
         .min(window_height);
         (y, bottom)
@@ -2178,9 +2182,9 @@ fn clip_to_cell(
     let footer_h = if cell.focused_side || cell.h < CELL_FOOTER_MIN_CELL_H { 0.0 } else { CELL_FOOTER_HEIGHT };
     let strip_h = if cell.focused_side { 0.0 } else { HEADER_HEIGHT + footer_h };
     let cx = geom.grid_x + cell.x + GAP / 2.0;
-    let cy = geom.bar_h + cell_top.max(0.0) + GAP / 2.0;
+    let cy = geom.bar_h + cell_top.max(0.0) + GAP / 2.0 + strip_h;
     let cr = geom.grid_x + cell.x + cell.w - GAP / 2.0;
-    let cb = geom.bar_h + cell_top + cell.h - GAP / 2.0 - strip_h;
+    let cb = geom.bar_h + cell_top + cell.h - GAP / 2.0;
     let x = rect.0.max(cx).max(geom.grid_x);
     let y = rect.1.max(cy).max(geom.bar_h);
     let r = (rect.0 + rect.2).min(cr).min(window_width - SCROLLBAR_WIDTH);
@@ -11535,7 +11539,7 @@ mod tests {
                                     // ABAJO (header+footer), siguiente
                                     // fila despues. Sin encime.
                                     if cell_top >= 0.0 && !cell.focused_side {
-                                        let want_y = geom.bar_h + cell_top + GAP / 2.0;
+                                        let want_y = geom.bar_h + cell_top + GAP / 2.0 + HEADER_HEIGHT;
                                         assert!(
                                             (y - want_y).abs() < 0.01,
                                             "n={n} cols={columns} preset={preset} \
@@ -11550,10 +11554,7 @@ mod tests {
                                             };
                                         let cell_bottom =
                                             geom.bar_h + cell_top + cell.h - GAP / 2.0;
-                                        assert!(
-                                            y + h <= cell_bottom - strip + 0.01,
-                                            "webview invade franja toolbar"
-                                        );
+                                        assert!(y + h <= cell_bottom + 0.01);
                                     }
                                     assert!(y + h <= height + 0.01, "se sale por abajo");
                                     assert!(w >= 8.0 && h >= 8.0);
@@ -11632,7 +11633,7 @@ mod tests {
                                         // franja muerta de abajo.
                                         let want_y = geom.bar_h
                                             + (cell.y - geom.scroll_y).max(0.0)
-                                            + GAP / 2.0;
+                                            + GAP / 2.0 + HEADER_HEIGHT;
                                         assert!(
                                             (y - want_y).abs() < 0.01,
                                             "n={n} focused={focused} collapsed={collapsed} {width}x{height} zoom={zoom}: webview y={y} want_y={want_y}"
@@ -11647,7 +11648,7 @@ mod tests {
                                             + (cell.y - geom.scroll_y)
                                             + cell.h
                                             - GAP / 2.0;
-                                        assert!(y + h <= cell_bottom - strip + 0.01);
+                                        assert!(y + h <= cell_bottom + 0.01);
                                     }
                                     assert!(y + h <= height + 0.01);
                                     assert!(x + w <= geom.grid_width + 0.01);
@@ -11674,7 +11675,7 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_strip_reserve_below_page() {
+    fn toolbar_strip_reserve_above_page() {
         // Orden Damian 2026-12-26: pagina arriba, franja muerta
         // de toolbar 94+44 abajo, siguiente contenedor despues.
         assert_eq!(HEADER_HEIGHT, 40.0);
@@ -11685,9 +11686,9 @@ mod tests {
             win.tabs[0].zoom = zoom;
             let geom = compute_geometry(&win, 800.0, 900.0).unwrap();
             let (_, y, _, h) = webview_rect(&geom.cells[0], &geom, 900.0).unwrap();
-            assert!((y - (geom.bar_h + GAP / 2.0)).abs() < 0.01, "zoom {zoom} y={y}");
+            assert!((y - (geom.bar_h + GAP / 2.0 + HEADER_HEIGHT)).abs() < 0.01, "zoom {zoom} y={y}");
             let cell_bottom = geom.bar_h + geom.cells[0].h - GAP / 2.0;
-            assert!(y + h <= cell_bottom - HEADER_HEIGHT - CELL_FOOTER_HEIGHT + 0.01);
+            assert!(y + h <= cell_bottom + 0.01);
         }
     }
 
@@ -12412,7 +12413,7 @@ mod tests {
             if let Some((_, y, _, h)) = webview_rect(cell, &geom, 982.0) {
                 let cell_bottom = geom.bar_h + cell.y - geom.scroll_y + cell.h;
                 if cell.h >= CELL_FOOTER_MIN_CELL_H {
-                    assert!(y + h <= cell_bottom - HEADER_HEIGHT - CELL_FOOTER_HEIGHT + 0.01);
+                    assert!(y + h <= cell_bottom + 0.01);
                 }
             }
         }

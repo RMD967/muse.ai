@@ -2012,3 +2012,30 @@ body.hub-light .tab-frame{background:#efe6d4}
 body.hub-light .tab-frame::after{color:#6b6488}
 .grid-area{background:#191830}
 body.hub-light .grid-area{background:#efe6d4}
+
+/* v0.27 Damian: toolbar contenedor arriba visible, iconos nunca
+   tapados, rail limpio, aprobaciones banner chico. */
+.tab-header{border-radius:9px 9px 0 0;border-top:0;border-bottom:1px solid #a259ff66;z-index:5}
+.tab-header .tab-row{flex-wrap:nowrap;overflow:hidden}
+.tab-header .tab-title{flex:1 1 auto;min-width:0}
+.tab-header button,.tab-header .usage-chip,.tab-header .tab-pos{flex:0 0 auto}
+.tab-header.narrow .usage-chip{display:none}
+.tab-header.narrow2 .tabs-menu-btn{max-width:54px;overflow:hidden}
+.approval-queue.banner-only{padding:6px 8px}
+.approval-queue.banner-only .approval-list,
+.approval-queue.banner-only .approval-actions,
+.approval-queue.banner-only .approval-loop,
+.approval-queue.banner-only .approval-note{display:none!important}
+.approval-queue #approval-title{cursor:pointer;margin:0}
+#check-session-filter{width:100%;min-height:30px;margin:0 0 6px;border-radius:8px}
+#check-session-filter.active{background:#a1122a;color:#fff;border-color:#a1122a}
+.sidebar-account[draggable="true"]{cursor:grab}
+.sidebar-account.drop-target{outline:2px solid #a259ff;outline-offset:-2px}
+body.sidebar-rail .hub-sidebar{overflow:hidden}
+body.sidebar-rail .sidebar-account{justify-content:center;padding:4px 0}
+body.sidebar-rail .sidebar-account .account-main,
+body.sidebar-rail #check-session-filter,
+body.sidebar-rail .sidebar-rooms{display:none!important}
+body.sidebar-rail .sidebar-account .status-pill{position:absolute;width:10px;height:10px;padding:0;font-size:0;border-radius:50%}
+body.sidebar-rail .sidebar-account{position:relative}
+#broadcast-filter{min-height:28px;border-radius:8px}

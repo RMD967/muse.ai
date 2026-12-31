@@ -1,0 +1,11 @@
+import fs from 'node:fs';
+const main=fs.readFileSync('src/main.ts','utf8'),html=fs.readFileSync('index.html','utf8'),css=fs.readFileSync('src/styles.css','utf8'),lib=fs.readFileSync('src-tauri/src/lib.rs','utf8');
+let p=0,f=0;const ck=(n,c)=>{c?p++:f++;console.log(c?'PASS':'FAIL',n)};
+ck('toolbar top strip',lib.includes('toolbar del contenedor ARRIBA')&&main.includes('toolbar arriba'));
+ck('sidebar drag reorder',main.includes('b.draggable = true')&&main.includes('makeDropTarget(b, tab)'));
+ck('approvals banner only',main.includes('host.hidden = queue.length === 0')&&css.includes('banner-only'));
+ck('broadcast filter',html.includes('broadcast-filter')&&main.includes("filter === 'idle'")&&main.includes("filter === 'working'"));
+ck('check session filter',html.includes('check-session-filter')&&main.includes('checkSessionOnly'));
+ck('rail clean',css.includes('body.sidebar-rail .sidebar-account .account-main'));
+ck('version',fs.readFileSync('package.json','utf8').includes('0.27.0'));
+console.log(p+' PASS '+f+' FAIL');process.exit(f?1:0);

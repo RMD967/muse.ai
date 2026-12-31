@@ -96,6 +96,7 @@
       <div class="tool-row tool-row-2">
         <span class="cat-label" title="Mensaje y búsqueda en esta ventana">Mensaje</span>
         <input data-tool="broadcast-text" id="broadcast-text" type="text" placeholder="Mensaje para todas las Muse…" autocomplete="off" aria-label="Mensaje para todas" />
+        <select id="broadcast-filter" aria-label="Destinatarios del envío" title="Enviar solo a idle, solo trabajando o a todos"><option value="all">Todos</option><option value="idle">Solo idle</option><option value="working">Solo trabajando</option></select>
         <button data-tool="broadcast-send" id="broadcast-all" class="primary" title="Enviar a todas las pestañas muse.ai de esta ventana">Enviar a todas</button>
         <button id="broadcast-pause" hidden title="Pausar/reanudar envío gota a gota">⏸ Pausar</button>
         <button id="broadcast-cancel" class="danger" hidden title="Cancelar envío gota a gota">Cancelar envío</button>
@@ -232,6 +233,7 @@
         <h3 id="sidebar-rooms-title">Rooms</h3>
         <div id="sidebar-rooms" class="sidebar-rooms"></div>
         <h3 id="sidebar-accounts-title">Cuentas</h3>
+        <button id="check-session-filter" type="button" title="Mostrar solo contenedores que necesitan revisar sesión">⚠ Solo revisar sesión</button>
         <div id="sidebar-accounts" class="sidebar-accounts"></div>
       </div>
       <div class="hub-drawer-foot">
