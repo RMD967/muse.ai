@@ -2992,7 +2992,8 @@ fn popup_response(
 /// contenido. Al completar la tanda el checkpoint se borra y el
 /// siguiente arranque limpio vuelve a intentar todos (incluido el
 /// sospechoso, que mientras tanto se puede despertar a mano ▶).
-const SPAWN_LOAD_TIMEOUT_MS: u64 = 6_000; // v0.20 timeout corto: si no reportó carga se sigue con el siguiente, no se traba la tanda
+const SPAWN_LOAD_TIMEOUT_MS: u64 = 6_000; // tope por oleada paralela, no por contenedor
+const SPAWN_WAVE: usize = 4; // v0.21 pipeline: 4 cargando a la vez (antes 1 serial = minutos)
 const SPAWN_DORMANT_LOAD_TIMEOUT_MS: u64 = 0; // v0.19 dormidos no esperan carga
 
 /// Registro de carga terminada por webview (on_page_load Finished).
@@ -3401,9 +3402,9 @@ fn spawn_pause_ms(total: usize) -> u64 {
     // compuerta global + esperar carga del anterior, no dormir
     // 3 s extra por contenedor (29 x 3 s + wake = minutos).
     if total > 30 {
-        450
+        150
     } else if total > 15 {
-        350
+        120
     } else if total >= BOOT_SPLASH_MIN_TABS {
         300
     } else {
@@ -3447,6 +3448,16 @@ fn spawn_one_queued(
     force_dormant: bool,
     total: usize,
     op: &str,
+) -> bool { spawn_one_queued_wait(app, window_label, tab, window_index, force_dormant, total, op, true) }
+fn spawn_one_queued_wait(
+    app: &AppHandle,
+    window_label: &str,
+    tab: &TabInfo,
+    window_index: u64,
+    force_dormant: bool,
+    total: usize,
+    op: &str,
+    wait_load: bool,
 ) -> bool {
     use std::sync::atomic::Ordering;
     wait_window_settled(window_label);
@@ -3509,7 +3520,7 @@ fn spawn_one_queued(
     // v0.19: dormido = about:blank, NO esperar carga (antes 3 s de
     // timeout x 23 placeholders = ~70 s antes de que wake pudiera
     // empezar; por eso la carga progresiva se veía en 0%).
-    let loaded = if dormant {
+    let loaded = if dormant || !wait_load {
         true
     } else {
         wait_webview_loaded(&active_label, SPAWN_LOAD_TIMEOUT_MS)
@@ -3712,6 +3723,8 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
         // sospechoso nacen dormidos; desde resume_index cargan uno
         // por uno. Checkpoint ANTES (in_flight) y DESPUÉS
         // (next_index) de cada contenedor que carga.
+        let mut wave: Vec<(usize, String)> = Vec::new();
+        let mut wave_start = std::time::Instant::now();
         for (i, tab) in tabs.iter().enumerate() {
             let dormant = i < plan.resume_index || plan.suspect_index == Some(i);
             if !dormant {
@@ -3723,7 +3736,8 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                     }
                 }
             }
-            spawn_one_queued(
+            if wave.is_empty() { wave_start = std::time::Instant::now(); }
+            spawn_one_queued_wait(
                 &handle,
                 &label,
                 tab,
@@ -3731,21 +3745,37 @@ fn spawn_tabs_staggered(app: &AppHandle, window_label: &str, tabs: &[TabInfo], w
                 dormant,
                 total,
                 if dormant { "spawn-dormido" } else { "spawn" },
+                false,
             );
-            if !dormant {
-                if let Some(ck) = checkpoint.as_mut() {
-                    ck.next_index = i + 1;
-                    ck.in_flight = None;
-                    ck.opened += 1;
-                    ck.updated_at = now_secs();
-                    if let Err(e) = save_spawn_checkpoint(&handle, ck) {
-                        hub_log(&handle, &format!("spawn checkpoint no guardado: {e}"));
+            if dormant {
+                if plan.suspect_index == Some(i) { boot_tick(&handle, &label); }
+            } else {
+                wave.push((i, tab.active_label()));
+                if wave.len() >= SPAWN_WAVE || i + 1 == tabs.len() {
+                    // Espera compartida de la oleada: 4 cargas en
+                    // paralelo con un solo tope de 6 s (antes 4x6 s).
+                    for (wi, active) in wave.drain(..) {
+                        let remain = SPAWN_LOAD_TIMEOUT_MS.saturating_sub(wave_start.elapsed().as_millis() as u64);
+                        let loaded = wait_webview_loaded(&active, remain);
+                        if !loaded { hub_log(&handle, &format!("spawn timeout oleada contenedor={active}")); }
+                        if let Some(ck) = checkpoint.as_mut() {
+                            ck.next_index = wi + 1;
+                            ck.in_flight = None;
+                            ck.opened += 1;
+                            ck.updated_at = now_secs();
+                            let _ = save_spawn_checkpoint(&handle, ck);
+                        }
+                        boot_tick(&handle, &label);
                     }
                 }
             }
-            if (!dormant && !tab.suspended) || plan.suspect_index == Some(i) {
-                boot_tick(&handle, &label);
-            }
+        }
+        // Oleada final parcial (dormidos al final).
+        for (wi, active) in wave.drain(..) {
+            let remain = SPAWN_LOAD_TIMEOUT_MS.saturating_sub(wave_start.elapsed().as_millis() as u64);
+            let _ = wait_webview_loaded(&active, remain);
+            if let Some(ck) = checkpoint.as_mut() { ck.next_index = wi + 1; ck.in_flight = None; ck.opened += 1; ck.updated_at = now_secs(); let _ = save_spawn_checkpoint(&handle, ck); }
+            boot_tick(&handle, &label);
         }
         // Fase backfill: despertar confirmados previos uno por uno
         // en orden original (sin sospechosos ni suspendidos por
@@ -4112,9 +4142,9 @@ fn launch_wake_queue(app: &AppHandle, wake_queue: Vec<(String, String, String)>)
                     persist(&h);
                 }
             });
-            let loaded = wait_webview_loaded(&active_label, SPAWN_LOAD_TIMEOUT_MS);
+            let loaded = wait_webview_loaded(&active_label, 1_500);
             if !loaded {
-                hub_log(&wake_app, &format!("wake timeout de carga contenedor={tab_label}"));
+                hub_log(&wake_app, &format!("wake sigue cargando en fondo contenedor={tab_label}"));
             }
             // Visible dentro de su celda en cuanto cargó: relayout
             // clip-eado y estado claro en la lista/sidebar.
@@ -4130,8 +4160,8 @@ fn launch_wake_queue(app: &AppHandle, wake_queue: Vec<(String, String, String)>)
                 ),
             );
             drop(_gate);
-            boot_tick(&wake_app, &win_label); // v0.20 splash avanza también en wake, cargue o timeout
-            std::thread::sleep(std::time::Duration::from_millis(350)); // v0.20 wake uno por uno, pausa corta
+            boot_tick(&wake_app, &win_label);
+            std::thread::sleep(std::time::Duration::from_millis(80));
             break;
           }
         }
