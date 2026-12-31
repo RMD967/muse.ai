@@ -2998,7 +2998,7 @@ fn popup_response(
 /// contenido. Al completar la tanda el checkpoint se borra y el
 /// siguiente arranque limpio vuelve a intentar todos (incluido el
 /// sospechoso, que mientras tanto se puede despertar a mano ▶).
-const SPAWN_LOAD_TIMEOUT_MS: u64 = 6_000; // tope por oleada paralela, no por contenedor
+const SPAWN_LOAD_TIMEOUT_MS: u64 = 4_000; // v0.25 tope menor, página sigue en fondo // tope por oleada paralela, no por contenedor
 const SPAWN_WAVE: usize = 4; // v0.21 pipeline: 4 cargando a la vez (antes 1 serial = minutos)
 const SPAWN_DORMANT_LOAD_TIMEOUT_MS: u64 = 0; // v0.19 dormidos no esperan carga
 
@@ -3408,9 +3408,9 @@ fn spawn_pause_ms(total: usize) -> u64 {
     // compuerta global + esperar carga del anterior, no dormir
     // 3 s extra por contenedor (29 x 3 s + wake = minutos).
     if total > 30 {
-        150
+        80
     } else if total > 15 {
-        120
+        60
     } else if total >= BOOT_SPLASH_MIN_TABS {
         300
     } else {

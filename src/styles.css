@@ -1375,12 +1375,18 @@ body.recovery-open .boot-splash { display: none !important; }
   margin: 0; padding: 10px 12px; border-radius: 8px;
   background: #3a0d1e; border: 1px solid #b3122e; color: #ffd7e0; font-size: 14px;
 }
-.recovery-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+.recovery-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; overflow-x: hidden; max-width:100%; box-sizing:border-box; }
 .recovery-row {
-  display: flex; justify-content: space-between; align-items: center; gap: 10px;
-  text-align: left; min-height: 48px;
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 10px;
+  text-align: left; min-height: 48px; width:100%; max-width:100%; box-sizing:border-box;
+  white-space: normal; overflow-wrap: anywhere; word-break: break-word;
 }
-.recovery-row .recovery-count { color: #C9A4FF; font-size: 13px; white-space: nowrap; }
+.recovery-row>span{min-width:0;flex:1 1 180px;overflow-wrap:anywhere;word-break:break-word;white-space:normal}
+.recovery-row .recovery-count { color: #C9A4FF; font-size: 13px; white-space: normal; text-align:right; flex:1 1 160px; }
+/* v0.25 wrap global: ningún modal/botón desborda horizontal */
+#recovery-dialog,.recovery-box{overflow-x:hidden;box-sizing:border-box;max-width:100vw}
+.recovery-box button,.recovery-box p,.recovery-box h2{white-space:normal;overflow-wrap:anywhere;word-break:break-word;max-width:100%;box-sizing:border-box}
+@media(max-width:560px){.recovery-row .recovery-count{text-align:left}}
 .recovery-row.suggested { border-color: #fff; box-shadow: inset 0 0 0 1px #A259FF; }
 
 /* Sidebar + Settings estilo BotArk (patrones MIT, reimplementado):
