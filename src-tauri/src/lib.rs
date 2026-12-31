@@ -998,6 +998,14 @@ fn sanitize_state(mut state: AppState) -> AppState {
         });
         win.tabs.truncate(MAX_TABS);
         for tab in win.tabs.iter_mut() {
+            // v0.26 sesión: congela identidad de perfil. Antes
+            // profile 0 dependía del index actual de ventana; si
+            // ese index cambiaba, el contenedor nacía con otro
+            // WKWebsiteDataStore y salía en login sin cuenta.
+            if tab.profile_index == 0 || tab.profile_slot == 0 {
+                tab.profile_index = win.index;
+                tab.profile_slot = tab.slot;
+            }
             if !tab.zoom.is_finite() {
                 tab.zoom = 1.0;
             }
@@ -2402,6 +2410,17 @@ fn relayout(app: &AppHandle, window_label: &str) {
             }
             continue;
         }
+        // v0.26: no mostrar webview negro/azul a mitad de carga.
+        // HTML pinta placeholder con nombre; al terminar carga
+        // (o failsafe 20s) se revela ya en su celda.
+        if !tab.suspended && !webview_ready_to_show(&active) {
+            let already = cache_guard.get(&active) == Some(&(0,0,0,0,false));
+            if !already {
+                let _ = webview.hide();
+                cache_guard.insert(active.clone(), (0, 0, 0, 0, false));
+            }
+            continue;
+        }
         match webview_rect_overlay(cell, &geom, height, extra_top)
             .and_then(|rect| avoid_overlay(rect, win.html_overlay))
             .and_then(|rect| clip_to_cell(rect, cell, &geom, width, height))
@@ -3009,9 +3028,27 @@ fn webview_loaded() -> &'static Mutex<HashMap<String, std::time::Instant>> {
     static LOADED: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
     LOADED.get_or_init(|| Mutex::new(HashMap::new()))
 }
+fn webview_spawned() -> &'static Mutex<HashMap<String, std::time::Instant>> {
+    use std::sync::OnceLock;
+    static SPAWNED: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+    SPAWNED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn webview_ready_to_show(label: &str) -> bool {
+    if webview_loaded().lock().map(|m| m.contains_key(label)).unwrap_or(false) {
+        return true;
+    }
+    // Sin registro de spawn (webview viejo) o failsafe: mostrar.
+    match webview_spawned().lock().ok().and_then(|m| m.get(label).copied()) {
+        None => true,
+        Some(t) => t.elapsed() > std::time::Duration::from_secs(20),
+    }
+}
 fn clear_webview_loaded(label: &str) {
     if let Ok(mut map) = webview_loaded().lock() {
         map.remove(label);
+    }
+    if let Ok(mut map) = webview_spawned().lock() {
+        map.insert(label.to_string(), std::time::Instant::now());
     }
 }
 fn mark_webview_loaded(label: &str) {
@@ -3261,7 +3298,12 @@ fn spawn_one_webview(
     // Carga terminada -> registro que la cola de spawn espera
     // antes de abrir el siguiente contenedor (2026-12-26).
     clear_webview_loaded(label);
+    if let Ok(mut m) = webview_spawned().lock() {
+        m.insert(label.to_string(), std::time::Instant::now());
+    }
     let label_for_load = label.to_string();
+    let app_for_load = app.clone();
+    let win_for_load = window_label.to_string();
     let app_for_link = app.clone();
     let win_for_link = window_label.to_string();
     let app_for_nav = app.clone();
@@ -3318,6 +3360,7 @@ fn spawn_one_webview(
             .on_page_load(move |_webview, payload| {
                 if payload.event() == PageLoadEvent::Finished {
                     mark_webview_loaded(&label_for_load);
+                    schedule_relayout(&app_for_load, &win_for_load);
                 }
             }),
         LogicalPosition::new(0.0, CONTROL_BAR_EXPANDED), // pagina arriba; toolbar va en franja muerta abajo
@@ -6757,7 +6800,8 @@ const STATUS_JS: &str = r#"
          + (manualReasons.length ? ' manual: ' + manualReasons.join(',') : '')
          + ' · ' + (cards[0].ctx || '').slice(0, 140))
       : '';
-    const expired = !composer && (lower.includes('sign in') || lower.includes('log in') || lower.includes('iniciar sesión') || lower.includes('inicia sesión'));
+    const loginInput = !!document.querySelector('input[type="email"], input[type="tel"], input[autocomplete="username"], input[placeholder*="Mobile number or email" i], input[placeholder*="correo" i]');
+    const expired = !composer && loginInput && (lower.includes('log in or create an account') || lower.includes('sign in') || lower.includes('iniciar sesión') || lower.includes('inicia sesión'));
     // PFP (v0.6.14): imagen de perfil visible. Se puntúan alt/clase/
     // aria y tamaño; se descartan logos/iconos y URLs no https.
     const imgs = [...document.images].map((img) => {

@@ -1997,3 +1997,18 @@ body.sidebar-rail .hub-sidebar .hub-drawer-foot{display:none!important}
 .hub-settings{width:min(440px,calc(100vw - var(--sidebar-width) - 16px))}
 .settings-nav button{white-space:nowrap}
 .settings-row button{flex:0 1 auto;white-space:normal}
+
+/* v0.26 Damian video: sin encimes ni celdas negras/azules.
+   Aprobaciones ya no sticky (tapaba cuentas al scroll);
+   frame pinta fondo + placeholder de carga bajo el webview. */
+.approval-queue{position:static!important}
+.hub-sidebar .hub-drawer-body{min-height:0;overflow-y:auto}
+.left-toolbar{flex:0 1 auto;min-height:0}
+.tab-frame{background:#191830;overflow:hidden}
+body.hub-light .tab-frame{background:#efe6d4}
+.tab-frame::after{content:attr(data-loading);position:absolute;inset:0;
+  display:flex;align-items:center;justify-content:center;text-align:center;
+  padding:24px;color:#b9b4d9;font-size:13px;line-height:1.5;pointer-events:none}
+body.hub-light .tab-frame::after{color:#6b6488}
+.grid-area{background:#191830}
+body.hub-light .grid-area{background:#efe6d4}

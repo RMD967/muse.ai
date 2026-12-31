@@ -1,0 +1,12 @@
+import fs from 'node:fs';
+const lib=fs.readFileSync('src-tauri/src/lib.rs','utf8');
+const css=fs.readFileSync('src/styles.css','utf8');
+let pass=0,fail=0; const ck=(n,c)=>{c?pass++:fail++; console.log(c?'PASS':'FAIL',n)};
+ck('profile frozen in sanitize', lib.includes('tab.profile_index = win.index'));
+ck('strict login input detection', lib.includes('loginInput') && lib.includes('Mobile number or email'));
+ck('webview hidden until loaded', lib.includes('webview_ready_to_show(&active)'));
+ck('load finish relayout', lib.includes('schedule_relayout(&app_for_load'));
+ck('approval not sticky', css.includes('.approval-queue{position:static!important}'));
+ck('frame placeholder', css.includes('.tab-frame::after') && css.includes('attr(data-loading)'));
+ck('version 0.26', fs.readFileSync('package.json','utf8').includes('0.26.0'));
+console.log(`${pass} PASS ${fail} FAIL`); process.exit(fail?1:0);
