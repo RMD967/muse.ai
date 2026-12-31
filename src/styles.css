@@ -981,7 +981,9 @@ button:active, .tools-import:active { transform: scale(.97); }
 
 /* v0.9.0 vista cuadriculada reconocimiento + pila enfoque */
 #cards-overlay{position:absolute;inset:0;z-index:9;overflow-y:auto;background:#191830;padding:14px;box-sizing:border-box}
-#cards-overlay.side{left:72%;border-left:3px solid #a259ff;padding:10px}
+#cards-overlay.side{left:auto;right:0;width:min(320px,42%);border-left:3px solid #a259ff;padding:10px} /* v0.23 panel fijo, sin columna de en medio */
+#cards-reopen{position:absolute;right:10px;top:10px;z-index:12;padding:8px 12px;border-radius:10px;background:#a259ff;color:#fff;font-weight:800;border:0;cursor:pointer}
+#cards-collapse{font-weight:900}
 .cards-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
 #cards-overlay.side .cards-grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
 .bot-card{display:flex;flex-direction:column;align-items:center;gap:6px;padding:16px 10px;background:#232040;border:2px solid #a259ff;border-radius:16px;color:#fff;cursor:pointer;text-align:center;font:inherit}
@@ -1020,7 +1022,7 @@ button:active, .tools-import:active { transform: scale(.97); }
   .control-bar button{padding:7px 8px;font-size:13px}
   .control-bar #url{flex-basis:110px}
   .cards-grid{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}
-  #cards-overlay.side{left:58%}
+  #cards-overlay.side{width:min(320px,58%)}
 }
 @media (min-width:1800px){.control-bar button{font-size:15px}}
 /* Capas: paneles SIEMPRE encima de tarjetas/grid; tarjetas encima

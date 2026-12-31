@@ -637,6 +637,7 @@ interface LayoutInfo {
   tabs: TabInfo[];
   focused_label: string | null;
   cards_mode?: boolean;
+  cards_panel_open?: boolean;
   preset: string;
   columns?: number;
   rows?: number;
@@ -995,13 +996,12 @@ function parseCustomPreset(preset: string): { w: number; h: number } | null {
 function cellRects(n: number, focused: number, width: number, height: number, preset: string, columns = layout?.columns ?? 0, rowsWanted = layout?.rows ?? 0): CellRect[] {
   if (n === 0) return [];
   if (focused >= 0 && focused < n && n > 1) {
-    const bigW = width * 0.72;
-    const smallH = height / (n - 1);
-    let smallI = 0;
+    // v0.23 sin columna de en medio: enfocado = todo menos panel
+    // Tarjetas 320 colapsable (= Rust/CSS); demas rect 0 ocultos.
+    const panelW = layout?.cards_panel_open === false ? 0 : Math.min(320, width * 0.42);
+    const bigW = Math.max(0, width - panelW);
     return Array.from({ length: n }, (_, i) =>
-      i === focused
-        ? { x: 0, y: 0, w: bigW, h: height }
-        : { x: bigW, y: smallI++ * smallH, w: width - bigW, h: smallH },
+      i === focused ? { x: 0, y: 0, w: bigW, h: height } : { x: bigW, y: 0, w: 0, h: 0 },
     );
   }
   // v0.7.0 preset 1920×1080 (16:9): cada contenedor ocupa 4 celdas
@@ -1708,7 +1708,7 @@ function positionHeaders(): void {
       ?? headerHeightFor(rect.h, focusedIdx >= 0 && i !== focusedIdx);
     const matches = tabMatches(tab);
     cell.frame.className = `tab-frame${i === focusedIdx ? ' focused' : ''}${searchQuery && matches ? ' match' : ''}`;
-    cell.frame.style.display = visible ? '' : 'none';
+    cell.frame.style.display = visible && !(focusedIdx >= 0 && i !== focusedIdx) ? '' : 'none'; // v0.23
     if (visible) {
       // Marco a toda la celda: el borde de grupo de 4px se ve
       // completo alrededor del header/webview (inset GAP/2).
@@ -1738,7 +1738,7 @@ function positionHeaders(): void {
     const headerTop = focusedSide
       ? (rect.y < 0 ? 0 : rect.y + GAP / 2)
       : rect.y + rect.h - GAP / 2 - footerReserve - hh;
-    const showHeader = visible && headerTop < height && headerTop + hh > 0;
+    const showHeader = visible && !focusedSide && headerTop < height && headerTop + hh > 0; // v0.23 sin tira de en medio
     cell.header.style.display = showHeader ? '' : 'none';
     if (showHeader) {
       cell.header.classList.toggle('compact', hh < HEADER_HEIGHT);
@@ -1774,7 +1774,9 @@ function renderCards(): void {
   if (!el || IS_PANEL) return;
   const tabs = visibleTabs();
   const focused = layout?.focused_label;
-  const side = !!focused && !layout?.cards_mode;
+  const side = !!focused && !layout?.cards_mode && layout?.cards_panel_open !== false;
+  const reopen = document.getElementById('cards-reopen') as HTMLElement | null;
+  if (reopen) reopen.hidden = !(!!focused && !layout?.cards_mode && layout?.cards_panel_open === false);
   const show = !!layout?.cards_mode || side;
   el.hidden = !show;
   if (back) back.hidden = !layout?.cards_mode;
@@ -2763,9 +2765,15 @@ document.getElementById('back-all-tabs')?.addEventListener('click', () => {
 
 
 document.getElementById('toggle-cards')?.addEventListener('click', () => {
+  if (layout?.focused_label && !layout?.cards_mode) { // v0.23 colapsa/abre panel lateral
+    void invoke('set_cards_panel', { windowLabel: WINDOW_LABEL, open: layout?.cards_panel_open === false }).then(() => refreshLayout(true));
+    return;
+  }
   void invoke('set_cards_mode', { windowLabel: WINDOW_LABEL, enabled: !layout?.cards_mode })
     .then(() => refreshLayout(true)).catch((e) => showMessage(String(e), true));
 });
+document.getElementById('cards-collapse')?.addEventListener('click', () => { void invoke('set_cards_panel', { windowLabel: WINDOW_LABEL, open: false }).then(() => refreshLayout(true)); });
+document.getElementById('cards-reopen')?.addEventListener('click', () => { void invoke('set_cards_panel', { windowLabel: WINDOW_LABEL, open: true }).then(() => refreshLayout(true)); });
 document.getElementById('back-normal')?.addEventListener('click', () => {
   void invoke('set_cards_mode', { windowLabel: WINDOW_LABEL, enabled: false })
     .then(() => { showMessage('Vista normal.', false); return refreshLayout(true); })

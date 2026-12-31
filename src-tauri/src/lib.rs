@@ -93,6 +93,11 @@ const GAP: f64 = 6.0;
 /// (no overlay que recorta la primera columna). = main.ts/CSS.
 const SIDEBAR_OPEN_W: f64 = 264.0;
 const SIDEBAR_RAIL_W: f64 = 56.0;
+/// v0.23 panel Tarjetas lateral FIJO y colapsable (Damian: la
+/// columna de en medio con pills truncadas no servia). Enfocado
+/// ocupa todo menos este panel; los demas no se pintan. = TS/CSS.
+const CARDS_PANEL_W: f64 = 320.0;
+fn cards_panel_w(width: f64, open: bool) -> f64 { if open { CARDS_PANEL_W.min((width*0.42).max(0.0)) } else { 0.0 } }
 fn default_sidebar_w() -> f64 { SIDEBAR_OPEN_W }
 /// v0.7.1: scrollbar PRINCIPAL de toda la app pegada a la derecha.
 /// Los webviews nativos viven encima del HTML, así que relayout
@@ -284,6 +289,9 @@ struct WindowState {
     /// v0.9.0 vista tarjetas reconocimiento: webviews ocultos.
     #[serde(skip)]
     cards_mode: bool,
+    /// v0.23 panel Tarjetas lateral abierto (colapsable).
+    #[serde(skip, default = "default_true")]
+    cards_panel_open: bool,
     #[serde(skip)]
     scroll_y: f64,
     /// Búsqueda temporal (v0.6.16): labels que coinciden, en orden;
@@ -356,6 +364,7 @@ impl WindowState {
             tabs: Vec::new(),
             focused_label: None,
             cards_mode: false,
+            cards_panel_open: true,
             scroll_y: 0.0,
             search_preview_labels: Vec::new(),
             toolkit_collapsed: false,
@@ -790,6 +799,7 @@ struct LayoutInfo {
     tabs: Vec<TabInfo>,
     focused_label: Option<String>,
     cards_mode: bool,
+    cards_panel_open: bool,
     preset: String,
     columns: u8,
     rows: u8,
@@ -1326,7 +1336,7 @@ fn cell_rects(
     preset: &str,
     columns: u8,
 ) -> Vec<(f64, f64, f64, f64)> {
-    cell_rects_grid(n, focused, width, area_height, preset, columns, 0)
+    cell_rects_grid(n, focused, width, area_height, preset, columns, 0, true)
 }
 fn cell_rects_grid(
     n: usize,
@@ -1336,24 +1346,18 @@ fn cell_rects_grid(
     preset: &str,
     columns: u8,
     rows_wanted: u8,
+    cards_panel_open: bool,
 ) -> Vec<(f64, f64, f64, f64)> {
     if n == 0 {
         return Vec::new();
     }
     if let Some(f) = focused.filter(|&f| f < n && n > 1) {
-        let big_w = width * 0.72;
-        let small_h = area_height / (n - 1) as f64;
-        let mut small_i = 0usize;
+        // v0.23 SIN columna de en medio: enfocado = todo menos el
+        // panel Tarjetas (320 colapsable); los demas rect 0 (webview
+        // y header ocultos, se eligen en Tarjetas/Lista/sidebar).
+        let big_w = (width - cards_panel_w(width, cards_panel_open)).max(0.0);
         return (0..n)
-            .map(|i| {
-                if i == f {
-                    (0.0, 0.0, big_w, area_height)
-                } else {
-                    let r = (big_w, small_i as f64 * small_h, width - big_w, small_h);
-                    small_i += 1;
-                    r
-                }
-            })
+            .map(|i| if i == f { (0.0, 0.0, big_w, area_height) } else { (big_w, 0.0, 0.0, 0.0) })
             .collect();
     }
     // v0.7.0 preset 1920x1080 (16:9): cada contenedor ocupa 4
@@ -1486,7 +1490,7 @@ fn content_height_grid(
     columns: u8,
     rows: u8,
 ) -> f64 {
-    cell_rects_grid(n, focused, width, area_height, preset, columns, rows)
+    cell_rects_grid(n, focused, width, area_height, preset, columns, rows, true)
         .iter()
         .map(|r| r.1 + r.3)
         .fold(0.0, f64::max)
@@ -1954,6 +1958,7 @@ fn compute_geometry(win: &WindowState, width: f64, height: f64) -> Option<GridGe
         &win.preset,
         win.columns,
         win.rows,
+        win.cards_panel_open,
     );
     // Scroll DISCRETO por fila completa (v0.7.5), encajado aquí una
     // sola vez para headers y webviews.
@@ -1966,6 +1971,7 @@ fn compute_geometry(win: &WindowState, width: f64, height: f64) -> Option<GridGe
         &win.preset,
         win.columns,
         win.rows,
+        win.cards_panel_open,
     )
     .iter()
     .map(|r| r.1 + r.3)
@@ -5089,6 +5095,12 @@ async fn set_cards_mode(app: AppHandle, state: State<'_, Mutex<AppState>>, windo
     Ok(v)
 }
 #[tauri::command]
+async fn set_cards_panel(app: AppHandle, state: State<'_, Mutex<AppState>>, window_label: String, open: bool) -> Result<bool, String> {
+    let v = with_window(&state, &window_label, |win| { win.cards_panel_open = open; win.cards_panel_open })?;
+    schedule_relayout(&app, &window_label);
+    Ok(v)
+}
+#[tauri::command]
 async fn get_layout(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
@@ -5196,6 +5208,7 @@ async fn get_layout(
             tabs: win.tabs.clone(),
             focused_label: win.focused_label.clone(),
             cards_mode: win.cards_mode,
+            cards_panel_open: win.cards_panel_open,
             preset: win.preset.clone(),
             columns: win.columns,
             rows: win.rows,
@@ -5350,6 +5363,7 @@ async fn set_scroll(
             &win.preset,
             win.columns,
             win.rows,
+            true,
         );
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
         let raw_max = (content_height_grid(n, None, grid_width, area_height, &win.preset, win.columns, win.rows)
@@ -5406,6 +5420,7 @@ async fn scroll_grid_by(
             &win.preset,
             win.columns,
             win.rows,
+            true,
         );
         let row_h = rects.first().map(|r| r.3).unwrap_or(0.0);
         let raw_max = (content_height_grid(n, None, grid_width, area_height, &win.preset, win.columns, win.rows)
@@ -11049,6 +11064,7 @@ pub fn run() {
             close_all,
             set_focus,
             set_cards_mode,
+            set_cards_panel,
             set_preset,
             set_columns,
             set_grid,
@@ -11760,14 +11776,14 @@ mod tests {
         assert_ne!(coalesce_key("bulk", &["a".into()]), coalesce_key("bulk", &["b".into()]));
         // Stress geometría 50 bots: 1000 relayouts simulados.
         for _ in 0..1000 {
-            let r = cell_rects_grid(50, None, 1800.0, 800.0, "libre", 6, 2);
+            let r = cell_rects_grid(50, None, 1800.0, 800.0, "libre", 6, 2, true);
             assert_eq!(r.len(), 50);
         }
     }
     #[test]
     fn scroll_25_bots_6x2_libre_v092() {
         // Captura Damian: 25/50, 6 columnas, 2 filas, Libre.
-        let rects = cell_rects_grid(25, None, 1800.0, 800.0, "libre", 6, 2);
+        let rects = cell_rects_grid(25, None, 1800.0, 800.0, "libre", 6, 2, true);
         let row_h = rects[0].3;
         assert_eq!(row_h, 400.0);
         let content = content_height_grid(25, None, 1800.0, 800.0, "libre", 6, 2);
@@ -12123,7 +12139,8 @@ mod tests {
         assert_eq!(grid_dims(50), (8, 7));
         assert!(content_height(20, None, 1000.0, 800.0, "9:16", 0) > 800.0);
         let rects = cell_rects(4, Some(1), 1000.0, 800.0, "libre", 0);
-        assert_eq!(rects[1], (0.0, 0.0, 720.0, 800.0));
+        assert_eq!(rects[1], (0.0, 0.0, 680.0, 800.0)); // v0.23 1000-320 panel
+        assert_eq!(rects[0].2, 0.0); // sin columna de en medio
         // Columnas 2-6 (v0.7.9): ancho exacto área/columnas y
         // exactamente ese número a lo ancho (el 5.º baja de fila
         // con 4 columnas); alto según preset 1080x1920.
@@ -12272,12 +12289,12 @@ mod tests {
     #[test]
     fn grid_libre_columnas_filas_y_preset() {
         // 16 bots, 6x2 libre: celda = ancho/6, alto área/2 exacto.
-        let r = cell_rects_grid(16, None, 1800.0, 900.0, "libre", 6, 2);
+        let r = cell_rects_grid(16, None, 1800.0, 900.0, "libre", 6, 2, true);
         assert_eq!(r.len(), 16);
         assert!((r[0].2 - 300.0).abs() < 0.01 && (r[0].3 - 450.0).abs() < 0.01);
         assert!((r[6].1 - 450.0).abs() < 0.01);
         // Número libre fuera de preset: 7 columnas, 3 filas.
-        let r = cell_rects_grid(21, None, 1400.0, 900.0, "libre", 7, 3);
+        let r = cell_rects_grid(21, None, 1400.0, 900.0, "libre", 7, 3, true);
         assert!((r[0].2 - 200.0).abs() < 0.01 && (r[0].3 - 300.0).abs() < 0.01);
         // Grid explícito 3x2 con 6 bots en tableta M4 (Damian
         // 2026-12-26): 3 columnas x 2 filas EXACTAS aunque el
@@ -12291,7 +12308,7 @@ mod tests {
             (810.0, 1118.0),  // ventana 834x1210 (M4 11" vertical)
             (1000.0, 700.0),  // ventana partida / Stage Manager
         ] {
-            let r = cell_rects_grid(6, None, w, h, "libre", 3, 2);
+            let r = cell_rects_grid(6, None, w, h, "libre", 3, 2, true);
             assert_eq!(r.len(), 6);
             assert!((r[0].2 - w / 3.0).abs() < 0.01, "ancho celda {w}x{h}: {r:?}");
             assert!((r[0].3 - h / 2.0).abs() < 0.01, "alto celda {w}x{h}: {r:?}");
@@ -12307,7 +12324,7 @@ mod tests {
         }
         // Sin filas (Columnas guardadas de escritorio) el tope
         // tableta sigue protegiendo: 1180 útil = 2 columnas.
-        let r = cell_rects_grid(6, None, 1180.0, 742.0, "libre", 5, 0);
+        let r = cell_rects_grid(6, None, 1180.0, 742.0, "libre", 5, 0, true);
         assert!(r[0].2 > 500.0, "tope tableta sin filas: {r:?}");
         // Sanitize: columnas+filas fuerzan Libre; >20 vuelve Auto.
         let mut st = AppState::default();
