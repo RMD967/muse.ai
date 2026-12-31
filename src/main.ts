@@ -48,7 +48,7 @@ const I18N: [string, string, string, ('text'|'title'|'placeholder'|'aria')?][] =
   ['#list-bottom','↓ Final','↓ Bottom'],['#list-close','Cerrar lista','Close list'],
   ['#list-empty','Sin bots que coincidan con la búsqueda/filtro.','No bots match the search/filter.'],
   ['.boot-title','Abriendo contenedores…','Opening containers…'],
-  ['.boot-hint','Abriendo uno por uno para no crashear: cada contenedor espera a que el anterior cargue.','Opening one by one to avoid crashing: each container waits for the previous one to load.'],
+  ['.boot-hint','Abriendo en oleadas de 4 en paralelo para cargar rápido sin crashear.','Opening in parallel waves of 4 to load fast without crashing.'],
   ['#groups-dialog h2','Grupos de bots','Bot groups'],['#new-group-create','Crear grupo','Create group'],['#groups-close','Cerrar','Close'],
   ['#tools-dialog h2','Herramientas','Tools'],['#tools-close','Cerrar','Close'],
   ['#toggle-cards','Ver Tarjetas en esta misma ventana, opciones arriba','View Cards in this same window, options on top','title'],
@@ -56,6 +56,27 @@ const I18N: [string, string, string, ('text'|'title'|'placeholder'|'aria')?][] =
   ['#open-groups','Grupos y colores rápidos Tonakayo','Groups and Tonakayo quick colors','title'],
   ['#refresh-usage','Actualizar % de uso semanal de todos los bots','Refresh weekly usage % for every bot','title'],
   ['#language-toggle','Cambiar a English','Switch to Spanish','title'],
+  ['#sidebar-title','Cuentas','Accounts'],['#sidebar-refresh','↻ Estado','↻ Status'],
+  ['#sidebar-rooms-title','Rooms','Rooms'],['#sidebar-accounts-title','Cuentas','Accounts'],
+  ['#sidebar-open-settings','⚙ Ajustes','⚙ Settings'],['#sidebar-open-tools','Herramientas','Tools'],
+  ['#approval-accept-all','Aceptar todas seguras','Accept all safe'],['#approval-refresh','↻ Revisar','↻ Review'],
+  ['#approval-loop-label','Auto en bucle (solo tarjetas seguras)','Auto loop (safe cards only)'],
+  ['#approval-note','Pago, contraseña, 2FA, compra, borrado o login sensible: nunca automático, queda manual en su chat.','Payment, password, 2FA, purchase, deletion or sensitive login: never automatic, stays manual in its chat.'],
+  ['#settings-title','Ajustes','Settings'],['#settings-subtitle','Cuentas, apariencia y envío','Accounts, appearance and sending'],
+  ['#settings-nav-accounts','Cuentas','Accounts'],['#settings-nav-appearance','Apariencia','Appearance'],
+  ['#settings-nav-broadcast','Envío a todas','Send to all'],['#settings-nav-about','Acerca','About'],
+  ['#settings-accounts-title','Cuentas','Accounts'],['#settings-appearance-title','Apariencia','Appearance'],
+  ['#settings-broadcast-title','Envío a todas','Send to all'],['#settings-about-title','Acerca','About'],
+  ['#settings-open-sidebar','☰ Ver cuentas y rooms','☰ View accounts and rooms'],
+  ['#settings-open-list','Lista completa','Full list'],['#settings-open-groups','👥 Grupos','👥 Groups'],
+  ['#settings-accounts-note','Cada contenedor guarda su propia sesión. Aprobar en un chat se hace en ese contenedor: aquí solo se marca qué cuenta espera aprobación, sin allow-all y nunca en pagos o logins.','Each container keeps its own session. Approving in a chat happens in that container: here we only mark which account waits for approval, no allow-all and never for payments or logins.'],
+  ['#theme-light','☀ Claro sand','☀ Light sand'],['#theme-dark','● Oscuro','● Dark'],
+  ['#settings-appearance-note','Claro sand con morado #A259FF es el look por defecto para topbar, sidebar, toolbar y ajustes; los chats conservan su propio tema. Se guarda en esta Mac.','Light sand with purple #A259FF is the default look for topbar, sidebar, toolbar and settings; chats keep their own theme. Saved on this Mac.'],
+  ['#settings-language','Idioma ES / EN','Language ES / EN'],
+  ['#settings-broadcast-focus','Escribir mensaje a todas','Write message to all'],
+  ['#settings-broadcast-pause','⏸ Pausar / reanudar','⏸ Pause / resume'],
+  ['#settings-broadcast-cancel','Cancelar envío','Cancel send'],
+  ['#settings-broadcast-note','El envío gota a gota, la lista por contenedor y el checkpoint reanudable siguen en la barra y en Herramientas, sin cambios.','Drip sending, the per-container list and the resumable checkpoint stay in the bar and Tools, unchanged.'],
 ];
 function applyLanguage(rerender = false): void {
   document.documentElement.lang = hubLang;
@@ -75,6 +96,8 @@ function applyLanguage(rerender = false): void {
       : kind === 'list' ? t('Lista en esta misma ventana','List in this same window')
       : t('Volver a contenedores normales','Back to normal containers');
   });
+  const apTitle = document.getElementById('approval-title');
+  if (apTitle?.firstChild) apTitle.firstChild.textContent = t('✋ Aprobaciones ', '✋ Approvals ');
   const langBtn = document.getElementById('language-toggle');
   if (langBtn) langBtn.textContent = hubLang === 'en' ? 'ES' : 'EN';
   document.querySelectorAll<HTMLElement>('.cell-footer-lang').forEach((b) => {
@@ -414,7 +437,7 @@ void maybeShowRecovery();
 
 const HEADER_HEIGHT = 40; // v0.17 UNA fila: toolbar llena su franja exacta, sin vacío; = lib.rs/CSS
 const GAP = 6; // debe coincidir con GAP en lib.rs
-const SIDEBAR_OPEN_W = 264; // v0.17 columna real pegada; = lib.rs/CSS
+const SIDEBAR_OPEN_W = 320; // v0.17 columna real pegada; = lib.rs/CSS
 const SIDEBAR_RAIL_W = 56; // v0.17 rail exacto; = lib.rs/CSS
 const CELL_FOOTER_HEIGHT = 0; // v0.15 sin footer por contenedor: una sola fila; = lib.rs
 const CELL_FOOTER_MIN_CELL_H = 300; // = lib.rs: celdas bajas no llevan footer

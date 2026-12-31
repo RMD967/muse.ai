@@ -1942,3 +1942,52 @@ button:disabled{opacity:.45;cursor:not-allowed;transform:none}
 ::-webkit-scrollbar-thumb:hover{background:#a259ff99}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}
   button:active{transform:none}}
+
+/* v0.24 DESIGN FIX (Damian video v0.23): sidebar 320 legible,
+   rail SOLO iconos/avatar+tooltip (nada Rel/Reca/Tar/Herr),
+   aprobaciones tarjeta columna legible, headers dentro celda,
+   toolbar envuelve sin encimar ES/EN dark/light. */
+:root{--sidebar-width:320px}
+.hub-sidebar{width:var(--sidebar-width)}
+body.sidebar-rail{--sidebar-width:56px}
+body.sidebar-rail .hub-sidebar{width:56px}
+body.sidebar-rail .left-toolbar{display:none!important}
+body.sidebar-rail .hub-sidebar .hub-drawer-foot{display:none!important}
+@media (max-width:899px){body:not(.panel-window){--sidebar-width:56px}
+  body:not(.panel-window) .left-toolbar{display:none!important}}
+/* Aprobaciones: nombre/meta ancho completo, botones abajo */
+.approval-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;
+  padding:9px;border-radius:10px;min-width:0}
+.approval-row .account-main{flex:1 1 calc(100% - 44px);min-width:0}
+.approval-row .account-name{display:block;font-size:13px;font-weight:700;
+  white-space:normal;overflow-wrap:anywhere;line-height:1.3}
+.approval-row .account-meta{display:block;font-size:11.5px;line-height:1.4;
+  white-space:normal;overflow-wrap:anywhere;opacity:.85}
+.approval-row button{flex:1 1 0;min-height:32px;padding:5px 10px;
+  white-space:nowrap;border-radius:8px}
+.approval-actions{display:flex;flex-wrap:wrap;gap:6px}
+.approval-actions button{flex:1 1 130px;min-height:32px;white-space:normal}
+.approval-loop{align-items:flex-start;line-height:1.35}
+.approval-loop input{flex:0 0 auto;margin-top:2px}
+/* Rooms/cuentas sin encime */
+.sidebar-room,.sidebar-account{min-width:0;overflow:hidden}
+.sidebar-room .room-name{flex:1 1 auto;min-width:0}
+.sidebar-account .account-main{flex:1 1 auto;min-width:0}
+.sidebar-account .status-pill{flex:0 0 auto;max-width:96px}
+/* Toolbar izquierda: envuelve, botones nunca solapados */
+.left-toolbar .tool-row{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.left-toolbar button{flex:0 1 auto;white-space:normal;overflow-wrap:anywhere;
+  min-height:30px;line-height:1.2}
+.left-toolbar select,.left-toolbar input{min-width:0;max-width:100%}
+.control-bar{display:flex;flex-wrap:wrap;align-items:center;gap:5px;
+  overflow:hidden;box-sizing:border-box}
+.control-bar button{white-space:nowrap;flex:0 0 auto}
+/* Headers dentro de su celda, sin clip arriba */
+.tab-header{box-sizing:border-box;overflow:hidden;margin:0;
+  border-radius:8px 8px 0 0}
+.tab-header .tab-row{display:flex;align-items:center;gap:4px;min-width:0}
+.tab-header .tab-title{flex:1 1 auto;min-width:0;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.hub-settings{width:min(440px,calc(100vw - var(--sidebar-width) - 16px))}
+.settings-nav button{white-space:nowrap}
+.settings-row button{flex:0 1 auto;white-space:normal}

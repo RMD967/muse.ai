@@ -91,7 +91,7 @@ const MAX_TABS: usize = 50;
 const GAP: f64 = 6.0;
 /// v0.17 layout exacto: sidebar columna real pegada izquierda
 /// (no overlay que recorta la primera columna). = main.ts/CSS.
-const SIDEBAR_OPEN_W: f64 = 264.0;
+const SIDEBAR_OPEN_W: f64 = 320.0;
 const SIDEBAR_RAIL_W: f64 = 56.0;
 /// v0.23 panel Tarjetas lateral FIJO y colapsable (Damian: la
 /// columna de en medio con pills truncadas no servia). Enfocado

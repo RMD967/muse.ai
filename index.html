@@ -217,7 +217,7 @@
       <div id="left-toolbar" class="left-toolbar" role="toolbar" aria-label="Herramientas de Muse Hub"></div>
       <div class="hub-drawer-body">
         <section id="approval-queue" class="approval-queue" aria-label="Cola de aprobaciones">
-          <h3>✋ Aprobaciones <span id="approval-count" class="room-count">0</span></h3>
+          <h3 id="approval-title">✋ Aprobaciones <span id="approval-count" class="room-count">0</span></h3>
           <div id="approval-list" class="approval-list"></div>
           <div class="approval-actions">
             <button id="approval-accept-all" type="button" class="primary">Aceptar todas seguras</button>
@@ -225,9 +225,9 @@
           </div>
           <label class="approval-loop" title="Busca en bucle, en todas las ventanas, tarjetas Needs review/Use browser y permisos seguros; acepta una vez cada una. Nunca pagos, contraseñas, 2FA, compras ni borrados.">
             <input id="approval-auto-loop" type="checkbox" />
-            <span>Auto en bucle (solo tarjetas seguras)</span>
+            <span id="approval-loop-label">Auto en bucle (solo tarjetas seguras)</span>
           </label>
-          <p class="approval-note">Pago, contraseña, 2FA, compra, borrado o login sensible: nunca automático, queda manual en su chat.</p>
+          <p class="approval-note" id="approval-note">Pago, contraseña, 2FA, compra, borrado o login sensible: nunca automático, queda manual en su chat.</p>
         </section>
         <h3 id="sidebar-rooms-title">Rooms</h3>
         <div id="sidebar-rooms" class="sidebar-rooms"></div>
@@ -242,47 +242,47 @@
 
     <aside id="hub-settings" class="hub-drawer hub-settings" hidden aria-label="Ajustes de Muse Hub">
       <div class="hub-drawer-head">
-        <div><strong id="settings-title">Ajustes</strong><span>Settings</span></div>
+        <div><strong id="settings-title">Ajustes</strong><span id="settings-subtitle">Cuentas, apariencia y envío</span></div>
         <button id="settings-close" type="button" aria-label="Cerrar ajustes">✕</button>
       </div>
       <nav class="settings-nav" aria-label="Secciones de ajustes">
-        <button type="button" data-settings-go="settings-accounts">Cuentas</button>
-        <button type="button" data-settings-go="settings-appearance">Apariencia</button>
-        <button type="button" data-settings-go="settings-broadcast">Broadcast</button>
+        <button type="button" id="settings-nav-accounts" data-settings-go="settings-accounts">Cuentas</button>
+        <button type="button" id="settings-nav-appearance" data-settings-go="settings-appearance">Apariencia</button>
+        <button type="button" id="settings-nav-broadcast" data-settings-go="settings-broadcast">Envío a todas</button>
         <button type="button" data-settings-go="settings-mobile">Mobile PWA</button>
-        <button type="button" data-settings-go="settings-about">Acerca</button>
+        <button type="button" id="settings-nav-about" data-settings-go="settings-about">Acerca</button>
       </nav>
       <div class="hub-drawer-body" id="settings-body">
         <section id="settings-accounts" class="settings-section">
-          <h3>Cuentas</h3>
+          <h3 id="settings-accounts-title">Cuentas</h3>
           <p id="settings-accounts-summary" class="settings-note"></p>
           <div class="settings-row">
             <button id="settings-open-sidebar" type="button">☰ Ver cuentas y rooms</button>
             <button id="settings-open-list" type="button">Lista completa</button>
             <button id="settings-open-groups" type="button">👥 Grupos</button>
           </div>
-          <p class="settings-note">Cada contenedor guarda su propia sesión. Aprobar en un chat se hace en ese contenedor: aquí solo se marca qué cuenta espera aprobación, sin allow-all y nunca en pagos o logins.</p>
+          <p class="settings-note" id="settings-accounts-note">Cada contenedor guarda su propia sesión. Aprobar en un chat se hace en ese contenedor: aquí solo se marca qué cuenta espera aprobación, sin allow-all y nunca en pagos o logins.</p>
         </section>
         <section id="settings-appearance" class="settings-section">
-          <h3>Apariencia</h3>
+          <h3 id="settings-appearance-title">Apariencia</h3>
           <div class="settings-row" role="group" aria-label="Tema">
             <button id="theme-light" type="button">☀ Claro sand</button>
             <button id="theme-dark" type="button">● Oscuro</button>
           </div>
-          <p class="settings-note">Claro sand con morado #A259FF es el look por defecto para topbar, sidebar, toolbar y ajustes; los chats conservan su propio tema. Se guarda en esta Mac.</p>
+          <p class="settings-note" id="settings-appearance-note">Claro sand con morado #A259FF es el look por defecto para topbar, sidebar, toolbar y ajustes; los chats conservan su propio tema. Se guarda en esta Mac.</p>
           <div class="settings-row">
             <button id="settings-language" type="button">Idioma ES / EN</button>
           </div>
         </section>
         <section id="settings-broadcast" class="settings-section">
-          <h3>Broadcast</h3>
+          <h3 id="settings-broadcast-title">Envío a todas</h3>
           <p id="settings-broadcast-state" class="settings-note"></p>
           <div class="settings-row">
             <button id="settings-broadcast-focus" type="button">Escribir mensaje a todas</button>
             <button id="settings-broadcast-pause" type="button">⏸ Pausar / reanudar</button>
             <button id="settings-broadcast-cancel" type="button">Cancelar envío</button>
           </div>
-          <p class="settings-note">El envío gota a gota, la lista por contenedor y el checkpoint reanudable siguen en la barra y en Herramientas, sin cambios.</p>
+          <p class="settings-note" id="settings-broadcast-note">El envío gota a gota, la lista por contenedor y el checkpoint reanudable siguen en la barra y en Herramientas, sin cambios.</p>
         </section>
         <section id="settings-mobile" class="settings-section">
           <h3>Mobile · PWA por QR</h3>
@@ -300,7 +300,7 @@
           </div>
         </section>
         <section id="settings-about" class="settings-section">
-          <h3>Acerca</h3>
+          <h3 id="settings-about-title">Acerca</h3>
           <p class="settings-note">Muse Hub <span id="settings-version"></span>. Sidebar limpia de cuentas/rooms y Settings por secciones inspirados en patrones de BotArk (licencia MIT), reimplementados para Muse Hub sin copiar su código.</p>
           <p class="settings-note">Crédito: BotArk (github.com/qybaihe/botark, licencia MIT verificada en su LICENSE) — patrones de interfaz reimplementados sin copiar código: sidebar de cuentas/rooms, Decision Inbox → cola de aprobaciones visible, Live Runs → pills de estado. Morado Tonakayo #A259FF.</p>
           <p class="settings-note">Referencias de patrones (sin copiar código ni assets, implementación propia): Musecore (noobicore/muse-core, MIT) rail/split/sleep-wake; Muse Switcher (lucaisgrowing + fork wisnurafi, MIT) sidebar avatar+quota; Muse Multi (peraja/muse-multi, MIT) tarjetas/estado por cuenta. Stacking/AIOS: sin repo/licencia clara identificados, no se tomó código.</p>
@@ -525,7 +525,7 @@
         <p class="boot-title">Abriendo contenedores…</p>
         <div class="boot-bar" aria-hidden="true"><div id="boot-bar-fill" class="boot-bar-fill"></div></div>
         <p id="boot-progress-text" class="boot-progress-text">Preparando…</p>
-        <p class="boot-hint">Abriendo uno por uno para no crashear: cada contenedor espera a que el anterior cargue.</p>
+        <p class="boot-hint">Abriendo en oleadas de 4 en paralelo para cargar rápido sin crashear.</p>
       </div>
     </div>
 
