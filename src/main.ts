@@ -1673,6 +1673,11 @@ function positionHeaders(): void {
     ? new Map(geom.cells.map((c) => [c.label, c]))
     : null;
   const width = geomByLabel ? geom!.grid_width : gridWidth();
+  // Las celdas de Rust son relativas a la cuadrícula (x=0 tras la
+  // sidebar); los headers HTML viven en #headers a todo ancho, así
+  // que hay que sumar grid_x o quedan bajo la sidebar/webviews y
+  // los atajos del navegador no se ven (captura Damian 2027-01-02).
+  const gridX = geomByLabel ? (geom!.grid_x ?? geom!.sidebar_w ?? 0) : effectiveSidebarW();
   const height = geomByLabel ? geom!.area_height : headersEl.clientHeight;
   if (!tabs.length || !width || !height) return;
   const focusedIdx = tabs.findIndex((t) => t.label === layout?.focused_label);
@@ -1735,17 +1740,15 @@ function positionHeaders(): void {
     if (visible) {
       // Marco a toda la celda: el borde de grupo de 4px se ve
       // completo alrededor del header/webview (inset GAP/2).
-      const fx = Math.max(rect.x, 0);
+      const fx = Math.max(gridX + rect.x, gridX);
       const fy = Math.max(rect.y, 0);
-      cell.frame.style.left = `${fx}px`;
-      cell.frame.style.top = `${fy}px`;
       // v0.8.6 borde completo: marco 2px adentro de la celda para
       // que el borde inferior no quede cortado por el área/webview.
       // v0.17 borde uniforme 2px: borde interno en inset 3 =
       // mismo pixel que header/webview; gap entre contenedores 6.
       cell.frame.style.left = `${fx + 2}px`;
       cell.frame.style.top = `${fy + 2}px`;
-      cell.frame.style.width = `${Math.max(0, Math.min(rect.x + rect.w, width) - fx - 4)}px`;
+      cell.frame.style.width = `${Math.max(0, Math.min(gridX + rect.x + rect.w, gridX + width) - fx - 4)}px`;
       cell.frame.style.height = `${Math.max(0, Math.min(rect.y + rect.h, height) - fy - 4)}px`;
     }
     // ORDEN DAMIAN 2026-12-26 por fila: pagina del navegador
@@ -1765,18 +1768,18 @@ function positionHeaders(): void {
       cell.header.classList.toggle('compact', hh < HEADER_HEIGHT);
       cell.header.classList.toggle('narrow', rect.w <= 420);
       cell.header.classList.toggle('narrow2', rect.w < 220);
-      cell.header.style.left = `${Math.max(rect.x + GAP / 2, 0)}px`;
+      cell.header.style.left = `${gridX + rect.x + GAP / 2}px`;
       cell.header.style.top = `${headerTop}px`;
-      cell.header.style.width = `${Math.max(0, Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0)))}px`;
+      cell.header.style.width = `${Math.max(0, Math.min(rect.w - GAP, gridX + width - (gridX + rect.x + GAP / 2)))}px`;
       cell.header.style.height = `${hh}px`; // v0.17 franja exacta, sin vacío
     }
     cell.footer.style.display = showFooter ? '' : 'none';
     if (showFooter) {
       cell.footer.classList.toggle('narrow', rect.w < 560);
       cell.footer.classList.toggle('tiny', rect.w < 380);
-      cell.footer.style.left = `${Math.max(rect.x + GAP / 2, 0)}px`;
+      cell.footer.style.left = `${gridX + rect.x + GAP / 2}px`;
       cell.footer.style.top = `${footerTop}px`;
-      cell.footer.style.width = `${Math.max(0, Math.min(rect.w - GAP, width - Math.max(rect.x + GAP / 2, 0)))}px`;
+      cell.footer.style.width = `${Math.max(0, Math.min(rect.w - GAP, gridX + width - (gridX + rect.x + GAP / 2)))}px`;
       cell.footer.style.height = `${CELL_FOOTER_HEIGHT}px`;
     }
   });
